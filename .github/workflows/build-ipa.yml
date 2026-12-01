@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: YouTube IPA URL (iOS 16 base, 21.33.6)
-        required: true
-        default: "https://www.dropbox.com/scl/fi/1m7rq3lpkg3mfsone2299/com.google.ios.youtube-21.33.6-eeveedecrypter.ipa?rlkey=b2nsvre89881puprynwkfau8q&st=4fkh7ry8&dl=1"
+        description: YouTube IPA URL (iOS 16 base, 21.33.6). Leave empty to skip the iOS 16 IPA.
+        required: false
         type: string
       ipa_url_ios17:
         description: Second YouTube IPA URL (iOS 17+ base, 21.47.6). Leave empty to build one IPA.
@@ -40,10 +39,16 @@ jobs:
           # carries a token makes GitHub drop the whole output as a
           # possible secret, which leaves the package matrix empty.
           # The package job reads its URL from the workflow inputs.
-          labels = ["ios16"]
+          # A base is built only when its URL field is filled in, so
+          # leaving the iOS 16 field empty builds the iOS 17 IPA alone.
+          labels = []
+          if os.environ.get("IPA_URL", "").strip():
+              labels.append("ios16")
           second = os.environ.get("IPA_URL_IOS17", "").strip()
           if second:
               labels.append("ios17")
+          if not labels:
+              labels = ["ios16"]
           print("targets=" + json.dumps(labels))
           PY
 
