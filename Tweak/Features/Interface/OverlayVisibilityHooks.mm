@@ -161,6 +161,51 @@ static BOOL YTKACEIsDarkOverlayView(UIView *view) {
         isEqualToString:@"YTMainAppVideoOverlayAccessibilityGlassContainerView"];
 }
 
+// The strict check above keys on the exact neighbour class, which can
+// differ between YouTube builds; a full-size plain view sitting low in
+// the overlay's subview order is the same scrim for our purposes.
+static BOOL YTKACEIsOverlayScrimCandidate(UIView *view, UIView *root) {
+    if (YTKACEIsDarkOverlayView(view)) return YES;
+    if (view.superview != root) return NO;
+    if ([view isKindOfClass:UIControl.class]) return NO;
+    if ([NSStringFromClass(view.class)
+            isEqualToString:@"YTMainAppVideoOverlayAccessibilityGlassContainerView"]) return NO;
+    if ([view.accessibilityIdentifier hasPrefix:@"YTKACE"]) return NO;
+    if (fabs(CGRectGetWidth(view.bounds) - CGRectGetWidth(root.bounds)) >= 2.0 ||
+        fabs(CGRectGetHeight(view.bounds) - CGRectGetHeight(root.bounds)) >= 2.0) {
+        return NO;
+    }
+    NSUInteger index = [root.subviews indexOfObjectIdenticalTo:view];
+    if (index == NSNotFound || index > 2) return NO;
+    if (index == 0) return YES;
+    if (view.backgroundColor != nil) return YES;
+    if ([view.layer isKindOfClass:CAGradientLayer.class]) return YES;
+    for (CALayer *layer in view.layer.sublayers) {
+        if ([layer isKindOfClass:CAGradientLayer.class]) return YES;
+    }
+    return NO;
+}
+
+// One uniform dim over the whole picture while the controls are up:
+// hide or flatten the scrim's gradient pieces and give the view itself
+// a translucent black fill; YouTube still fades the view in and out
+// with the controls. 75%: the 60% measured off the YTLite-era player
+// read too weak on the 21.x player.
+static void YTKACEFlattenOverlayScrim(UIView *overlay) {
+    UIColor *dim = [UIColor colorWithWhite:0.0 alpha:0.75];
+    for (UIView *subview in overlay.subviews) {
+        if (!YTKACEIsOverlayScrimCandidate(subview, overlay)) continue;
+        for (UIView *child in subview.subviews) child.hidden = YES;
+        for (CALayer *layer in subview.layer.sublayers) {
+            if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
+        }
+        if ([subview.layer isKindOfClass:CAGradientLayer.class]) {
+            ((CAGradientLayer *)subview.layer).colors = @[(id)dim.CGColor, (id)dim.CGColor];
+        }
+        subview.backgroundColor = dim;
+    }
+}
+
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
     SEL selector = NSSelectorFromString(accessor);
     for (UIView *ancestor = view.superview; ancestor != nil;
@@ -938,15 +983,82 @@ void YTKACEHideProductSubtree(UIView *root) {
     YTKACESweepProductViews(root, YES);
 }
 
-// YouTube's own top-row buttons (gear, captions, cast...) and the
-// fullscreen button read oversized next to YTKACE's 34pt buttons, so
-// scale them to 85% about their centres. Layout is untouched (transform
-// only); YTKACE's own stacks are skipped, as are the centre controls.
-static void YTKACEShrinkNativeOverlayButton(UIView *view, UIView *overlay, BOOL insideYTKACE) {
+// v1 scaled the whole control to 85%, which left the tap frame and the
+// press highlight at stock geometry (the highlight read off-centre) and
+// did not survive YouTube rebuilding its buttons. Instead, scale only
+// the glyph inside each native button so every glyph in the row reads
+// the same size as YTKACE's own 18pt symbols; frames, hit areas and the
+// highlight stay stock and centred. The scale is computed from the
+// glyph view's bounds (never its frame, which a transform would feed
+// back into the calculation) and tracked per view: if anything else
+// rewrites the transform, that view is left alone from then on.
+static const void *YTKACEGlyphScaleAssociation = &YTKACEGlyphScaleAssociation;
+static const void *YTKACEGlyphOptOutAssociation = &YTKACEGlyphOptOutAssociation;
+static const CGFloat YTKACENativeGlyphTarget = 18.0;
+
+static UIImageView *YTKACEGlyphViewIn(UIView *view, int depth) {
+    if (depth > 3) return nil;
+    UIImageView *best = nil;
+    CGFloat bestArea = 0.0;
+    for (UIView *subview in view.subviews) {
+        UIImageView *candidate = nil;
+        if ([subview isKindOfClass:UIImageView.class]) {
+            candidate = (UIImageView *)subview;
+        } else {
+            candidate = YTKACEGlyphViewIn(subview, depth + 1);
+        }
+        if (candidate != nil) {
+            const CGFloat area = CGRectGetWidth(candidate.bounds) * CGRectGetHeight(candidate.bounds);
+            if (area > bestArea) { bestArea = area; best = candidate; }
+        }
+    }
+    return best;
+}
+
+static void YTKACENormalizeGlyphInButton(UIControl *button) {
+    UIImageView *glyph = nil;
+    if ([button isKindOfClass:UIButton.class]) glyph = ((UIButton *)button).imageView;
+    if (glyph == nil || glyph.image == nil) glyph = YTKACEGlyphViewIn(button, 0);
+    if (glyph == nil) return;
+    if (objc_getAssociatedObject(glyph, YTKACEGlyphOptOutAssociation) != nil) return;
+    const CGFloat size = MAX(CGRectGetWidth(glyph.bounds), CGRectGetHeight(glyph.bounds));
+    if (size <= 0.0) return;
+    NSNumber *applied = objc_getAssociatedObject(glyph, YTKACEGlyphScaleAssociation);
+    if (applied != nil) {
+        // We scaled this view before: keep driving it only while the
+        // transform is still exactly ours.
+        if (fabs(glyph.transform.a - applied.doubleValue) > 0.01 ||
+            fabs(glyph.transform.d - applied.doubleValue) > 0.01 ||
+            fabs(glyph.transform.b) > 0.01 || fabs(glyph.transform.c) > 0.01) {
+            objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(glyph, YTKACEGlyphOptOutAssociation, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+    } else if (!CGAffineTransformIsIdentity(glyph.transform)) {
+        return; // Someone else's transform: not ours to drive.
+    }
+    const CGFloat desired = MIN(1.0, YTKACENativeGlyphTarget / size);
+    if (fabs(desired - 1.0) < 0.01) {
+        if (applied != nil) {
+            glyph.transform = CGAffineTransformIdentity;
+            objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (applied == nil || fabs(applied.doubleValue - desired) > 0.01) {
+        glyph.transform = CGAffineTransformMakeScale(desired, desired);
+        objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, @(desired),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void YTKACENormalizeNativeOverlayGlyphs(UIView *view, UIView *overlay, BOOL insideYTKACE) {
     insideYTKACE = insideYTKACE ||
         [view.accessibilityIdentifier isEqualToString:@"YTKACEOverlayControls"];
-    if (!insideYTKACE && [view isKindOfClass:UIControl.class] &&
-        CGAffineTransformIsIdentity(view.transform)) {
+    if (!insideYTKACE && [view isKindOfClass:UIControl.class]) {
         CGRect frame = [view convertRect:view.bounds toView:overlay];
         CGFloat width = CGRectGetWidth(frame);
         CGFloat height = CGRectGetHeight(frame);
@@ -956,11 +1068,112 @@ static void YTKACEShrinkNativeOverlayButton(UIView *view, UIView *overlay, BOOL 
         if (width >= 24.0 && width <= 64.0 && height >= 24.0 && height <= 64.0 &&
             width / MAX(1.0, height) > 0.6 && width / MAX(1.0, height) < 1.6 &&
             (topRow || fullscreen)) {
-            view.transform = CGAffineTransformMakeScale(0.85, 0.85);
+            YTKACENormalizeGlyphInButton((UIControl *)view);
         }
     }
     for (UIView *subview in view.subviews) {
-        YTKACEShrinkNativeOverlayButton(subview, overlay, insideYTKACE);
+        YTKACENormalizeNativeOverlayGlyphs(subview, overlay, insideYTKACE);
+    }
+}
+
+// The bottom-right fullscreen button and the bottom-left time labels
+// sit on glass pills in the 21.x player; show the glyphs and text
+// without the pills. A pill is only cleared when it wraps nothing but
+// the target controls, so shared containers (the scrubber row, the
+// engagement bar) keep their backgrounds.
+static BOOL YTKACEIsTimeLabelText(NSString *text) {
+    static NSRegularExpression *expression;
+    if (expression == nil) {
+        expression = [NSRegularExpression regularExpressionWithPattern:
+            @"^\\s*-?\\d{1,2}:\\d{2}(:\\d{2})?\\s*(/\\s*-?\\d{1,2}:\\d{2}(:\\d{2})?\\s*)?$"
+            options:0 error:nil];
+    }
+    if (text.length == 0) return NO;
+    return [expression firstMatchInString:text options:0
+                                    range:NSMakeRange(0, text.length)] != nil;
+}
+
+static void YTKACECollectStripTargets(UIView *view, UIView *overlay, NSMutableArray<UIView *> *targets) {
+    CGRect frame = [view convertRect:view.bounds toView:overlay];
+    const BOOL bottomBand = CGRectGetMinY(frame) > CGRectGetHeight(overlay.bounds) * 0.6;
+    if (bottomBand &&
+        ([view.accessibilityIdentifier isEqualToString:@"id.player.watch.fullscreen.button"] ||
+         [view.accessibilityIdentifier isEqualToString:@"id.player.watch.exit_fullscreen.button"] ||
+         ([view isKindOfClass:UILabel.class] && YTKACEIsTimeLabelText(((UILabel *)view).text)))) {
+        [targets addObject:view];
+        return;
+    }
+    for (UIView *subview in view.subviews) YTKACECollectStripTargets(subview, overlay, targets);
+}
+
+static BOOL YTKACESubtreeHasForeignControl(UIView *view, NSSet<UIView *> *targets) {
+    if ([view isKindOfClass:UIControl.class] && ![targets containsObject:view]) return YES;
+    for (UIView *subview in view.subviews) {
+        if (YTKACESubtreeHasForeignControl(subview, targets)) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACEViewIsOrContainsTarget(UIView *view, NSSet<UIView *> *targets) {
+    if ([targets containsObject:view]) return YES;
+    for (UIView *subview in view.subviews) {
+        if (YTKACEViewIsOrContainsTarget(subview, targets)) return YES;
+    }
+    return NO;
+}
+
+// Clears one pill-level view; returns YES when it actually had a
+// background, so callers can stop climbing there.
+static BOOL YTKACEClearPillBackground(UIView *pill, NSSet<UIView *> *targets) {
+    BOOL had = pill.backgroundColor != nil ||
+        [pill.layer isKindOfClass:CAGradientLayer.class];
+    if ([pill isKindOfClass:UIVisualEffectView.class]) {
+        had = had || ((UIVisualEffectView *)pill).effect != nil;
+        ((UIVisualEffectView *)pill).effect = nil;
+    }
+    pill.backgroundColor = nil;
+    for (CALayer *layer in pill.layer.sublayers) {
+        if ([layer isKindOfClass:CAGradientLayer.class]) { layer.hidden = YES; had = YES; }
+    }
+    for (UIView *subview in pill.subviews) {
+        if (YTKACEViewIsOrContainsTarget(subview, targets)) continue;
+        if ([subview isKindOfClass:UIVisualEffectView.class] || subview.backgroundColor != nil ||
+            [subview.layer isKindOfClass:CAGradientLayer.class]) {
+            subview.hidden = YES;
+            had = YES;
+        }
+    }
+    return had;
+}
+
+static void YTKACEClearControlDisc(UIControl *control) {
+    for (UIView *subview in control.subviews) {
+        if ([subview isKindOfClass:UIImageView.class] || [subview isKindOfClass:UILabel.class]) continue;
+        if ([subview isKindOfClass:UIVisualEffectView.class]) { subview.hidden = YES; continue; }
+        if ([subview.layer isKindOfClass:CAGradientLayer.class]) { subview.hidden = YES; continue; }
+        for (CALayer *layer in subview.layer.sublayers) {
+            if ([layer isKindOfClass:CAGradientLayer.class]) { subview.hidden = YES; break; }
+        }
+    }
+}
+
+static void YTKACEStripBottomControlBackgrounds(UIView *overlay) {
+    NSMutableArray<UIView *> *targets = [NSMutableArray array];
+    YTKACECollectStripTargets(overlay, overlay, targets);
+    if (targets.count == 0) return;
+    NSSet<UIView *> *targetSet = [NSSet setWithArray:targets];
+    for (UIView *target in targets) {
+        if ([target isKindOfClass:UILabel.class]) target.backgroundColor = nil;
+        if ([target isKindOfClass:UIControl.class]) YTKACEClearControlDisc((UIControl *)target);
+        int levels = 0;
+        for (UIView *ancestor = target.superview;
+             ancestor != nil && ancestor != overlay && levels < 4;
+             ancestor = ancestor.superview, levels++) {
+            if (YTKACESubtreeHasForeignControl(ancestor, targetSet)) break;
+            if (CGRectGetWidth(ancestor.bounds) > CGRectGetWidth(target.bounds) * 3.5 &&
+                CGRectGetHeight(ancestor.bounds) > CGRectGetHeight(target.bounds) * 2.0) break;
+            if (YTKACEClearPillBackground(ancestor, targetSet)) break;
+        }
     }
 }
 
@@ -974,6 +1187,12 @@ static void YTKACEOverlaySetBackgroundVisible(id receiver, SEL selector, BOOL vi
     if (OriginalSetBackgroundVisible != NULL) {
         ((void (*)(id, SEL, BOOL, BOOL))OriginalSetBackgroundVisible)(receiver, selector, visible, NO);
     }
+    // Restyle the scrim at the moment YouTube shows it, not only on
+    // the next layout pass.
+    if ([receiver isKindOfClass:UIView.class] &&
+        !YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {
+        YTKACEFlattenOverlayScrim((UIView *)receiver);
+    }
 }
 
 static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
@@ -984,39 +1203,31 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEApplyProductVisibility(receiver);
     if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {
         for (UIView *subview in receiver.subviews) {
-            if (YTKACEIsDarkOverlayView(subview)) {
+            if (YTKACEIsOverlayScrimCandidate(subview, receiver)) {
                 YTKACESetOverlayHidden(subview, YES);
             }
         }
     } else {
-        // No gradient: flatten the stock scrim to one uniform dim over
-        // the whole picture while the controls are up. The gradient
-        // lives in the scrim view's subviews / sublayers (or its own
-        // gradient layer), so hide or flatten those and give the view
-        // itself a translucent black fill; YouTube still fades the
-        // view in and out with the controls. 60% matches the YTLite-era
-        // player, measured off a white-video screenshot (RGB 102/255,
-        // uniform at every sampled point).
-        UIColor *dim = [UIColor colorWithWhite:0.0 alpha:0.60];
-        for (UIView *subview in receiver.subviews) {
-            if (!YTKACEIsDarkOverlayView(subview)) continue;
-            for (UIView *child in subview.subviews) child.hidden = YES;
-            for (CALayer *layer in subview.layer.sublayers) {
-                if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
-            }
-            if ([subview.layer isKindOfClass:CAGradientLayer.class]) {
-                ((CAGradientLayer *)subview.layer).colors = @[(id)dim.CGColor, (id)dim.CGColor];
-            }
-            subview.backgroundColor = dim;
-        }
+        YTKACEFlattenOverlayScrim(receiver);
     }
-    YTKACEShrinkNativeOverlayButton(receiver, receiver, NO);
+    YTKACENormalizeNativeOverlayGlyphs(receiver, receiver, NO);
+    YTKACEStripBottomControlBackgrounds(receiver);
 }
 
 static void YTKACEDidUpdatePlayerOverlayContent(id receiver, SEL selector,
                                                  id provider, id overlay) {
     YTKACEForwardProductOverlay(receiver, selector, provider, overlay,
                                  OriginalDidUpdatePlayerOverlayContent);
+    // Buttons rebuilt by a layout change arrive here before the next
+    // layout pass; normalise them right away so sizes never flash back
+    // to stock when the overlay's icons are rearranged.
+    UIView *view = [overlay isKindOfClass:UIView.class] ? overlay :
+        ([receiver isKindOfClass:UIView.class] ? (UIView *)receiver : nil);
+    if (view != nil &&
+        [NSStringFromClass(view.class) containsString:@"VideoPlayerOverlayView"]) {
+        YTKACENormalizeNativeOverlayGlyphs(view, view, NO);
+        YTKACEStripBottomControlBackgrounds(view);
+    }
 }
 
 static BOOL YTKACEHasProductsInVideoOverlay(id receiver, SEL selector) {
