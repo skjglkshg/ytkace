@@ -123,7 +123,7 @@ static void YTKACEStyleQualityButton(UIButton *button) {
             if (constraint.firstItem == button && constraint.firstAttribute == NSLayoutAttributeWidth &&
                 constraint.relation == NSLayoutRelationEqual) constraint.active = NO;
         }
-        NSLayoutConstraint *minimum = [button.widthAnchor constraintGreaterThanOrEqualToConstant:40.0];
+        NSLayoutConstraint *minimum = [button.widthAnchor constraintGreaterThanOrEqualToConstant:34.0];
         minimum.active = YES;
         objc_setAssociatedObject(button, YTKACEQualityMinWidthAssociation, minimum, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -132,7 +132,7 @@ static void YTKACEStyleQualityButton(UIButton *button) {
     button.titleLabel.font = [UIFont systemFontOfSize:compact ? 10.0 : 17.0 weight:UIFontWeightSemibold];
     button.titleLabel.numberOfLines = compact ? 3 : 1;
     NSLayoutConstraint *minimum = objc_getAssociatedObject(button, YTKACEQualityMinWidthAssociation);
-    minimum.constant = compact ? 24.0 : 40.0;
+    minimum.constant = compact ? 24.0 : 34.0;
 }
 
 static void YTKACESetQualityTitle(UIButton *button, NSString *quality) {

@@ -169,12 +169,12 @@ UIImage *YTKACESpeedButtonImage(BOOL plus) {
     CGContextRef context = UIGraphicsGetCurrentContext();
     CGContextSetStrokeColorWithColor(context, UIColor.whiteColor.CGColor);
     CGContextSetLineWidth(context, 2.0);
-    CGContextAddEllipseInRect(context, CGRectInset((CGRect){CGPointZero, size}, 1.5, 1.5));
-    CGContextMoveToPoint(context, 6.5, 11.0);
-    CGContextAddLineToPoint(context, 15.5, 11.0);
+    // No circle: plain + / - strokes read better at overlay size.
+    CGContextMoveToPoint(context, 3.5, 11.0);
+    CGContextAddLineToPoint(context, 18.5, 11.0);
     if (plus) {
-        CGContextMoveToPoint(context, 11.0, 6.5);
-        CGContextAddLineToPoint(context, 11.0, 15.5);
+        CGContextMoveToPoint(context, 11.0, 3.5);
+        CGContextAddLineToPoint(context, 11.0, 18.5);
     }
     CGContextStrokePath(context);
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
