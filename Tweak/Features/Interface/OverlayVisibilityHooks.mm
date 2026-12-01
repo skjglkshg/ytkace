@@ -19,6 +19,7 @@ static const void *YTKACEProductHiddenAssociation = &YTKACEProductHiddenAssociat
 static const void *YTKACETimelyShelfProductAssociation = &YTKACETimelyShelfProductAssociation;
 static const NSInteger YTKACETimelyShelfStateHidden = 2;
 static IMP OriginalVideoOverlayLayout;
+static IMP OriginalSetBackgroundVisible;
 static IMP OriginalShouldHidePreviousButton;
 static IMP OriginalShouldHideNextButton;
 static IMP OriginalSetPreviousButtonEnabled;
@@ -937,6 +938,42 @@ void YTKACEHideProductSubtree(UIView *root) {
     YTKACESweepProductViews(root, YES);
 }
 
+// YouTube's own top-row buttons (gear, captions, cast...) and the
+// fullscreen button read oversized next to YTKACE's 34pt buttons, so
+// scale them to 85% about their centres. Layout is untouched (transform
+// only); YTKACE's own stacks are skipped, as are the centre controls.
+static void YTKACEShrinkNativeOverlayButton(UIView *view, UIView *overlay, BOOL insideYTKACE) {
+    insideYTKACE = insideYTKACE ||
+        [view.accessibilityIdentifier isEqualToString:@"YTKACEOverlayControls"];
+    if (!insideYTKACE && [view isKindOfClass:UIControl.class] &&
+        CGAffineTransformIsIdentity(view.transform)) {
+        CGRect frame = [view convertRect:view.bounds toView:overlay];
+        CGFloat width = CGRectGetWidth(frame);
+        CGFloat height = CGRectGetHeight(frame);
+        BOOL fullscreen = [view.accessibilityIdentifier isEqualToString:@"id.player.watch.fullscreen.button"] ||
+            [view.accessibilityIdentifier isEqualToString:@"id.player.watch.exit_fullscreen.button"];
+        BOOL topRow = CGRectGetMidY(frame) < CGRectGetHeight(overlay.bounds) * 0.35;
+        if (width >= 24.0 && width <= 64.0 && height >= 24.0 && height <= 64.0 &&
+            width / MAX(1.0, height) > 0.6 && width / MAX(1.0, height) < 1.6 &&
+            (topRow || fullscreen)) {
+            view.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEShrinkNativeOverlayButton(subview, overlay, insideYTKACE);
+    }
+}
+
+// YTLite's only dimming hook, carried over: YouTube's overlay background
+// takes a gradient flag, so ask for the plain background instead. If the
+// method is gone in this YouTube version the install below just fails
+// and the layout hook's scrim flattening remains as the fallback.
+static void YTKACEOverlaySetBackgroundVisible(id receiver, SEL selector, BOOL visible, BOOL gradient) {
+    if (OriginalSetBackgroundVisible != NULL) {
+        ((void (*)(id, SEL, BOOL, BOOL))OriginalSetBackgroundVisible)(receiver, selector, visible, NO);
+    }
+}
+
 static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     if (OriginalVideoOverlayLayout != NULL) {
         ((void (*)(id, SEL))OriginalVideoOverlayLayout)(receiver, selector);
@@ -949,7 +986,29 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
                 YTKACESetOverlayHidden(subview, YES);
             }
         }
+    } else {
+        // No gradient: flatten the stock scrim to one uniform dim over
+        // the whole picture while the controls are up. The gradient
+        // lives in the scrim view's subviews / sublayers (or its own
+        // gradient layer), so hide or flatten those and give the view
+        // itself a translucent black fill; YouTube still fades the
+        // view in and out with the controls. 60% matches the YTLite-era
+        // player, measured off a white-video screenshot (RGB 102/255,
+        // uniform at every sampled point).
+        UIColor *dim = [UIColor colorWithWhite:0.0 alpha:0.60];
+        for (UIView *subview in receiver.subviews) {
+            if (!YTKACEIsDarkOverlayView(subview)) continue;
+            for (UIView *child in subview.subviews) child.hidden = YES;
+            for (CALayer *layer in subview.layer.sublayers) {
+                if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
+            }
+            if ([subview.layer isKindOfClass:CAGradientLayer.class]) {
+                ((CAGradientLayer *)subview.layer).colors = @[(id)dim.CGColor, (id)dim.CGColor];
+            }
+            subview.backgroundColor = dim;
+        }
     }
+    YTKACEShrinkNativeOverlayButton(receiver, receiver, NO);
 }
 
 static void YTKACEDidUpdatePlayerOverlayContent(id receiver, SEL selector,
@@ -1653,6 +1712,10 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"layoutSubviews",
                               (IMP)YTKACEVideoOverlayLayout,
                               &OriginalVideoOverlayLayout);
+    YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayView",
+                              @"setBackgroundVisible:isGradientBackground:",
+                              (IMP)YTKACEOverlaySetBackgroundVisible,
+                              &OriginalSetBackgroundVisible);
     YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayViewController",
                               @"playerOverlayProvider:didUpdateContentForPlayerOverlay:",
                               (IMP)YTKACEDidUpdatePlayerOverlayContent,
