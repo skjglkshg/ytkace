@@ -301,7 +301,7 @@ static UIStackView *YTKACEStackForOverlay(UIView *overlay) {
     [overlay addSubview:stack];
     NSLayoutConstraint *trailing =
         [stack.trailingAnchor constraintEqualToAnchor:overlay.safeAreaLayoutGuide.trailingAnchor
-                                             constant:-10.0];
+                                             constant:-4.0];
     [NSLayoutConstraint activateConstraints:@[
         trailing,
         [stack.topAnchor constraintEqualToAnchor:overlay.safeAreaLayoutGuide.topAnchor constant:50.0],
@@ -351,13 +351,41 @@ static UIView *YTKACEFullscreenActionsHitTest(UIView *receiver, SEL selector, CG
 - (CGSize)columnSize;
 @end
 
+static const void *YTKACESpeedBackdropAssociation = &YTKACESpeedBackdropAssociation;
+
+// Liquid Glass panel behind the speed group in the left column, so its
+// + / value / - stack reads as one control, like the play button's glass.
+// Falls back to a plain dark panel where UIGlassEffect is unavailable.
+static UIView *YTKACEColumnSpeedBackdrop(UIView *host) {
+    UIView *backdrop = objc_getAssociatedObject(host, YTKACESpeedBackdropAssociation);
+    if (backdrop != nil) return backdrop;
+    Class effectClass = NSClassFromString(@"UIGlassEffect");
+    if (effectClass != Nil) {
+        SEL styleSelector = NSSelectorFromString(@"effectWithStyle:");
+        UIVisualEffect *effect = [effectClass respondsToSelector:styleSelector]
+            ? ((id (*)(id, SEL, NSInteger))objc_msgSend)(effectClass, styleSelector, 0)
+            : [effectClass new];
+        backdrop = [[UIVisualEffectView alloc] initWithEffect:effect];
+    } else {
+        backdrop = [UIView new];
+        // The YTLite-era speed pill measured ~30% black over the dim.
+        backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
+        backdrop.layer.masksToBounds = YES;
+    }
+    backdrop.userInteractionEnabled = NO;
+    backdrop.layer.cornerCurve = kCACornerCurveContinuous;
+    backdrop.hidden = YES;
+    objc_setAssociatedObject(host, YTKACESpeedBackdropAssociation, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return backdrop;
+}
+
 @implementation YTKACEColumnStackView
 
 // Our buttons are 40pt square; text ones (quality, speed) get wider.
 static CGSize YTKACEColumnButtonSize(UIView *view) {
     const CGSize intrinsic = view.intrinsicContentSize;
-    const CGFloat width = intrinsic.width > 0.0 && intrinsic.width != UIViewNoIntrinsicMetric ? intrinsic.width : 40.0;
-    return CGSizeMake(ceil(MAX(40.0, width)), 40.0);
+    const CGFloat width = intrinsic.width > 0.0 && intrinsic.width != UIViewNoIntrinsicMetric ? intrinsic.width : 34.0;
+    return CGSizeMake(ceil(MAX(34.0, width)), 34.0);
 }
 
 - (NSMutableArray<UIView *> *)items {
@@ -472,10 +500,28 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
     [super layoutSubviews];
     NSArray<NSValue *> *frames = [self columnFrames:NULL];
     NSUInteger index = 0;
+    CGRect speedFrame = CGRectNull;
     for (UIView *view in self.items) {
         if (view.hidden || index >= frames.count) continue;
         const CGRect frame = frames[index++].CGRectValue;
         if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+        id group = objc_getAssociatedObject(view, YTKACEOverlayGroupAssociation);
+        if ([group isKindOfClass:NSString.class] && [(NSString *)group isEqualToString:@"speed"]) {
+            speedFrame = CGRectIsNull(speedFrame) ? frame : CGRectUnion(speedFrame, frame);
+        }
+    }
+    // Keep the speed group's glass panel fitted behind its buttons.
+    UIView *backdrop = objc_getAssociatedObject(self, YTKACESpeedBackdropAssociation);
+    if (CGRectIsNull(speedFrame)) {
+        backdrop.hidden = YES;
+    } else {
+        if (backdrop == nil) backdrop = YTKACEColumnSpeedBackdrop(self);
+        if (backdrop.superview != self) [self insertSubview:backdrop atIndex:0];
+        else if (self.subviews.firstObject != backdrop) [self sendSubviewToBack:backdrop];
+        const CGRect panel = CGRectInset(speedFrame, -6.0, -6.0);
+        if (!CGRectEqualToRect(backdrop.frame, panel)) backdrop.frame = panel;
+        backdrop.layer.cornerRadius = panel.size.width / 2.0;
+        backdrop.hidden = NO;
     }
 }
 
@@ -673,7 +719,7 @@ static void YTKACEPlaceZoneStack(UIStackView *stack, UIView *overlay, CGFloat ri
     CGSize size = [stack systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
     size.height = 40.0;
     const CGFloat minimum = stack.superview == overlay
-        ? CGRectGetMinX(overlay.safeAreaLayoutGuide.layoutFrame) + 8.0 : 8.0;
+        ? CGRectGetMinX(overlay.safeAreaLayoutGuide.layoutFrame) + 4.0 : 4.0;
     const CGFloat left = MAX(minimum, right - size.width);
     CGRect frame = CGRectMake(left, round(centerY - size.height * 0.5), right - left, size.height);
     if (!CGRectEqualToRect(stack.frame, frame)) {
@@ -1353,7 +1399,7 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
     button.tintColor = UIColor.whiteColor;
     if (@available(iOS 13.0, *)) {
         UIImageSymbolConfiguration *configuration =
-            [UIImageSymbolConfiguration configurationWithPointSize:21.0
+            [UIImageSymbolConfiguration configurationWithPointSize:18.0
                                                             weight:UIImageSymbolWeightMedium];
         [button setPreferredSymbolConfiguration:configuration
                                 forImageInState:UIControlStateNormal];
@@ -1365,8 +1411,9 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
     [button addTarget:YTKACEOverlayTapRouter.sharedRouter action:@selector(buttonTouched:)
      forControlEvents:UIControlEventTouchDown];
     [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.widthAnchor constraintEqualToConstant:40.0].active = YES;
-    [button.heightAnchor constraintEqualToConstant:40.0].active = YES;
+    // 34pt instead of 40: the stock overlay buttons read oversized.
+    [button.widthAnchor constraintEqualToConstant:34.0].active = YES;
+    [button.heightAnchor constraintEqualToConstant:34.0].active = YES;
     if (YTKACECurrentOverlayGroup != nil) {
         objc_setAssociatedObject(button, YTKACEOverlayGroupAssociation, YTKACECurrentOverlayGroup,
                                  OBJC_ASSOCIATION_COPY_NONATOMIC);
