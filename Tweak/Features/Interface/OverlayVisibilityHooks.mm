@@ -161,49 +161,63 @@ static BOOL YTKACEIsDarkOverlayView(UIView *view) {
         isEqualToString:@"YTMainAppVideoOverlayAccessibilityGlassContainerView"];
 }
 
-// The strict check above keys on the exact neighbour class, which can
-// differ between YouTube builds; a full-size plain view sitting low in
-// the overlay's subview order is the same scrim for our purposes.
-static BOOL YTKACEIsOverlayScrimCandidate(UIView *view, UIView *root) {
-    if (YTKACEIsDarkOverlayView(view)) return YES;
-    if (view.superview != root) return NO;
-    if ([view isKindOfClass:UIControl.class]) return NO;
-    if ([NSStringFromClass(view.class)
-            isEqualToString:@"YTMainAppVideoOverlayAccessibilityGlassContainerView"]) return NO;
-    if ([view.accessibilityIdentifier hasPrefix:@"YTKACE"]) return NO;
-    if (fabs(CGRectGetWidth(view.bounds) - CGRectGetWidth(root.bounds)) >= 2.0 ||
-        fabs(CGRectGetHeight(view.bounds) - CGRectGetHeight(root.bounds)) >= 2.0) {
-        return NO;
+// The scrim is the overlay's own background view, and it is only ever
+// touched after a positive identification: the view sits in an ivar on
+// the overlay, and the strict structural check above is the fallback.
+// v2 loosened this to "any full-size view low in the subview order" and
+// hid the match's children; on device that could pick a container and
+// hide the controls inside it, so the loose matching is gone.
+static const char *const YTKACEOverlayScrimIvarNames[] = {
+    "_backgroundView", "backgroundView", "_backgroundOverlayView",
+    "_overlayBackgroundView", "_gradientBackgroundView", "_scrimView",
+    "_dimmingView", "_overlayDimmingView",
+};
+static const NSUInteger YTKACEOverlayScrimIvarNameCount =
+    sizeof(YTKACEOverlayScrimIvarNames) / sizeof(YTKACEOverlayScrimIvarNames[0]);
+
+static UIView *YTKACEOverlayScrimIvarProbe(UIView *overlay, const char *name) {
+    if (class_getInstanceVariable(object_getClass(overlay), name) == NULL) return nil;
+    id value = YTKACEOverlayIvarView(overlay, name);
+    return [value isKindOfClass:UIView.class] ? (UIView *)value : nil;
+}
+
+static BOOL YTKACEOverlayScrimSizeMatches(UIView *candidate, UIView *overlay) {
+    return candidate.superview == overlay &&
+        fabs(CGRectGetWidth(candidate.bounds) - CGRectGetWidth(overlay.bounds)) < 2.0 &&
+        fabs(CGRectGetHeight(candidate.bounds) - CGRectGetHeight(overlay.bounds)) < 2.0;
+}
+
+static UIView *YTKACEOverlayScrimView(UIView *overlay) {
+    for (NSUInteger i = 0; i < YTKACEOverlayScrimIvarNameCount; i++) {
+        UIView *candidate = YTKACEOverlayScrimIvarProbe(overlay, YTKACEOverlayScrimIvarNames[i]);
+        if (candidate != nil && YTKACEOverlayScrimSizeMatches(candidate, overlay)) {
+            return candidate;
+        }
     }
-    NSUInteger index = [root.subviews indexOfObjectIdenticalTo:view];
-    if (index == NSNotFound || index > 2) return NO;
-    if (index == 0) return YES;
-    if (view.backgroundColor != nil) return YES;
-    if ([view.layer isKindOfClass:CAGradientLayer.class]) return YES;
-    for (CALayer *layer in view.layer.sublayers) {
-        if ([layer isKindOfClass:CAGradientLayer.class]) return YES;
+    for (UIView *subview in overlay.subviews) {
+        if (YTKACEIsDarkOverlayView(subview)) return subview;
     }
-    return NO;
+    return nil;
 }
 
 // One uniform dim over the whole picture while the controls are up:
 // hide or flatten the scrim's gradient pieces and give the view itself
-// a translucent black fill; YouTube still fades the view in and out
-// with the controls. 75%: the 60% measured off the YTLite-era player
-// read too weak on the 21.x player.
+// a black fill; YouTube still fades the view in and out with the
+// controls. The colour alpha is 1.0 because the scrim view's own alpha
+// multiplies it (on device a 0.75 colour read back as a 45% dim), so
+// 1.0 lands near the ~60% effective dim of the YTLite-era player.
 static void YTKACEFlattenOverlayScrim(UIView *overlay) {
-    UIColor *dim = [UIColor colorWithWhite:0.0 alpha:0.75];
-    for (UIView *subview in overlay.subviews) {
-        if (!YTKACEIsOverlayScrimCandidate(subview, overlay)) continue;
-        for (UIView *child in subview.subviews) child.hidden = YES;
-        for (CALayer *layer in subview.layer.sublayers) {
-            if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
-        }
-        if ([subview.layer isKindOfClass:CAGradientLayer.class]) {
-            ((CAGradientLayer *)subview.layer).colors = @[(id)dim.CGColor, (id)dim.CGColor];
-        }
-        subview.backgroundColor = dim;
+    UIView *scrim = YTKACEOverlayScrimView(overlay);
+    if (scrim == nil) return;
+    UIColor *dim = [UIColor colorWithWhite:0.0 alpha:1.0];
+    for (UIView *child in scrim.subviews) child.hidden = YES;
+    for (CALayer *layer in scrim.layer.sublayers) {
+        if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
     }
+    if ([scrim.layer isKindOfClass:CAGradientLayer.class]) {
+        ((CAGradientLayer *)scrim.layer).colors = @[(id)dim.CGColor, (id)dim.CGColor];
+    }
+    scrim.backgroundColor = dim;
 }
 
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
@@ -983,79 +997,118 @@ void YTKACEHideProductSubtree(UIView *root) {
     YTKACESweepProductViews(root, YES);
 }
 
-// v1 scaled the whole control to 85%, which left the tap frame and the
-// press highlight at stock geometry (the highlight read off-centre) and
-// did not survive YouTube rebuilding its buttons. Instead, scale only
-// the glyph inside each native button so every glyph in the row reads
-// the same size as YTKACE's own 18pt symbols; frames, hit areas and the
-// highlight stay stock and centred. The scale is computed from the
-// glyph view's bounds (never its frame, which a transform would feed
-// back into the calculation) and tracked per view: if anything else
-// rewrites the transform, that view is left alone from then on.
-static const void *YTKACEGlyphScaleAssociation = &YTKACEGlyphScaleAssociation;
-static const void *YTKACEGlyphOptOutAssociation = &YTKACEGlyphOptOutAssociation;
-static const CGFloat YTKACENativeGlyphTarget = 18.0;
+// MARK: Overlay diagnostics (v3)
+//
+// Read-only logging for the overlay problems that cannot be reproduced
+// off device. v1 scaled whole controls and v2 scaled glyphs, both via
+// transforms that YouTube's own layout then fought (icons drifted away
+// from their glass pills while the tap targets stayed put), so v3
+// writes no transforms at all; the bottom background stripping is also
+// removed until the logs identify what actually draws those pills.
+// Everything in this section is inert unless YTKACE's debug logging is
+// on, and it never writes to the view tree. Captures land in the shared
+// debug log under the "ovdiag" identifier.
 
-static UIImageView *YTKACEGlyphViewIn(UIView *view, int depth) {
-    if (depth > 3) return nil;
-    UIImageView *best = nil;
-    CGFloat bestArea = 0.0;
+static const void *YTKACEDiagLastCaptureAssociation = &YTKACEDiagLastCaptureAssociation;
+static const void *YTKACEDiagSignatureAssociation = &YTKACEDiagSignatureAssociation;
+static const void *YTKACEDiagSigCheckAssociation = &YTKACEDiagSigCheckAssociation;
+static const void *YTKACEDiagDidUpdateAssociation = &YTKACEDiagDidUpdateAssociation;
+
+static NSString *YTKACEDiagClean(NSString *value, NSUInteger limit) {
+    if (value == nil) return @"";
+    NSString *clean = [[value componentsSeparatedByCharactersInSet:
+        NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    if (clean.length > limit) {
+        clean = [[clean substringToIndex:limit] stringByAppendingString:@"~"];
+    }
+    return clean;
+}
+
+static NSString *YTKACEDiagLineForView(UIView *view, UIView *root) {
+    NSMutableString *line = [NSMutableString string];
+    CGRect inRoot = view == root ? view.bounds : [view convertRect:view.bounds toView:root];
+    NSUInteger index = view.superview != nil
+        ? [view.superview.subviews indexOfObjectIdenticalTo:view] : NSNotFound;
+    [line appendFormat:@"%@ %p sup=%p idx=%lu root={%.0f,%.0f,%.0f,%.0f} ctr={%.0f,%.0f} b={%.0f,%.0f} hid=%d a=%.2f tr=%@",
+        NSStringFromClass(view.class), view, view.superview, (unsigned long)index,
+        inRoot.origin.x, inRoot.origin.y, inRoot.size.width, inRoot.size.height,
+        CGRectGetMidX(inRoot), CGRectGetMidY(inRoot),
+        CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds),
+        view.hidden ? 1 : 0, view.alpha,
+        CGAffineTransformIsIdentity(view.transform) ? @"I" : @"X"];
+    if (view.accessibilityIdentifier.length > 0) {
+        [line appendFormat:@" acc=%@", YTKACEDiagClean(view.accessibilityIdentifier, 80)];
+    }
+    CGFloat bgAlpha = -1.0;
+    if (view.backgroundColor != nil) bgAlpha = CGColorGetAlpha(view.backgroundColor.CGColor);
+    NSUInteger gradients = 0;
+    for (CALayer *layer in view.layer.sublayers) {
+        if ([layer isKindOfClass:CAGradientLayer.class]) gradients++;
+    }
+    [line appendFormat:@" bgA=%.2f grad=%lu%@", bgAlpha, (unsigned long)gradients,
+        [view.layer isKindOfClass:CAGradientLayer.class] ? @"+self" : @""];
+    if ([view isKindOfClass:UILabel.class]) {
+        [line appendFormat:@" txt=\"%@\"", YTKACEDiagClean(((UILabel *)view).text, 48)];
+    }
+    if ([view isKindOfClass:UIImageView.class]) {
+        UIImage *image = ((UIImageView *)view).image;
+        if (image != nil) {
+            [line appendFormat:@" img={%.0f,%.0f} sym=%d cm=%ld", image.size.width,
+                image.size.height, image.isSymbolImage ? 1 : 0,
+                (long)((UIImageView *)view).contentMode];
+        }
+    }
+    if ([view isKindOfClass:UIControl.class]) {
+        UIControl *control = (UIControl *)view;
+        [line appendFormat:@" ctl en=%d sel=%d hi=%d", control.enabled ? 1 : 0,
+            control.selected ? 1 : 0, control.highlighted ? 1 : 0];
+        if (control.accessibilityLabel.length > 0) {
+            [line appendFormat:@" a11y=\"%@\"", YTKACEDiagClean(control.accessibilityLabel, 48)];
+        }
+        if ([control isKindOfClass:UIButton.class]) {
+            UIButton *button = (UIButton *)control;
+            UIImage *image = button.currentImage;
+            if (image != nil) {
+                [line appendFormat:@" btn img={%.0f,%.0f} sym=%d cfg=%d", image.size.width,
+                    image.size.height, image.isSymbolImage ? 1 : 0,
+                    button.configuration != nil ? 1 : 0];
+            }
+            if (button.currentTitle.length > 0) {
+                [line appendFormat:@" title=\"%@\"", YTKACEDiagClean(button.currentTitle, 48)];
+            }
+        }
+    }
+    if ([view isKindOfClass:UIVisualEffectView.class]) {
+        [line appendFormat:@" fx=%d", ((UIVisualEffectView *)view).effect != nil ? 1 : 0];
+    }
+    if ([view isKindOfClass:UIStackView.class]) {
+        NSMutableArray<NSString *> *ids = [NSMutableArray array];
+        for (UIView *arranged in ((UIStackView *)view).arrangedSubviews) {
+            [ids addObject:[NSString stringWithFormat:@"%p", arranged]];
+        }
+        [line appendFormat:@" arranged=[%@]", [ids componentsJoinedByString:@","]];
+    }
+    return line;
+}
+
+static void YTKACEDiagDumpView(UIView *view, UIView *root, int depth,
+                               NSMutableArray<NSString *> *lines, int *budget) {
+    if (*budget <= 0) return;
+    (*budget)--;
+    NSMutableString *line = [NSMutableString string];
+    for (int i = 0; i < depth; i++) [line appendString:@"  "];
+    [line appendString:YTKACEDiagLineForView(view, root)];
+    [lines addObject:line];
+    if (depth >= 10) return;
     for (UIView *subview in view.subviews) {
-        UIImageView *candidate = nil;
-        if ([subview isKindOfClass:UIImageView.class]) {
-            candidate = (UIImageView *)subview;
-        } else {
-            candidate = YTKACEGlyphViewIn(subview, depth + 1);
-        }
-        if (candidate != nil) {
-            const CGFloat area = CGRectGetWidth(candidate.bounds) * CGRectGetHeight(candidate.bounds);
-            if (area > bestArea) { bestArea = area; best = candidate; }
-        }
-    }
-    return best;
-}
-
-static void YTKACENormalizeGlyphInButton(UIControl *button) {
-    UIImageView *glyph = nil;
-    if ([button isKindOfClass:UIButton.class]) glyph = ((UIButton *)button).imageView;
-    if (glyph == nil || glyph.image == nil) glyph = YTKACEGlyphViewIn(button, 0);
-    if (glyph == nil) return;
-    if (objc_getAssociatedObject(glyph, YTKACEGlyphOptOutAssociation) != nil) return;
-    const CGFloat size = MAX(CGRectGetWidth(glyph.bounds), CGRectGetHeight(glyph.bounds));
-    if (size <= 0.0) return;
-    NSNumber *applied = objc_getAssociatedObject(glyph, YTKACEGlyphScaleAssociation);
-    if (applied != nil) {
-        // We scaled this view before: keep driving it only while the
-        // transform is still exactly ours.
-        if (fabs(glyph.transform.a - applied.doubleValue) > 0.01 ||
-            fabs(glyph.transform.d - applied.doubleValue) > 0.01 ||
-            fabs(glyph.transform.b) > 0.01 || fabs(glyph.transform.c) > 0.01) {
-            objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(glyph, YTKACEGlyphOptOutAssociation, @YES,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
-    } else if (!CGAffineTransformIsIdentity(glyph.transform)) {
-        return; // Someone else's transform: not ours to drive.
-    }
-    const CGFloat desired = MIN(1.0, YTKACENativeGlyphTarget / size);
-    if (fabs(desired - 1.0) < 0.01) {
-        if (applied != nil) {
-            glyph.transform = CGAffineTransformIdentity;
-            objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-    if (applied == nil || fabs(applied.doubleValue - desired) > 0.01) {
-        glyph.transform = CGAffineTransformMakeScale(desired, desired);
-        objc_setAssociatedObject(glyph, YTKACEGlyphScaleAssociation, @(desired),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEDiagDumpView(subview, root, depth + 1, lines, budget);
     }
 }
 
-static void YTKACENormalizeNativeOverlayGlyphs(UIView *view, UIView *overlay, BOOL insideYTKACE) {
+// Replays the shipped v2 glyph rule without writing anything, so the
+// log shows whether it would have caught the centre buttons too.
+static void YTKACEDiagRuleWalk(UIView *view, UIView *overlay, BOOL insideYTKACE,
+                               NSMutableArray<NSString *> *lines) {
     insideYTKACE = insideYTKACE ||
         [view.accessibilityIdentifier isEqualToString:@"YTKACEOverlayControls"];
     if (!insideYTKACE && [view isKindOfClass:UIControl.class]) {
@@ -1065,116 +1118,187 @@ static void YTKACENormalizeNativeOverlayGlyphs(UIView *view, UIView *overlay, BO
         BOOL fullscreen = [view.accessibilityIdentifier isEqualToString:@"id.player.watch.fullscreen.button"] ||
             [view.accessibilityIdentifier isEqualToString:@"id.player.watch.exit_fullscreen.button"];
         BOOL topRow = CGRectGetMidY(frame) < CGRectGetHeight(overlay.bounds) * 0.35;
-        if (width >= 24.0 && width <= 64.0 && height >= 24.0 && height <= 64.0 &&
+        BOOL candidate = width >= 24.0 && width <= 64.0 && height >= 24.0 && height <= 64.0 &&
             width / MAX(1.0, height) > 0.6 && width / MAX(1.0, height) < 1.6 &&
-            (topRow || fullscreen)) {
-            YTKACENormalizeGlyphInButton((UIControl *)view);
-        }
+            (topRow || fullscreen);
+        [lines addObject:[NSString stringWithFormat:
+            @"rule %p %@ ctr={%.0f,%.0f} size={%.0f,%.0f} top=%d fs=%d v2glyph=%d",
+            view, NSStringFromClass(view.class), CGRectGetMidX(frame), CGRectGetMidY(frame),
+            width, height, topRow ? 1 : 0, fullscreen ? 1 : 0, candidate ? 1 : 0]];
     }
     for (UIView *subview in view.subviews) {
-        YTKACENormalizeNativeOverlayGlyphs(subview, overlay, insideYTKACE);
+        YTKACEDiagRuleWalk(subview, overlay, insideYTKACE, lines);
     }
 }
 
-// The bottom-right fullscreen button and the bottom-left time labels
-// sit on glass pills in the 21.x player; show the glyphs and text
-// without the pills. A pill is only cleared when it wraps nothing but
-// the target controls, so shared containers (the scrubber row, the
-// engagement bar) keep their backgrounds.
-static BOOL YTKACEIsTimeLabelText(NSString *text) {
-    static NSRegularExpression *expression;
-    if (expression == nil) {
-        expression = [NSRegularExpression regularExpressionWithPattern:
-            @"^\\s*-?\\d{1,2}:\\d{2}(:\\d{2})?\\s*(/\\s*-?\\d{1,2}:\\d{2}(:\\d{2})?\\s*)?$"
-            options:0 error:nil];
+static void YTKACEDiagScrim(UIView *overlay, NSMutableArray<NSString *> *lines) {
+    for (NSUInteger i = 0; i < YTKACEOverlayScrimIvarNameCount; i++) {
+        const char *name = YTKACEOverlayScrimIvarNames[i];
+        UIView *candidate = YTKACEOverlayScrimIvarProbe(overlay, name);
+        [lines addObject:[NSString stringWithFormat:@"scrim ivar %s -> %@ %p sizeOK=%d",
+            name, candidate != nil ? NSStringFromClass(candidate.class) : @"nil", candidate,
+            candidate != nil && YTKACEOverlayScrimSizeMatches(candidate, overlay) ? 1 : 0]];
     }
-    if (text.length == 0) return NO;
-    return [expression firstMatchInString:text options:0
-                                    range:NSMakeRange(0, text.length)] != nil;
-}
-
-static void YTKACECollectStripTargets(UIView *view, UIView *overlay, NSMutableArray<UIView *> *targets) {
-    CGRect frame = [view convertRect:view.bounds toView:overlay];
-    const BOOL bottomBand = CGRectGetMinY(frame) > CGRectGetHeight(overlay.bounds) * 0.6;
-    if (bottomBand &&
-        ([view.accessibilityIdentifier isEqualToString:@"id.player.watch.fullscreen.button"] ||
-         [view.accessibilityIdentifier isEqualToString:@"id.player.watch.exit_fullscreen.button"] ||
-         ([view isKindOfClass:UILabel.class] && YTKACEIsTimeLabelText(((UILabel *)view).text)))) {
-        [targets addObject:view];
+    UIView *scrim = YTKACEOverlayScrimView(overlay);
+    if (scrim == nil) {
+        [lines addObject:@"scrim identified none"];
         return;
     }
-    for (UIView *subview in view.subviews) YTKACECollectStripTargets(subview, overlay, targets);
+    NSMutableString *alphas = [NSMutableString string];
+    for (UIView *node = scrim; node != nil; node = node.superview) {
+        [alphas appendFormat:@" %.2f", node.alpha];
+        if (node == overlay) break;
+    }
+    [lines addObject:[NSString stringWithFormat:@"scrim identified %p %@ alphas:%@",
+        scrim, NSStringFromClass(scrim.class), alphas]];
 }
 
-static BOOL YTKACESubtreeHasForeignControl(UIView *view, NSSet<UIView *> *targets) {
-    if ([view isKindOfClass:UIControl.class] && ![targets containsObject:view]) return YES;
+static void YTKACEDiagCapture(UIView *overlay, NSString *tag) {
+    if (!YTKACEDebugLogsEnabled() || overlay == nil) return;
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"=== capture %@ %@ %@ %p size={%.0f,%.0f} ===",
+        tag, NSDate.date, NSStringFromClass(overlay.class), overlay,
+        CGRectGetWidth(overlay.bounds), CGRectGetHeight(overlay.bounds)]];
+    YTKACEDiagScrim(overlay, lines);
+    YTKACEDiagRuleWalk(overlay, overlay, NO, lines);
+    int budget = 600;
+    YTKACEDiagDumpView(overlay, overlay, 0, lines, &budget);
+    if (budget <= 0) [lines addObject:@"(dump truncated)"];
+    for (NSString *line in lines) YTKACEDebugLogWrite(@"ovdiag", @"%@", line);
+}
+
+static void YTKACEDiagCollectTopControls(UIView *view, UIView *overlay,
+                                         NSMutableArray<NSString *> *parts) {
+    if ([view isKindOfClass:UIControl.class]) {
+        CGRect frame = [view convertRect:view.bounds toView:overlay];
+        if (CGRectGetMidY(frame) < CGRectGetHeight(overlay.bounds) * 0.35) {
+            [parts addObject:[NSString stringWithFormat:@"%p", view]];
+        }
+    }
     for (UIView *subview in view.subviews) {
-        if (YTKACESubtreeHasForeignControl(subview, targets)) return YES;
+        YTKACEDiagCollectTopControls(subview, overlay, parts);
+    }
+}
+
+static void YTKACEDiagLayoutCapture(UIView *overlay) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *sigCheck = objc_getAssociatedObject(overlay, YTKACEDiagSigCheckAssociation);
+    if (sigCheck != nil && now - sigCheck.doubleValue < 1.5) return;
+    objc_setAssociatedObject(overlay, YTKACEDiagSigCheckAssociation, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    YTKACEDiagCollectTopControls(overlay, overlay, parts);
+    NSString *signature = [parts componentsJoinedByString:@","];
+    NSString *oldSignature = objc_getAssociatedObject(overlay, YTKACEDiagSignatureAssociation);
+    NSNumber *last = objc_getAssociatedObject(overlay, YTKACEDiagLastCaptureAssociation);
+    BOOL first = last == nil;
+    BOOL changed = oldSignature != nil && ![signature isEqualToString:oldSignature];
+    BOOL periodic = last != nil && now - last.doubleValue > 20.0;
+    if (!first && !changed && !periodic) return;
+    objc_setAssociatedObject(overlay, YTKACEDiagLastCaptureAssociation, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(overlay, YTKACEDiagSignatureAssociation, signature,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDiagCapture(overlay, first ? @"layout:first" :
+        (changed ? @"layout:set-changed" : @"layout:periodic"));
+}
+
+static void YTKACEDiagDidUpdateCapture(UIView *overlay) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *last = objc_getAssociatedObject(overlay, YTKACEDiagDidUpdateAssociation);
+    if (last != nil && now - last.doubleValue < 5.0) return;
+    objc_setAssociatedObject(overlay, YTKACEDiagDidUpdateAssociation, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDiagCapture(overlay, @"didUpdate");
+}
+
+static BOOL YTKACEDiagSubtreeHasPremiumLabel(UIView *view, int depth) {
+    if (depth > 6) return NO;
+    if ([view isKindOfClass:UILabel.class] &&
+        [((UILabel *)view).text containsString:@"Premium"]) return YES;
+    if ([view isKindOfClass:UIControl.class] &&
+        [((UIControl *)view).accessibilityLabel containsString:@"Premium"]) return YES;
+    for (UIView *subview in view.subviews) {
+        if (YTKACEDiagSubtreeHasPremiumLabel(subview, depth + 1)) return YES;
     }
     return NO;
 }
 
-static BOOL YTKACEViewIsOrContainsTarget(UIView *view, NSSet<UIView *> *targets) {
-    if ([targets containsObject:view]) return YES;
+static UIView *YTKACEDiagFindPremiumControl(UIView *view, int depth) {
+    if (depth > 14) return nil;
+    if ([view isKindOfClass:UIControl.class] && YTKACEDiagSubtreeHasPremiumLabel(view, 0)) {
+        return view;
+    }
     for (UIView *subview in view.subviews) {
-        if (YTKACEViewIsOrContainsTarget(subview, targets)) return YES;
+        UIView *hit = YTKACEDiagFindPremiumControl(subview, depth + 1);
+        if (hit != nil) return hit;
     }
-    return NO;
+    return nil;
 }
 
-// Clears one pill-level view; returns YES when it actually had a
-// background, so callers can stop climbing there.
-static BOOL YTKACEClearPillBackground(UIView *pill, NSSet<UIView *> *targets) {
-    BOOL had = pill.backgroundColor != nil ||
-        [pill.layer isKindOfClass:CAGradientLayer.class];
-    if ([pill isKindOfClass:UIVisualEffectView.class]) {
-        had = had || ((UIVisualEffectView *)pill).effect != nil;
-        ((UIVisualEffectView *)pill).effect = nil;
+static UIViewController *YTKACEDiagFrontController(void) {
+    UIWindow *window = nil;
+    for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
+        if (candidate.isKeyWindow) { window = candidate; break; }
     }
-    pill.backgroundColor = nil;
-    for (CALayer *layer in pill.layer.sublayers) {
-        if ([layer isKindOfClass:CAGradientLayer.class]) { layer.hidden = YES; had = YES; }
-    }
-    for (UIView *subview in pill.subviews) {
-        if (YTKACEViewIsOrContainsTarget(subview, targets)) continue;
-        if ([subview isKindOfClass:UIVisualEffectView.class] || subview.backgroundColor != nil ||
-            [subview.layer isKindOfClass:CAGradientLayer.class]) {
-            subview.hidden = YES;
-            had = YES;
+    if (window == nil) window = UIApplication.sharedApplication.windows.firstObject;
+    UIViewController *top = window.rootViewController;
+    for (int i = 0; i < 6 && top != nil; i++) {
+        if (top.presentedViewController != nil) {
+            top = top.presentedViewController;
+        } else if ([top isKindOfClass:UINavigationController.class] &&
+                   ((UINavigationController *)top).visibleViewController != nil) {
+            top = ((UINavigationController *)top).visibleViewController;
+        } else if ([top isKindOfClass:UITabBarController.class] &&
+                   ((UITabBarController *)top).selectedViewController != nil) {
+            top = ((UITabBarController *)top).selectedViewController;
+        } else {
+            break;
         }
     }
-    return had;
+    return top;
 }
 
-static void YTKACEClearControlDisc(UIControl *control) {
-    for (UIView *subview in control.subviews) {
-        if ([subview isKindOfClass:UIImageView.class] || [subview isKindOfClass:UILabel.class]) continue;
-        if ([subview isKindOfClass:UIVisualEffectView.class]) { subview.hidden = YES; continue; }
-        if ([subview.layer isKindOfClass:CAGradientLayer.class]) { subview.hidden = YES; continue; }
-        for (CALayer *layer in subview.layer.sublayers) {
-            if ([layer isKindOfClass:CAGradientLayer.class]) { subview.hidden = YES; break; }
-        }
+static NSTimeInterval YTKACEDiagLastHeaderDump = 0.0;
+
+static void YTKACEDiagHeaderTick(void) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - YTKACEDiagLastHeaderDump < 30.0) return;
+    UIViewController *front = YTKACEDiagFrontController();
+    if (front == nil || !front.isViewLoaded || front.view.window == nil) return;
+    UIView *hit = YTKACEDiagFindPremiumControl(front.view, 0);
+    if (hit == nil) return;
+    YTKACEDiagLastHeaderDump = now;
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"=== capture header %@ front=%@ hit=%p ===",
+        NSDate.date, NSStringFromClass(front.class), hit]];
+    for (UIView *node = hit; node != nil; node = node.superview) {
+        [lines addObject:[NSString stringWithFormat:@"chain %@",
+            YTKACEDiagLineForView(node, front.view)]];
+        if (node == front.view) break;
     }
+    UIView *dumpRoot = hit;
+    for (int i = 0; i < 3 && dumpRoot.superview != nil; i++) dumpRoot = dumpRoot.superview;
+    int budget = 300;
+    YTKACEDiagDumpView(dumpRoot, front.view, 0, lines, &budget);
+    if (budget <= 0) [lines addObject:@"(dump truncated)"];
+    for (NSString *line in lines) YTKACEDebugLogWrite(@"ovdiag", @"%@", line);
 }
 
-static void YTKACEStripBottomControlBackgrounds(UIView *overlay) {
-    NSMutableArray<UIView *> *targets = [NSMutableArray array];
-    YTKACECollectStripTargets(overlay, overlay, targets);
-    if (targets.count == 0) return;
-    NSSet<UIView *> *targetSet = [NSSet setWithArray:targets];
-    for (UIView *target in targets) {
-        if ([target isKindOfClass:UILabel.class]) target.backgroundColor = nil;
-        if ([target isKindOfClass:UIControl.class]) YTKACEClearControlDisc((UIControl *)target);
-        int levels = 0;
-        for (UIView *ancestor = target.superview;
-             ancestor != nil && ancestor != overlay && levels < 4;
-             ancestor = ancestor.superview, levels++) {
-            if (YTKACESubtreeHasForeignControl(ancestor, targetSet)) break;
-            if (CGRectGetWidth(ancestor.bounds) > CGRectGetWidth(target.bounds) * 3.5 &&
-                CGRectGetHeight(ancestor.bounds) > CGRectGetHeight(target.bounds) * 2.0) break;
-            if (YTKACEClearPillBackground(ancestor, targetSet)) break;
-        }
-    }
+static void YTKACEDiagStartHeaderTimer(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSTimer scheduledTimerWithTimeInterval:8.0 repeats:YES
+                block:^(NSTimer *timer) {
+                    (void)timer;
+                    YTKACEDiagHeaderTick();
+                }];
+        });
+    });
 }
 
 // YTLite's only dimming hook, carried over: YouTube's overlay background
@@ -1202,31 +1326,26 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEApplyOverlaySelectors(receiver);
     YTKACEApplyProductVisibility(receiver);
     if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {
-        for (UIView *subview in receiver.subviews) {
-            if (YTKACEIsOverlayScrimCandidate(subview, receiver)) {
-                YTKACESetOverlayHidden(subview, YES);
-            }
-        }
+        UIView *scrim = YTKACEOverlayScrimView(receiver);
+        if (scrim != nil) YTKACESetOverlayHidden(scrim, YES);
     } else {
         YTKACEFlattenOverlayScrim(receiver);
     }
-    YTKACENormalizeNativeOverlayGlyphs(receiver, receiver, NO);
-    YTKACEStripBottomControlBackgrounds(receiver);
+    YTKACEDiagLayoutCapture(receiver);
 }
 
 static void YTKACEDidUpdatePlayerOverlayContent(id receiver, SEL selector,
                                                  id provider, id overlay) {
     YTKACEForwardProductOverlay(receiver, selector, provider, overlay,
                                  OriginalDidUpdatePlayerOverlayContent);
-    // Buttons rebuilt by a layout change arrive here before the next
-    // layout pass; normalise them right away so sizes never flash back
-    // to stock when the overlay's icons are rearranged.
+    // A layout change rebuilds the overlay's buttons; capture the new
+    // tree (debug logging only) so a bad rebuild can be told apart from
+    // a bad write on our side.
     UIView *view = [overlay isKindOfClass:UIView.class] ? overlay :
         ([receiver isKindOfClass:UIView.class] ? (UIView *)receiver : nil);
     if (view != nil &&
         [NSStringFromClass(view.class) containsString:@"VideoPlayerOverlayView"]) {
-        YTKACENormalizeNativeOverlayGlyphs(view, view, NO);
-        YTKACEStripBottomControlBackgrounds(view);
+        YTKACEDiagDidUpdateCapture(view);
     }
 }
 
@@ -2009,4 +2128,5 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"controllerDidApplyProperties",
                               (IMP)YTKACEWatermarkNodeApply,
                               &OriginalWatermarkNodeApply);
+    YTKACEDiagStartHeaderTimer();
 }
