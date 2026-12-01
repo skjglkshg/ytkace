@@ -979,7 +979,12 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
         }
         [gaps sortUsingSelector:@selector(compare:)];
         const CGFloat measured = gaps.count != 0 ? MAX(0.0, gaps[gaps.count / 2].doubleValue) : 24.0;
-        metrics = [NSValue valueWithCGPoint:CGPointMake(CGRectGetWidth(container.bounds) - maxX, measured)];
+        // Keep YouTube's right-edge inset, capped so the row hugs the
+        // edge in portrait, where the stock inset reads as floating;
+        // never pull it inside the device's own safe area.
+        const CGFloat rightInset = MIN(MAX(0.0, CGRectGetWidth(container.bounds) - maxX),
+                                       MAX(6.0, overlay.safeAreaInsets.right));
+        metrics = [NSValue valueWithCGPoint:CGPointMake(rightInset, measured)];
         objc_setAssociatedObject(container, YTKACETopMetricsAssociation, metrics, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat right = CGRectGetWidth(container.bounds) - metrics.CGPointValue.x;
@@ -1139,7 +1144,10 @@ static BOOL YTKACELayoutLeftStack(UIView *overlay, YTKACEColumnStackView *stack)
         const CGRect frame = [fullscreen convertRect:fullscreen.bounds toView:overlay];
         if (CGRectGetMinY(frame) > top + 40.0) bottom = MIN(bottom, CGRectGetMinY(frame) - 8.0);
     }
-    const CGFloat left = round(CGRectGetMinX(safe) + 12.0);
+    // Portrait hugs the left edge at 6pt; landscape keeps the 12pt
+    // the reference player measured.
+    const CGFloat left = round(CGRectGetMinX(safe) +
+        (CGRectGetHeight(overlay.bounds) > CGRectGetWidth(overlay.bounds) ? 6.0 : 12.0));
     // YouTube's previous (or play) button: a wrapped column mustn't reach it.
     CGFloat limit = CGFLOAT_MAX;
     for (NSString *name in @[@"_previousButtonView", @"_playPauseButton"]) {
@@ -1398,8 +1406,11 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
     button.accessibilityLabel = identifier;
     button.tintColor = UIColor.whiteColor;
     if (@available(iOS 13.0, *)) {
+        // PiP's glyph is wide for its point size and read larger than
+        // the gear next to it; draw it a step smaller.
+        const CGFloat pointSize = [symbolName isEqualToString:@"pip"] ? 16.0 : 18.0;
         UIImageSymbolConfiguration *configuration =
-            [UIImageSymbolConfiguration configurationWithPointSize:18.0
+            [UIImageSymbolConfiguration configurationWithPointSize:pointSize
                                                             weight:UIImageSymbolWeightMedium];
         [button setPreferredSymbolConfiguration:configuration
                                 forImageInState:UIControlStateNormal];
