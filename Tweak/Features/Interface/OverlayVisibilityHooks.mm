@@ -1240,10 +1240,15 @@ static UIView *YTKACEDiagFindPremiumControl(UIView *view, int depth) {
 
 static UIViewController *YTKACEDiagFrontController(void) {
     UIWindow *window = nil;
-    for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
-        if (candidate.isKeyWindow) { window = candidate; break; }
+    UIWindow *firstWindow = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (firstWindow == nil) firstWindow = candidate;
+            if (candidate.isKeyWindow) window = candidate;
+        }
     }
-    if (window == nil) window = UIApplication.sharedApplication.windows.firstObject;
+    if (window == nil) window = firstWindow;
     UIViewController *top = window.rootViewController;
     for (int i = 0; i < 6 && top != nil; i++) {
         if (top.presentedViewController != nil) {
