@@ -969,6 +969,8 @@ static void YTKACEShrinkNativeOverlayButton(UIView *view, UIView *overlay, BOOL 
 // method is gone in this YouTube version the install below just fails
 // and the layout hook's scrim flattening remains as the fallback.
 static void YTKACEOverlaySetBackgroundVisible(id receiver, SEL selector, BOOL visible, BOOL gradient) {
+    // gradient is intentionally ignored: always force the plain background.
+    (void)gradient;
     if (OriginalSetBackgroundVisible != NULL) {
         ((void (*)(id, SEL, BOOL, BOOL))OriginalSetBackgroundVisible)(receiver, selector, visible, NO);
     }
