@@ -325,18 +325,21 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
         // frame matches the button's frame (in parent coordinates)
         // exactly and which hides/shows together with the button —
         // chapter-specific, unlike the timestamp's plain backing
-        // layer. Hide only that layer.
+        // layer. Hide it only when it is the unique match, counting
+        // already-hidden layers as candidates too (GPT's rule).
         UIView *parent = view.superview;
         if (parent != nil) {
+            CALayer *match = nil;
+            NSUInteger matchCount = 0;
             for (CALayer *sub in parent.layer.sublayers) {
                 if ([NSStringFromClass(sub.class) isEqualToString:@"YTLightweightShadowLayer"] &&
-                    !sub.hidden &&
-                    fabs(sub.frame.origin.x - view.frame.origin.x) < 1.0 &&
-                    fabs(sub.frame.origin.y - view.frame.origin.y) < 1.0 &&
-                    fabs(sub.frame.size.width - view.frame.size.width) < 1.0 &&
-                    fabs(sub.frame.size.height - view.frame.size.height) < 1.0) {
-                    sub.hidden = YES;
+                    CGRectEqualToRect(sub.frame, view.frame)) {
+                    match = sub;
+                    matchCount++;
                 }
+            }
+            if (matchCount == 1 && match != nil && !match.hidden) {
+                match.hidden = YES;
             }
         }
     }
