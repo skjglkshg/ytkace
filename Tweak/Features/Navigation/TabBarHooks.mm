@@ -632,6 +632,24 @@ static id YTKACELabeledTab(id item) {
     if (![label isKindOfClass:NSString.class] || [label length] == 0 || renderer == nil || supported == nil) {
         return item;
     }
+    // v10 diagnostics (debug log only, first few conversions): record
+    // the image oneof and icon state on both sides of the rebuild, so a
+    // later patch touches only a proven gap.
+    static int labeledDiagCount = 0;
+    BOOL labeledDiag = YTKACEDebugLogsEnabled() && labeledDiagCount < 6;
+    int32_t diagOneofBefore = 0;
+    int diagHasIconBefore = -2;
+    long diagIconTypeBefore = -1;
+    if (labeledDiag) {
+        labeledDiagCount++;
+        diagOneofBefore = YTKACEOneofCase(iconOnly, @"image");
+        SEL hasIcon = NSSelectorFromString(@"hasIcon");
+        diagHasIconBefore = [iconOnly respondsToSelector:hasIcon]
+            ? (((BOOL (*)(id, SEL))objc_msgSend)(iconOnly, hasIcon) ? 1 : 0) : -2;
+        id iconType = YTKACEValue(YTKACEValue(iconOnly, @"icon"), @"iconType");
+        diagIconTypeBefore = [iconType respondsToSelector:@selector(longValue)]
+            ? [iconType longValue] : -1;
+    }
     for (NSString *field in @[@"pivotIdentifier", @"targetId", @"navigationEndpoint", @"accessibility",
                               @"presentationStyle", @"trackingParams", @"progressIndicator",
                               @"onSelected", @"onDeselected", @"indicator", @"onLongPress"]) {
@@ -659,6 +677,17 @@ static id YTKACELabeledTab(id item) {
         }
     }
     YTKACESetTabTitle(renderer, label);
+    if (labeledDiag) {
+        SEL hasIcon = NSSelectorFromString(@"hasIcon");
+        int diagHasIconAfter = [renderer respondsToSelector:hasIcon]
+            ? (((BOOL (*)(id, SEL))objc_msgSend)(renderer, hasIcon) ? 1 : 0) : -2;
+        id iconType = YTKACEValue(YTKACEValue(renderer, @"icon"), @"iconType");
+        long diagIconTypeAfter = [iconType respondsToSelector:@selector(longValue)]
+            ? [iconType longValue] : -1;
+        YTKACEDebugLog(@"tabbar", @"labeledtab oneof %d->%d hasIcon %d->%d iconType %ld->%ld",
+            diagOneofBefore, YTKACEOneofCase(renderer, @"image"),
+            diagHasIconBefore, diagHasIconAfter, diagIconTypeBefore, diagIconTypeAfter);
+    }
     YTKACESetValue(supported, @"setPivotBarItemRenderer:", renderer);
     return supported;
 }
@@ -1176,18 +1205,36 @@ static void YTKACERestorePivotItem(UIView *view,
     }
 }
 
+// v10: the name the downloads tab shows for itself. Mirrors the lookup
+// YTKACEApplyTabName does for the "ytkace" token, so the view-level
+// label and the renderer title never disagree.
+static NSString *YTKACEDownloadTabDisplayName(void) {
+    NSDictionary *names =
+        [NSUserDefaults.standardUserDefaults dictionaryForKey:@"YTKACE.Preference.Tabs.Names"];
+    NSString *name = names[@"ytkace"] ?: names[YTKACECanonicalTabToken(@"ytkace")];
+    return [name isKindOfClass:NSString.class] && name.length > 0 ? name : @"YTKACE";
+}
+
 static void YTKACEApplyDownloadIcon(UIView *view) {
     UILabel *nativeLabel = YTKACEFindNativeLabel(view);
     NSString *token = YTKACETabToken(view);
     NSString *text = nativeLabel.text ?: @"";
     BOOL exactIdentifier = [token isEqualToString:@"feytkace"];
-    BOOL exactLabel = [text caseInsensitiveCompare:@"YTKACE"] == NSOrderedSame;
+    // v10: the configured display name is still this tab's own name, so
+    // it counts as an exact label match too.
+    BOOL exactLabel = [text caseInsensitiveCompare:@"YTKACE"] == NSOrderedSame ||
+        [text isEqualToString:YTKACEDownloadTabDisplayName()];
     BOOL associated = [objc_getAssociatedObject(
         view,
         YTKACETabAssociation
     ) boolValue];
+    // v10: an explicit identifier for another tab decides "other" on its
+    // own. The label text only breaks the tie when the view offers no
+    // identifier at all; before, a renamed tab (label "ダウンロード")
+    // was judged another tab even with the exact feytkace token, and
+    // YTKACERestorePivotItem stripped its own icon and label.
     BOOL definiteOther = (token.length != 0 && !exactIdentifier) ||
-        (text.length != 0 && !exactLabel);
+        (token.length == 0 && text.length != 0 && !exactLabel);
     BOOL hideLabel = YTKACETabLabelsHidden(view);
     if (definiteOther) {
         YTKACERestorePivotItem(view, nativeLabel, hideLabel);
@@ -1212,13 +1259,16 @@ static void YTKACEApplyDownloadIcon(UIView *view) {
     if (label == nil) {
         label = [[UILabel alloc] initWithFrame:CGRectZero];
         label.tag = 0x59414347;
-        label.text = @"YTKACE";
+        label.text = YTKACEDownloadTabDisplayName();
         label.font = nativeLabel.font ?: [UIFont systemFontOfSize:10.0];
         label.textAlignment = NSTextAlignmentCenter;
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth |
             UIViewAutoresizingFlexibleTopMargin;
         [view addSubview:label];
     }
+    // Re-apply on every pass: a rename made after the label exists must
+    // still reach it.
+    label.text = YTKACEDownloadTabDisplayName();
     label.textColor = tabColor;
     label.hidden = hideLabel;
     label.alpha = 1.0;
