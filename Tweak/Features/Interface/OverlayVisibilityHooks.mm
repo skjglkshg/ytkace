@@ -8,6 +8,7 @@
 #import <objc/runtime.h>
 extern "C" NSArray<NSString *> *YTKACEFullscreenBarNames(void);
 #import <math.h>
+#import <QuartzCore/QuartzCore.h>
 
 static const void *YTKACEOverlayHiddenAssociation = &YTKACEOverlayHiddenAssociation;
 static const void *YTKACEOverlayForcedAssociation = &YTKACEOverlayForcedAssociation;
@@ -286,6 +287,70 @@ static void YTKACEHideBottomPillGlassIn(UIView *view, NSUInteger depth) {
 
 static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
+}
+
+// v6: the prev/next glyphs grew in YouTube 21.x (ink 13pt -> 17.4pt). The
+// glyph is a 24x24 image on a visible YTQTMButton; swap in a derived image
+// with the artwork redrawn at 0.75x centred on a same-size canvas, so no
+// layout dimension changes and no transform is involved. Derived images
+// are remembered so they are never shrunk twice; when YouTube supplies a
+// fresh original (state artwork), it is derived on sight.
+static NSHashTable<UIImage *> *YTKACETransportDerivedImages(void) {
+    static NSHashTable<UIImage *> *table = nil;
+    if (table == nil) table = [NSHashTable weakObjectsHashTable];
+    return table;
+}
+
+static UIImage *YTKACETransportShrunkImage(UIImage *image) {
+    if (image == nil) return nil;
+    if ([YTKACETransportDerivedImages() containsObject:image]) return image;
+    const CGSize size = image.size;
+    if (size.width < 8.0 || size.height < 8.0) return image;
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = image.scale;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    UIImage *derived = [renderer imageWithActions:
+        ^(UIGraphicsImageRendererContext *context) {
+            const CGSize drawn = CGSizeMake(size.width * 0.75,
+                                            size.height * 0.75);
+            [image drawInRect:CGRectMake((size.width - drawn.width) / 2.0,
+                                         (size.height - drawn.height) / 2.0,
+                                         drawn.width, drawn.height)];
+        }];
+    derived = [derived imageWithRenderingMode:image.renderingMode];
+    [YTKACETransportDerivedImages() addObject:derived];
+    return derived;
+}
+
+static void YTKACEShrinkTransportGlyphsIn(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 8) return;
+    if ([view isKindOfClass:UIButton.class]) {
+        NSString *acc = view.accessibilityIdentifier;
+        if ([acc isEqualToString:@"id.player.previous.button"] ||
+            [acc isEqualToString:@"id.player.next.button"]) {
+            UIButton *button = (UIButton *)view;
+            const UIControlState states[] = {
+                UIControlStateNormal, UIControlStateHighlighted,
+                UIControlStateSelected, UIControlStateDisabled};
+            for (NSUInteger i = 0; i < 4; i++) {
+                UIImage *image = [button imageForState:states[i]];
+                UIImage *shrunk = YTKACETransportShrunkImage(image);
+                if (shrunk != nil && shrunk != image) {
+                    [button setImage:shrunk forState:states[i]];
+                }
+            }
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEShrinkTransportGlyphsIn(subview, depth + 1);
+    }
+}
+
+static void YTKACEShrinkTransportGlyphs(UIView *view) {
+    YTKACEShrinkTransportGlyphsIn(view, 0);
 }
 
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
@@ -1159,6 +1224,73 @@ static NSString *YTKACEDiagLineForView(UIView *view, UIView *root) {
     return line;
 }
 
+// v6 diagnostics: the play/pause glyph is not a view (the YTQTMButton
+// inside YTPlaybackButton is hidden in both states), so dump the button's
+// layer tree to find what actually draws it.
+static void YTKACEDiagDumpLayer(CALayer *layer, int depth,
+                                NSMutableArray<NSString *> *lines,
+                                int *budget) {
+    if (layer == nil || *budget <= 0 || depth > 16) return;
+    (*budget)--;
+    NSMutableString *line = [NSMutableString stringWithString:@"layer "];
+    for (int i = 0; i < depth; i++) [line appendString:@"  "];
+    [line appendFormat:@"%p %@ b={%.1f,%.1f,%.1f,%.1f} pos={%.1f,%.1f} anch={%.2f,%.2f}",
+        layer, NSStringFromClass(layer.class),
+        layer.bounds.origin.x, layer.bounds.origin.y,
+        layer.bounds.size.width, layer.bounds.size.height,
+        layer.position.x, layer.position.y,
+        layer.anchorPoint.x, layer.anchorPoint.y];
+    CATransform3D transform = layer.transform;
+    if (!CATransform3DIsIdentity(transform)) {
+        [line appendFormat:@" tr=[%.2f,%.2f,%.2f,%.2f]",
+            transform.m11, transform.m12, transform.m21, transform.m22];
+    }
+    [line appendFormat:@" hid=%d op=%.2f", layer.hidden ? 1 : 0,
+        layer.opacity];
+    if ([layer.delegate isKindOfClass:UIView.class]) {
+        [line appendFormat:@" view=%@",
+            NSStringFromClass(((UIView *)layer.delegate).class)];
+    }
+    if (layer.contents != nil) {
+        id contents = (__bridge id)layer.contents;
+        [line appendFormat:@" contents=%@", NSStringFromClass([contents class])];
+        if (CFGetTypeID((__bridge CFTypeRef)layer.contents) ==
+                CGImageGetTypeID()) {
+            CGImageRef image = (__bridge CGImageRef)layer.contents;
+            [line appendFormat:@" imgpx={%zu,%zu}",
+                CGImageGetWidth(image), CGImageGetHeight(image)];
+        }
+        [line appendFormat:@" cscale=%.1f cgrav=%@ crect={%.2f,%.2f,%.2f,%.2f}",
+            layer.contentsScale, layer.contentsGravity,
+            layer.contentsRect.origin.x, layer.contentsRect.origin.y,
+            layer.contentsRect.size.width, layer.contentsRect.size.height];
+    }
+    if ([layer isKindOfClass:CAShapeLayer.class]) {
+        CAShapeLayer *shape = (CAShapeLayer *)layer;
+        if (shape.path != NULL) {
+            CGRect box = CGPathGetBoundingBox(shape.path);
+            [line appendFormat:@" pathbb={%.1f,%.1f,%.1f,%.1f}",
+                box.origin.x, box.origin.y, box.size.width, box.size.height];
+        }
+        [line appendFormat:@" fill=%d stroke=%d lw=%.2f",
+            shape.fillColor != NULL ? 1 : 0,
+            shape.strokeColor != NULL ? 1 : 0, shape.lineWidth];
+    }
+    NSArray<NSString *> *keys = layer.animationKeys;
+    if (keys.count > 0) {
+        [line appendFormat:@" anim=[%@]", [keys componentsJoinedByString:@","]];
+    }
+    CALayer *presentation = layer.presentationLayer;
+    if (presentation != nil && presentation != layer) {
+        [line appendFormat:@" presOp=%.2f presHid=%d",
+            presentation.opacity, presentation.hidden ? 1 : 0];
+    }
+    [lines addObject:line];
+    for (CALayer *sublayer in layer.sublayers) {
+        YTKACEDiagDumpLayer(sublayer, depth + 1, lines, budget);
+    }
+}
+
 static void YTKACEDiagDumpView(UIView *view, UIView *root, int depth,
                                NSMutableArray<NSString *> *lines, int *budget) {
     if (*budget <= 0) return;
@@ -1167,6 +1299,10 @@ static void YTKACEDiagDumpView(UIView *view, UIView *root, int depth,
     for (int i = 0; i < depth; i++) [line appendString:@"  "];
     [line appendString:YTKACEDiagLineForView(view, root)];
     [lines addObject:line];
+    if ([NSStringFromClass(view.class) isEqualToString:@"YTPlaybackButton"]) {
+        int layerBudget = 80;
+        YTKACEDiagDumpLayer(view.layer, depth + 1, lines, &layerBudget);
+    }
     if (depth >= 10) return;
     for (UIView *subview in view.subviews) {
         YTKACEDiagDumpView(subview, root, depth + 1, lines, budget);
@@ -1405,6 +1541,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
         YTKACEFlattenOverlayScrim(receiver);
     }
     YTKACEHideBottomPillGlass(receiver);
+    YTKACEShrinkTransportGlyphs(receiver);
     YTKACEDiagLayoutCapture(receiver);
 }
 
