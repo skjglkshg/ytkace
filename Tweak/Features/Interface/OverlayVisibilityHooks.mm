@@ -291,6 +291,44 @@ static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
 }
 
+// v10b: the resting chapter title (YTLightweightQTMButton,
+// id.player.current.chapter.title.view) draws its pill background two
+// ways at once: the button's own backgroundColor (black 0.30 in
+// landscape) and a single direct YTFrostedGlassView child (present in
+// both orientations). Remove both, on the strictly identified button
+// only; the title label, the ripple view and taps are left alone. The
+// writes are conditional, so repeat layout passes are no-ops once the
+// background is gone.
+static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 8) return;
+    if ([NSStringFromClass(view.class) isEqualToString:@"YTLightweightQTMButton"] &&
+        [view.accessibilityIdentifier isEqualToString:@"id.player.current.chapter.title.view"]) {
+        UIColor *bg = view.backgroundColor;
+        if (bg != nil && CGColorGetAlpha(bg.CGColor) > 0.0) {
+            view.backgroundColor = UIColor.clearColor;
+        }
+        UIView *glass = nil;
+        NSUInteger glassCount = 0;
+        for (UIView *child in view.subviews) {
+            if ([NSStringFromClass(child.class)
+                    isEqualToString:@"YTFrostedGlassView"]) {
+                glass = child;
+                glassCount++;
+            }
+        }
+        if (glassCount == 1 && glass != nil && !glass.hidden) {
+            glass.hidden = YES;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEChapterTitleBackgroundIn(subview, depth + 1);
+    }
+}
+
+static void YTKACEChapterTitleBackground(UIView *view) {
+    YTKACEChapterTitleBackgroundIn(view, 0);
+}
+
 // v6: the prev/next glyphs grew in YouTube 21.x (ink 13pt -> 17.4pt). The
 // glyph is a 24x24 image on a visible YTQTMButton; swap in a derived image
 // with the artwork redrawn at 0.75x centred on a same-size canvas, so no
@@ -1749,6 +1787,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
         YTKACEFlattenOverlayScrim(receiver);
     }
     YTKACEHideBottomPillGlass(receiver);
+    YTKACEChapterTitleBackground(receiver);
     YTKACEShrinkTransportGlyphs(receiver);
     YTKACEDiagLayoutCapture(receiver);
     YTKACEDiagScrubCheck(receiver);
