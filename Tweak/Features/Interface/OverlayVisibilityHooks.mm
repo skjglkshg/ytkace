@@ -314,6 +314,7 @@ static UIImage *YTKACETransportShrunkImage(UIImage *image) {
         [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
     UIImage *derived = [renderer imageWithActions:
         ^(UIGraphicsImageRendererContext *context) {
+            (void)context;
             const CGSize drawn = CGSizeMake(size.width * 0.75,
                                             size.height * 0.75);
             [image drawInRect:CGRectMake((size.width - drawn.width) / 2.0,
@@ -1252,7 +1253,7 @@ static void YTKACEDiagDumpLayer(CALayer *layer, int depth,
             NSStringFromClass(((UIView *)layer.delegate).class)];
     }
     if (layer.contents != nil) {
-        id contents = (__bridge id)layer.contents;
+        id contents = layer.contents;
         [line appendFormat:@" contents=%@", NSStringFromClass([contents class])];
         if (CFGetTypeID((__bridge CFTypeRef)layer.contents) ==
                 CGImageGetTypeID()) {
