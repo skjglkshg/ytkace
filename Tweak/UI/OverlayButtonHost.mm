@@ -551,7 +551,13 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
         if (backdrop == nil) backdrop = YTKACEColumnSpeedBackdrop(self);
         if (backdrop.superview != self) [self insertSubview:backdrop atIndex:0];
         else if (self.subviews.firstObject != backdrop) [self sendSubviewToBack:backdrop];
-        const CGRect panel = CGRectInset(speedFrame, -6.0, -6.0);
+        // Panel margins: 4pt horizontally, 6pt vertically. The
+        // horizontal 4pt makes the panel 42pt wide — the YTLite-era
+        // pill width the user measured from the old version — while
+        // the buttons inside stay 34pt, so the rate label's fit is
+        // untouched; the panel only shrinks symmetrically around the
+        // unchanged group.
+        const CGRect panel = CGRectInset(speedFrame, -4.0, -6.0);
         if (!CGRectEqualToRect(backdrop.frame, panel)) backdrop.frame = panel;
         backdrop.layer.cornerRadius = panel.size.width / 2.0;
         backdrop.hidden = NO;
