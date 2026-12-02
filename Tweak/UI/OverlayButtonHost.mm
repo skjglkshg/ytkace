@@ -1182,7 +1182,13 @@ static BOOL YTKACELayoutTopStack(UIView *overlay, NSDictionary<NSString *, UISta
     UIStackView *stack = stacks[YTKACEOverlayZoneTop];
     NSArray *spread = objc_getAssociatedObject(stack, YTKACETopSlotsAssociation);
     if (spread != nil) {
+        const CGRect beforeSpread = stack.frame;
         YTKACESetStackFrame(stack, YTKACESpreadStackOverSlots(stack, spread[0], spread[1], spread[2]));
+        if (!CGRectEqualToRect(beforeSpread, stack.frame)) {
+            YTKACEDebugLog(@"topstack", @"path=spread %@ -> %@ overlay=%@",
+                           NSStringFromCGRect(beforeSpread), NSStringFromCGRect(stack.frame),
+                           NSStringFromCGSize(overlay.bounds.size));
+        }
         objc_setAssociatedObject(stack, YTKACEOverlayPlacedAssociation,
                                  [NSValue valueWithCGSize:overlay.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return YES;
@@ -1195,8 +1201,20 @@ static BOOL YTKACELayoutTopStack(UIView *overlay, NSDictionary<NSString *, UISta
     CGFloat minX = CGRectGetMinX(gearFrame);
     YTKACEFindTopRowEdge(overlay, overlay, stacks.allValues, CGRectGetMidY(gearFrame), &minX);
     // YouTube's gap between icons; our buttons pad their icon by 8pt.
+    const CGRect beforeAnchor = stack.frame;
     YTKACEPlaceZoneStack(stack, overlay, minX - MAX(0.0, YTKACENativeTopGap(overlay, stacks.allValues) - 8.0),
                          CGRectGetMidY(gearFrame));
+    if (!CGRectEqualToRect(beforeAnchor, stack.frame)) {
+        NSString *presText = @"nil";
+        CALayer *pres = gear.layer.presentationLayer;
+        if (pres != nil && gear.superview != nil) {
+            presText = NSStringFromCGRect([gear.superview convertRect:pres.frame toView:overlay]);
+        }
+        YTKACEDebugLog(@"topstack", @"path=anchor gear=%@ frame=%@ pres=%@ %@ -> %@ overlay=%@",
+                       NSStringFromClass(gear.class), NSStringFromCGRect(gearFrame), presText,
+                       NSStringFromCGRect(beforeAnchor), NSStringFromCGRect(stack.frame),
+                       NSStringFromCGSize(overlay.bounds.size));
+    }
     return YES;
 }
 
