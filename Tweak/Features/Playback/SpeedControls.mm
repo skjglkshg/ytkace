@@ -168,13 +168,14 @@ UIImage *YTKACESpeedButtonImage(BOOL plus) {
     UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
     CGContextRef context = UIGraphicsGetCurrentContext();
     CGContextSetStrokeColorWithColor(context, UIColor.whiteColor.CGColor);
-    CGContextSetLineWidth(context, 2.0);
+    CGContextSetLineWidth(context, 1.5);
     // No circle: plain + / - strokes read better at overlay size.
-    CGContextMoveToPoint(context, 3.5, 11.0);
-    CGContextAddLineToPoint(context, 18.5, 11.0);
+    // v6: 14pt span and a thinner line, matching the old version's glyph.
+    CGContextMoveToPoint(context, 4.0, 11.0);
+    CGContextAddLineToPoint(context, 18.0, 11.0);
     if (plus) {
-        CGContextMoveToPoint(context, 11.0, 3.5);
-        CGContextAddLineToPoint(context, 11.0, 18.5);
+        CGContextMoveToPoint(context, 11.0, 4.0);
+        CGContextAddLineToPoint(context, 11.0, 18.0);
     }
     CGContextStrokePath(context);
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
@@ -933,7 +934,7 @@ void YTKACEInstallSpeedHooks(void) {
         }
         [value setImage:nil forState:UIControlStateNormal];
         [value setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        value.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        value.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
         for (NSLayoutConstraint *constraint in value.constraints) {
             if (constraint.firstAttribute == NSLayoutAttributeWidth) {
                 constraint.active = NO;
