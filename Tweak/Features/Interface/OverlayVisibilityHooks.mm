@@ -377,7 +377,7 @@ static void YTKACEShrinkTransportGlyphs(UIView *view) {
 static const void *YTKACEPlayGlyphOriginalAssociation = &YTKACEPlayGlyphOriginalAssociation;
 static const void *YTKACEPlayGlyphScaledAssociation = &YTKACEPlayGlyphScaledAssociation;
 
-static void YTKACEScalePlayGlyph(UIView *button) {
+static void YTKACEScalePlayGlyph(UIView *button, NSString *source) {
     CAShapeLayer *target = nil;
     NSUInteger shapeCount = 0;
     for (CALayer *sublayer in button.layer.sublayers) {
@@ -402,8 +402,8 @@ static void YTKACEScalePlayGlyph(UIView *button) {
     if (animations.count > 0) {
         if (diag) {
             YTKACEDebugLogWrite(@"ovdiag",
-                @"playglyph skip anim=[%@] pathbb={%.1f,%.1f,%.1f,%.1f}",
-                [animations componentsJoinedByString:@","],
+                @"playglyph skip src=%@ anim=[%@] pathbb={%.1f,%.1f,%.1f,%.1f}",
+                source, [animations componentsJoinedByString:@","],
                 box.origin.x, box.origin.y, box.size.width, box.size.height);
         }
         return;
@@ -433,10 +433,11 @@ static void YTKACEScalePlayGlyph(UIView *button) {
         }
         CATransform3D t = target.transform;
         YTKACEDebugLogWrite(@"ovdiag",
-            @"playglyph applied before={%.1f,%.1f,%.1f,%.1f} "
+            @"playglyph applied src=%@ before={%.1f,%.1f,%.1f,%.1f} "
             @"after={%.1f,%.1f,%.1f,%.1f} pres={%.1f,%.1f,%.1f,%.1f} "
             @"tr=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
-            box.origin.x, box.origin.y, box.size.width, box.size.height,
+            source, box.origin.x, box.origin.y, box.size.width,
+            box.size.height,
             after.origin.x, after.origin.y, after.size.width,
             after.size.height, presBox.origin.x, presBox.origin.y,
             presBox.size.width, presBox.size.height,
@@ -449,10 +450,26 @@ static void YTKACEPlaybackButtonLayout(UIView *receiver, SEL selector) {
     if (OriginalPlaybackButtonLayout != NULL) {
         ((void (*)(id, SEL))OriginalPlaybackButtonLayout)(receiver, selector);
     }
-    YTKACEScalePlayGlyph(receiver);
+    YTKACEScalePlayGlyph(receiver, @"button");
 }
 
-// MARK: Fullscreen metadata carousel (v7)
+// v8: in portrait the button's own layout does not always follow a
+// path change (v7 log: the pause path stayed unscaled while the play
+// path was re-applied only when a layout happened to run), so the
+// overlay layout walk re-applies the scaling as a safety net. The
+// shared ownership check makes the second application a no-op.
+static void YTKACEApplyPlayGlyphIn(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 8) return;
+    if ([NSStringFromClass(view.class) isEqualToString:@"YTPlaybackButton"]) {
+        YTKACEScalePlayGlyph(view, @"overlay");
+        return;
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEApplyPlayGlyphIn(subview, depth + 1);
+    }
+}
+
+// MARK: Fullscreen metadata carousel (v7, reworked v8)
 //
 // YouTube's server-driven "video metadata carousel" (a
 // YTAsyncCollectionView hosting id.elements.video_metadata_carousel)
@@ -465,8 +482,19 @@ static void YTKACEPlaybackButtonLayout(UIView *receiver, SEL selector) {
 // the bar its full width back: the right margin is derived from the
 // bar's current frame, and the frame is written only when it actually
 // changes (GPT review). The bar's internal layout is left to its own
-// existing hook. If the carousel content leaves a reused host, the
-// hide we applied is undone.
+// existing hook.
+//
+// v8 rework (GPT review): v7's restore only ran for hosts still among
+// the overlay's children, and on device the portrait comments preview
+// went blank — the leading explanation is that the hidden host is
+// reused outside the overlay and our hide was never undone. The fix
+// now fires only in a landscape overlay with a visible, non-zero bar,
+// and the hidden host is tracked with weak references together with
+// the overlay it was hidden in and its prior hidden value. On every
+// overlay layout the tracked context is re-checked first; once it has
+// ended (portrait, different overlay, re-parented host, carousel gone,
+// bar gone) the host is restored wherever it lives now, and the bar
+// is given back its saved frame when it still shows our written one.
 static const void *YTKACECarouselHiddenAssociation = &YTKACECarouselHiddenAssociation;
 
 static BOOL YTKACESubtreeHasCarouselID(UIView *view, NSUInteger depth) {
@@ -481,32 +509,127 @@ static BOOL YTKACESubtreeHasCarouselID(UIView *view, NSUInteger depth) {
     return NO;
 }
 
-static void YTKACEFixFullscreenCarousel(UIView *overlay) {
-    if (YTKACEFeatureEnabled(YTKACEFullscreenActionsKey)) return;
-    UIView *bar = nil;
-    NSMutableArray<UIView *> *hosts = [NSMutableArray array];
+static __weak UIView *YTKACECarouselHost;
+static __weak UIView *YTKACECarouselOverlay;
+static BOOL YTKACECarouselPriorHidden;
+static __weak UIView *YTKACECarouselBar;
+static CGRect YTKACECarouselBarSavedRect;
+static CGRect YTKACECarouselBarWrittenRect;
+
+static UIView *YTKACEOverlayFullscreenBar(UIView *overlay) {
     for (UIView *child in overlay.subviews) {
-        NSString *name = NSStringFromClass(child.class);
-        if ([name isEqualToString:@"YTFullscreenActionsView"]) bar = child;
-        if ([name isEqualToString:@"YTAsyncCollectionView"]) {
-            [hosts addObject:child];
+        if ([NSStringFromClass(child.class)
+                isEqualToString:@"YTFullscreenActionsView"]) {
+            return child;
         }
     }
+    return nil;
+}
+
+static void YTKACECarouselRestore(NSString *reason) {
+    UIView *host = YTKACECarouselHost;
+    if (host != nil) {
+        host.hidden = YTKACECarouselPriorHidden;
+        objc_setAssociatedObject(host, YTKACECarouselHiddenAssociation,
+                                 nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *bar = YTKACECarouselBar;
+    if (bar != nil && bar.superview == YTKACECarouselOverlay &&
+        CGRectEqualToRect(bar.frame, YTKACECarouselBarWrittenRect)) {
+        bar.frame = YTKACECarouselBarSavedRect;
+    }
+    if (YTKACEDebugLogsEnabled()) {
+        YTKACEDebugLogWrite(@"ovdiag", @"carousel restore reason=%@ host=%p",
+                            reason, host);
+    }
+    YTKACECarouselHost = nil;
+    YTKACECarouselOverlay = nil;
+    YTKACECarouselBar = nil;
+}
+
+static BOOL YTKACEWidenCarouselBar(UIView *overlay, UIView *bar) {
+    CGFloat overlayWidth = CGRectGetWidth(overlay.bounds);
+    CGFloat rightMargin =
+        CGRectGetMaxX(overlay.bounds) - CGRectGetMaxX(bar.frame);
+    if (rightMargin < 0.0 || rightMargin > overlayWidth * 0.25) return NO;
+    CGRect before = bar.frame;
+    CGRect fixed = before;
+    fixed.origin.x = rightMargin;
+    fixed.size.width = overlayWidth - 2.0 * rightMargin;
+    if (fixed.size.width <= before.size.width + 0.5) return NO;
+    if (fabs(fixed.origin.x - before.origin.x) <= 0.5 &&
+        fabs(fixed.size.width - before.size.width) <= 0.5) return NO;
+    if (YTKACECarouselBar != bar ||
+        !CGRectEqualToRect(before, YTKACECarouselBarWrittenRect)) {
+        YTKACECarouselBarSavedRect = before;
+    }
+    YTKACECarouselBar = bar;
+    bar.frame = fixed;
+    YTKACECarouselBarWrittenRect = fixed;
+    return YES;
+}
+
+static void YTKACECarouselLogChange(UIView *overlay, UIView *host,
+                                    UIView *bar, CGRect barBefore) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    UIEdgeInsets safe = overlay.safeAreaInsets;
+    YTKACEDebugLogWrite(@"ovdiag",
+        @"carousel host={%.0f,%.0f,%.0f,%.0f} "
+        @"barBefore={%.0f,%.0f,%.0f,%.0f} barAfter={%.0f,%.0f,%.0f,%.0f} "
+        @"safe={%.0f,%.0f,%.0f,%.0f}",
+        host.frame.origin.x, host.frame.origin.y, host.frame.size.width,
+        host.frame.size.height, barBefore.origin.x, barBefore.origin.y,
+        barBefore.size.width, barBefore.size.height, bar.frame.origin.x,
+        bar.frame.origin.y, bar.frame.size.width, bar.frame.size.height,
+        safe.top, safe.left, safe.bottom, safe.right);
+}
+
+static void YTKACEFixFullscreenCarousel(UIView *overlay) {
+    BOOL landscape = CGRectGetWidth(overlay.bounds) >
+        CGRectGetHeight(overlay.bounds);
+    BOOL actionsHidden = YTKACEFeatureEnabled(YTKACEFullscreenActionsKey);
+    // Restore first: once the context a hide happened in has ended, undo
+    // it no matter where the host lives now (GPT review).
+    if (YTKACECarouselHost != nil) {
+        UIView *host = YTKACECarouselHost;
+        BOOL alive = !actionsHidden && landscape &&
+            YTKACECarouselOverlay == overlay && host.superview == overlay &&
+            YTKACESubtreeHasCarouselID(host, 0) &&
+            YTKACEOverlayFullscreenBar(overlay) != nil;
+        if (!alive) {
+            YTKACECarouselRestore(@"context-ended");
+        } else {
+            if (!host.hidden) host.hidden = YES;
+            UIView *bar = YTKACEOverlayFullscreenBar(overlay);
+            if (bar != nil && !CGRectIsEmpty(bar.frame)) {
+                CGRect barBefore = bar.frame;
+                if (YTKACEWidenCarouselBar(overlay, bar)) {
+                    YTKACECarouselLogChange(overlay, host, bar, barBefore);
+                }
+            }
+            return;
+        }
+    }
+    if (actionsHidden || !landscape) return;
+    UIView *bar = YTKACEOverlayFullscreenBar(overlay);
+    if (bar == nil || bar.hidden || bar.alpha < 0.05 ||
+        CGRectIsEmpty(bar.frame)) return;
     UIView *target = nil;
-    for (UIView *host in hosts) {
-        if (YTKACESubtreeHasCarouselID(host, 0)) {
-            target = host;
-        } else if (objc_getAssociatedObject(host,
-                       YTKACECarouselHiddenAssociation) != nil) {
-            host.hidden = NO;
-            objc_setAssociatedObject(host, YTKACECarouselHiddenAssociation,
-                                     nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (UIView *child in overlay.subviews) {
+        if ([NSStringFromClass(child.class)
+                isEqualToString:@"YTAsyncCollectionView"] &&
+            YTKACESubtreeHasCarouselID(child, 0)) {
+            target = child;
+            break;
         }
     }
-    if (target == nil || bar == nil) return;
+    if (target == nil) return;
     if (fabs(CGRectGetMinY(target.frame) - CGRectGetMinY(bar.frame)) > 24.0) {
         return;
     }
+    YTKACECarouselHost = target;
+    YTKACECarouselOverlay = overlay;
+    YTKACECarouselPriorHidden = target.hidden;
     BOOL changed = NO;
     if (!target.hidden) {
         target.hidden = YES;
@@ -514,33 +637,9 @@ static void YTKACEFixFullscreenCarousel(UIView *overlay) {
                                  @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         changed = YES;
     }
-    CGFloat overlayWidth = CGRectGetWidth(overlay.bounds);
-    CGFloat rightMargin =
-        CGRectGetMaxX(overlay.bounds) - CGRectGetMaxX(bar.frame);
-    if (rightMargin < 0.0 || rightMargin > overlayWidth * 0.25) return;
     CGRect barBefore = bar.frame;
-    CGRect fixed = barBefore;
-    fixed.origin.x = rightMargin;
-    fixed.size.width = overlayWidth - 2.0 * rightMargin;
-    if (fixed.size.width > barBefore.size.width + 0.5 &&
-        (fabs(fixed.origin.x - barBefore.origin.x) > 0.5 ||
-         fabs(fixed.size.width - barBefore.size.width) > 0.5)) {
-        bar.frame = fixed;
-        changed = YES;
-    }
-    if (changed && YTKACEDebugLogsEnabled()) {
-        UIEdgeInsets safe = overlay.safeAreaInsets;
-        YTKACEDebugLogWrite(@"ovdiag",
-            @"carousel host={%.0f,%.0f,%.0f,%.0f} "
-            @"barBefore={%.0f,%.0f,%.0f,%.0f} barAfter={%.0f,%.0f,%.0f,%.0f} "
-            @"safe={%.0f,%.0f,%.0f,%.0f}",
-            target.frame.origin.x, target.frame.origin.y,
-            target.frame.size.width, target.frame.size.height,
-            barBefore.origin.x, barBefore.origin.y, barBefore.size.width,
-            barBefore.size.height, bar.frame.origin.x, bar.frame.origin.y,
-            bar.frame.size.width, bar.frame.size.height,
-            safe.top, safe.left, safe.bottom, safe.right);
-    }
+    if (YTKACEWidenCarouselBar(overlay, bar)) changed = YES;
+    if (changed) YTKACECarouselLogChange(overlay, target, bar, barBefore);
 }
 
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
@@ -1733,6 +1832,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     }
     YTKACEHideBottomPillGlass(receiver);
     YTKACEShrinkTransportGlyphs(receiver);
+    YTKACEApplyPlayGlyphIn(receiver, 0);
     YTKACEFixFullscreenCarousel(receiver);
     YTKACEDiagLayoutCapture(receiver);
 }
