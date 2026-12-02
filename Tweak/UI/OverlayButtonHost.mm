@@ -353,14 +353,23 @@ static UIView *YTKACEFullscreenActionsHitTest(UIView *receiver, SEL selector, CG
 
 static const void *YTKACESpeedBackdropAssociation = &YTKACESpeedBackdropAssociation;
 
-// Liquid Glass panel behind the speed group in the left column, so its
-// + / value / - stack reads as one control, like the play button's glass.
-// Falls back to a plain dark panel where UIGlassEffect is unavailable.
+// Panel behind the speed group in the left column, so its + / value / -
+// stack reads as one control, like the play button. v5: the panel is
+// Liquid Glass only while Settings -> Liquid Glass -> Player Buttons is
+// on (the same preference PlayerGlass.mm follows); otherwise it is the
+// plain dark panel, which is also the fallback where UIGlassEffect is
+// unavailable.
+static BOOL YTKACESpeedBackdropWantsGlass(void) {
+    return YTKACELiquidGlassAvailable() &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Glass.Player") &&
+        NSClassFromString(@"UIGlassEffect") != Nil;
+}
+
 static UIView *YTKACEColumnSpeedBackdrop(UIView *host) {
     UIView *backdrop = objc_getAssociatedObject(host, YTKACESpeedBackdropAssociation);
     if (backdrop != nil) return backdrop;
     Class effectClass = NSClassFromString(@"UIGlassEffect");
-    if (effectClass != Nil) {
+    if (YTKACESpeedBackdropWantsGlass()) {
         SEL styleSelector = NSSelectorFromString(@"effectWithStyle:");
         UIVisualEffect *effect = [effectClass respondsToSelector:styleSelector]
             ? ((id (*)(id, SEL, NSInteger))objc_msgSend)(effectClass, styleSelector, 0)
@@ -510,8 +519,17 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
             speedFrame = CGRectIsNull(speedFrame) ? frame : CGRectUnion(speedFrame, frame);
         }
     }
-    // Keep the speed group's glass panel fitted behind its buttons.
+    // Keep the speed group's panel fitted behind its buttons. If the
+    // Player Buttons setting changed since the panel was made, swap the
+    // panel for the other kind; the buttons and stack are untouched.
     UIView *backdrop = objc_getAssociatedObject(self, YTKACESpeedBackdropAssociation);
+    if (backdrop != nil &&
+        [backdrop isKindOfClass:UIVisualEffectView.class] != YTKACESpeedBackdropWantsGlass()) {
+        [backdrop removeFromSuperview];
+        objc_setAssociatedObject(self, YTKACESpeedBackdropAssociation, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        backdrop = nil;
+    }
     if (CGRectIsNull(speedFrame)) {
         backdrop.hidden = YES;
     } else {
