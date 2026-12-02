@@ -394,6 +394,19 @@ static UIView *YTKACEColumnSpeedBackdrop(UIView *host) {
 static CGSize YTKACEColumnButtonSize(UIView *view) {
     const CGSize intrinsic = view.intrinsicContentSize;
     const CGFloat width = intrinsic.width > 0.0 && intrinsic.width != UIViewNoIntrinsicMetric ? intrinsic.width : 34.0;
+    // v6: the speed value button keeps a fixed 34pt width at every rate, so
+    // the pill no longer widens when the label gains digits (1x -> 1.25x).
+    // The centred label can draw past the button's frame; the group's
+    // backdrop panel (46pt) still contains it.
+    if ([view isKindOfClass:UIButton.class]) {
+        NSString *group = objc_getAssociatedObject(view, YTKACEOverlayGroupAssociation);
+        UIButton *button = (UIButton *)view;
+        if ([group isEqualToString:@"speed"] &&
+            [button imageForState:UIControlStateNormal] == nil &&
+            [button titleForState:UIControlStateNormal].length > 0) {
+            return CGSizeMake(34.0, 34.0);
+        }
+    }
     return CGSizeMake(ceil(MAX(34.0, width)), 34.0);
 }
 
