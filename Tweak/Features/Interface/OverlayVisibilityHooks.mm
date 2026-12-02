@@ -220,6 +220,74 @@ static void YTKACEFlattenOverlayScrim(UIView *overlay) {
     scrim.backgroundColor = dim;
 }
 
+// MARK: Bottom pill backgrounds (v4)
+//
+// ovdiag proved both bottom pills draw their background with a direct
+// YTFrostedGlassView child, not a background colour — which is why v2's
+// colour stripping did nothing useful and broke rendering:
+//   - WatchTimestampView (acc id.timestamp.toggle.view, the bottom-left
+//     "0:03 / 17:34" pill) has YTFrostedGlassView as subview idx 0,
+//     with the time labels as siblings at idx 2 and 4.
+//   - YTEnterExitFullscreenButtonView (inside
+//     YTWatchPlayerControlsRightIcons, bottom-right) has
+//     YTFrostedGlassView as subview idx 0, with the YTQTMButton
+//     (acc id.player.watch.exit_fullscreen.button) as sibling idx 1.
+// Only the glass child of exactly these two parent classes is hidden;
+// the labels and buttons underneath are untouched. The like/dislike/
+// share pill under YTFullscreenActionsView also has a YTFrostedGlassView,
+// but it is deliberately left alone (those bottom-left action buttons
+// need no change). Runs from the overlay layout hook, so it re-applies
+// whenever YouTube rebuilds or re-shows the pills.
+static BOOL YTKACEIsBottomPillGlassParent(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    if ([name isEqualToString:@"WatchTimestampView"]) {
+        // GPT review: confirm the accessibility identifier too, so a
+        // same-named view anywhere else is never touched.
+        return [view.accessibilityIdentifier
+            isEqualToString:@"id.timestamp.toggle.view"];
+    }
+    if ([name isEqualToString:@"YTEnterExitFullscreenButtonView"]) {
+        // The sibling button's identifier flips between the enter and
+        // exit forms, so confirm structure instead: a direct YTQTMButton
+        // child must be present.
+        for (UIView *child in view.subviews) {
+            if ([NSStringFromClass(child.class)
+                    isEqualToString:@"YTQTMButton"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void YTKACEHideBottomPillGlassIn(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 8) return;
+    if (YTKACEIsBottomPillGlassParent(view)) {
+        UIView *glass = nil;
+        NSUInteger glassCount = 0;
+        for (UIView *child in view.subviews) {
+            if ([NSStringFromClass(child.class)
+                    isEqualToString:@"YTFrostedGlassView"]) {
+                glass = child;
+                glassCount++;
+            }
+        }
+        // Only touch the pill when the structure matches the log exactly:
+        // exactly one direct glass child. Anything else is left alone,
+        // and no stale view references are kept between layouts.
+        if (glassCount == 1 && glass != nil && !glass.hidden) {
+            glass.hidden = YES;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEHideBottomPillGlassIn(subview, depth + 1);
+    }
+}
+
+static void YTKACEHideBottomPillGlass(UIView *view) {
+    YTKACEHideBottomPillGlassIn(view, 0);
+}
+
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
     SEL selector = NSSelectorFromString(accessor);
     for (UIView *ancestor = view.superview; ancestor != nil;
@@ -1336,6 +1404,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     } else {
         YTKACEFlattenOverlayScrim(receiver);
     }
+    YTKACEHideBottomPillGlass(receiver);
     YTKACEDiagLayoutCapture(receiver);
 }
 
