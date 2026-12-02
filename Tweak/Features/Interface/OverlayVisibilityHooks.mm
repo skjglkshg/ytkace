@@ -1687,6 +1687,82 @@ static void YTKACEDiagDidUpdateCapture(UIView *overlay) {
     YTKACEDiagCapture(overlay, @"didUpdate");
 }
 
+// v10d diagnostics: where does a tap on the chapter cluster actually
+// land? hitTest is the one place every touch passes through; log only
+// touches whose point falls on the chapter half of the bottom bar,
+// with the hit view's ancestor chain, the recognizers on that chain,
+// and the cluster's interaction states.
+static IMP OriginalOverlayHitTest;
+static const void *YTKACEDiagTapLastAssociation = &YTKACEDiagTapLastAssociation;
+
+static NSString *YTKACEDiagViewState(UIView *view) {
+    if (view == nil) return @"nil";
+    return [NSString stringWithFormat:@"%@ hid=%d a=%.2f uie=%d",
+        NSStringFromClass(view.class), view.hidden, view.alpha,
+        view.userInteractionEnabled];
+}
+
+static UIView *YTKACEOverlayHitTest(UIView *receiver, SEL selector, CGPoint point, UIEvent *event) {
+    UIView *hit = nil;
+    if (OriginalOverlayHitTest != NULL) {
+        hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))OriginalOverlayHitTest)(
+            receiver, selector, point, event);
+    }
+    if (!YTKACEDebugLogsEnabled() || hit == nil) return hit;
+    UIView *button = YTKACEDiagFindByAccessibilityId(receiver,
+        @"id.player.current.chapter.title.view", 0);
+    if (button == nil || button.superview == nil) return hit;
+    UIView *bar = button.superview;
+    CGRect barFrame = [bar convertRect:bar.bounds toView:receiver];
+    CGRect buttonFrame = [button convertRect:button.bounds toView:receiver];
+    if (!CGRectContainsPoint(CGRectInset(barFrame, 0, -6), point) ||
+        point.x < CGRectGetMinX(buttonFrame) - 8.0) return hit;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *last = objc_getAssociatedObject(receiver, YTKACEDiagTapLastAssociation);
+    if (last != nil && now - last.doubleValue < 0.35) return hit;
+    objc_setAssociatedObject(receiver, YTKACEDiagTapLastAssociation, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<NSString *> *chain = [NSMutableArray array];
+    NSMutableArray<NSString *> *recognizers = [NSMutableArray array];
+    UIView *cursor = hit;
+    int steps = 0;
+    while (cursor != nil && steps < 10) {
+        [chain addObject:[NSString stringWithFormat:@"%@ %p",
+            NSStringFromClass(cursor.class), cursor]];
+        for (UIGestureRecognizer *rec in cursor.gestureRecognizers) {
+            [recognizers addObject:[NSString stringWithFormat:@"%@@%@ en=%d st=%ld",
+                NSStringFromClass(rec.class), NSStringFromClass(cursor.class),
+                rec.enabled, (long)rec.state]];
+        }
+        if (cursor == receiver) break;
+        cursor = cursor.superview;
+        steps++;
+    }
+    UIView *glass = nil;
+    for (UIView *child in button.subviews) {
+        if ([NSStringFromClass(child.class) isEqualToString:@"YTFrostedGlassView"]) {
+            glass = child;
+            break;
+        }
+    }
+    NSMutableArray<NSString *> *siblings = [NSMutableArray array];
+    for (UIView *sib in bar.subviews) {
+        if (sib == button) continue;
+        [siblings addObject:[NSString stringWithFormat:@"%@ hid=%d uie=%d",
+            NSStringFromClass(sib.class), sib.hidden, sib.userInteractionEnabled]];
+    }
+    YTKACEDebugLogWrite(@"ovdiag", @"tap point={%.0f,%.0f} hit=%@ chain=%@ rec=%@",
+        point.x, point.y, YTKACEDiagViewState(hit),
+        [chain componentsJoinedByString:@" < "],
+        recognizers.count > 0 ? [recognizers componentsJoinedByString:@", "] : @"none");
+    YTKACEDebugLogWrite(@"ovdiag", @"tap cluster button=%@ en=%d glass=%@ bar=%@ sibs=%@",
+        YTKACEDiagViewState(button),
+        [button isKindOfClass:UIControl.class] ? (int)((UIControl *)button).enabled : -1,
+        YTKACEDiagViewState(glass), YTKACEDiagViewState(bar),
+        [siblings componentsJoinedByString:@" | "]);
+    return hit;
+}
+
 static BOOL YTKACEDiagSubtreeHasPremiumLabel(UIView *view, int depth) {
     if (depth > 6) return NO;
     if ([view isKindOfClass:UILabel.class] &&
@@ -2523,6 +2599,10 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"layoutSubviews",
                               (IMP)YTKACEVideoOverlayLayout,
                               &OriginalVideoOverlayLayout);
+    YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayView",
+                              @"hitTest:withEvent:",
+                              (IMP)YTKACEOverlayHitTest,
+                              &OriginalOverlayHitTest);
     YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayView",
                               @"setBackgroundVisible:isGradientBackground:",
                               (IMP)YTKACEOverlaySetBackgroundVisible,
