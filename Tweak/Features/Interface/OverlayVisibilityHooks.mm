@@ -1362,6 +1362,159 @@ static void YTKACEDiagScrim(UIView *overlay, NSMutableArray<NSString *> *lines) 
         scrim, NSStringFromClass(scrim.class), alphas]];
 }
 
+// v10 diagnostics: chapter titles and the scrub UI. The resting chapter
+// button's background drawer is still unknown (no direct frosted-glass
+// child in the v3 logs), and the chapter title shown in the middle of
+// the video while scrubbing may be a different view entirely. These
+// helpers record the extra state GPT asked for (button background image
+// and configuration, layer background/corner/mask, sublayers) for the
+// chapter button's family and the scrub views, plus any other label
+// carrying the same title text.
+static UIView *YTKACEDiagFindByAccessibilityId(UIView *view, NSString *identifier, int depth) {
+    if (depth > 16) return nil;
+    if ([view.accessibilityIdentifier isEqualToString:identifier]) return view;
+    for (UIView *subview in view.subviews) {
+        UIView *hit = YTKACEDiagFindByAccessibilityId(subview, identifier, depth + 1);
+        if (hit != nil) return hit;
+    }
+    return nil;
+}
+
+static UIView *YTKACEDiagFindByClassName(UIView *view, NSString *name, int depth) {
+    if (depth > 16) return nil;
+    if ([NSStringFromClass(view.class) isEqualToString:name]) return view;
+    for (UIView *subview in view.subviews) {
+        UIView *hit = YTKACEDiagFindByClassName(subview, name, depth + 1);
+        if (hit != nil) return hit;
+    }
+    return nil;
+}
+
+static NSString *YTKACEDiagChapterTitleText(UIView *button) {
+    if ([button isKindOfClass:UIButton.class] &&
+        ((UIButton *)button).currentTitle.length > 0) {
+        return ((UIButton *)button).currentTitle;
+    }
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:button];
+    while (queue.count > 0) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length > 0) {
+            return ((UILabel *)view).text;
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
+    return nil;
+}
+
+static NSString *YTKACEDiagExtendedLineForView(UIView *view, UIView *root, NSString *role) {
+    NSMutableString *line = [NSMutableString stringWithFormat:@"[%@] %@",
+        role, YTKACEDiagLineForView(view, root)];
+    CALayer *layer = view.layer;
+    [line appendFormat:@" layerBgA=%.2f layerCR=%.1f masks=%d mask=%@",
+        layer.backgroundColor != nil ? CGColorGetAlpha(layer.backgroundColor) : -1.0,
+        layer.cornerRadius, layer.masksToBounds ? 1 : 0,
+        layer.mask != nil ? NSStringFromClass(layer.mask.class) : @"nil"];
+    if (layer.sublayers.count > 0) {
+        [line appendString:@" subs:"];
+        for (CALayer *sub in layer.sublayers) {
+            [line appendFormat:@" %@ f={%.0f,%.0f,%.0f,%.0f} bgA=%.2f cr=%.1f hid=%d op=%.2f",
+                NSStringFromClass(sub.class),
+                sub.frame.origin.x, sub.frame.origin.y,
+                sub.frame.size.width, sub.frame.size.height,
+                sub.backgroundColor != nil ? CGColorGetAlpha(sub.backgroundColor) : -1.0,
+                sub.cornerRadius, sub.hidden ? 1 : 0, sub.opacity];
+        }
+    }
+    if ([view isKindOfClass:UIButton.class]) {
+        UIButton *button = (UIButton *)view;
+        [line appendFormat:@" btnBg=%@",
+            button.currentBackgroundImage != nil
+                ? NSStringFromCGSize(button.currentBackgroundImage.size) : @"nil"];
+        if (button.configuration != nil) {
+            UIBackgroundConfiguration *background = button.configuration.background;
+            [line appendFormat:@" cfgBgA=%.2f cfgBgImg=%@ cfgCR=%.1f",
+                background.backgroundColor != nil
+                    ? CGColorGetAlpha(background.backgroundColor.CGColor) : -1.0,
+                background.backgroundImage != nil
+                    ? NSStringFromCGSize(background.backgroundImage.size) : @"nil",
+                background.cornerRadius];
+        }
+    }
+    return line;
+}
+
+static void YTKACEDiagCollectTitleMatches(UIView *view, UIView *overlay, UIView *chapterButton,
+                                          NSString *title, NSMutableArray<NSString *> *hits,
+                                          int depth) {
+    if (depth > 16 || hits.count >= 6) return;
+    if ([view isKindOfClass:UILabel.class] &&
+        [((UILabel *)view).text isEqualToString:title]) {
+        BOOL inside = NO;
+        for (UIView *node = view; node != nil; node = node.superview) {
+            if (node == chapterButton) { inside = YES; break; }
+        }
+        if (!inside) {
+            NSMutableArray<NSString *> *chain = [NSMutableArray array];
+            for (UIView *node = view; node != nil && node != overlay; node = node.superview) {
+                [chain addObject:NSStringFromClass(node.class)];
+            }
+            [hits addObject:[NSString stringWithFormat:@"titlematch chain=%@",
+                [chain componentsJoinedByString:@"<"]]];
+            [hits addObject:YTKACEDiagExtendedLineForView(view, overlay, @"titlematch")];
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACEDiagCollectTitleMatches(subview, overlay, chapterButton, title, hits, depth + 1);
+    }
+}
+
+static void YTKACEDiagChapterFocus(UIView *overlay, NSMutableArray<NSString *> *lines) {
+    UIView *button = YTKACEDiagFindByAccessibilityId(overlay,
+        @"id.player.current.chapter.title.view", 0);
+    if (button != nil) {
+        [lines addObject:@"--- chapterfocus ---"];
+        UIView *parent = button.superview;
+        if (parent != nil) {
+            [lines addObject:YTKACEDiagExtendedLineForView(parent, overlay, @"chapter-parent")];
+            for (UIView *sibling in parent.subviews) {
+                [lines addObject:YTKACEDiagExtendedLineForView(sibling, overlay,
+                    sibling == button ? @"chapter" : @"chapter-sibling")];
+            }
+        } else {
+            [lines addObject:YTKACEDiagExtendedLineForView(button, overlay, @"chapter")];
+        }
+        for (UIView *child in button.subviews) {
+            [lines addObject:YTKACEDiagExtendedLineForView(child, overlay, @"chapter-child")];
+        }
+        NSString *title = YTKACEDiagChapterTitleText(button);
+        if (title.length > 0) {
+            NSMutableArray<NSString *> *hits = [NSMutableArray array];
+            YTKACEDiagCollectTitleMatches(overlay, overlay, button, title, hits, 0);
+            [lines addObjectsFromArray:hits];
+        }
+    }
+    UIView *filmstrip = YTKACEDiagFindByClassName(overlay, @"YTFineScrubberFilmstripView", 0);
+    UIView *scrubTime = YTKACEDiagFindByClassName(overlay, @"WatchScrubbedTimestampView", 0);
+    if (filmstrip != nil || scrubTime != nil) {
+        [lines addObject:@"--- scrubfocus ---"];
+        if (filmstrip != nil) {
+            [lines addObject:YTKACEDiagExtendedLineForView(filmstrip, overlay, @"filmstrip")];
+            NSUInteger shown = 0;
+            for (UIView *child in filmstrip.subviews) {
+                if (shown++ >= 8) break;
+                [lines addObject:YTKACEDiagExtendedLineForView(child, overlay, @"filmstrip-child")];
+            }
+        }
+        if (scrubTime != nil) {
+            [lines addObject:YTKACEDiagExtendedLineForView(scrubTime, overlay, @"scrubtime")];
+            for (UIView *child in scrubTime.subviews) {
+                [lines addObject:YTKACEDiagExtendedLineForView(child, overlay, @"scrubtime-child")];
+            }
+        }
+    }
+}
+
 static void YTKACEDiagCapture(UIView *overlay, NSString *tag) {
     if (!YTKACEDebugLogsEnabled() || overlay == nil) return;
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -1369,11 +1522,61 @@ static void YTKACEDiagCapture(UIView *overlay, NSString *tag) {
         tag, NSDate.date, NSStringFromClass(overlay.class), overlay,
         CGRectGetWidth(overlay.bounds), CGRectGetHeight(overlay.bounds)]];
     YTKACEDiagScrim(overlay, lines);
+    YTKACEDiagChapterFocus(overlay, lines);
     YTKACEDiagRuleWalk(overlay, overlay, NO, lines);
     int budget = 600;
     YTKACEDiagDumpView(overlay, overlay, 0, lines, &budget);
     if (budget <= 0) [lines addObject:@"(dump truncated)"];
     for (NSString *line in lines) YTKACEDebugLogWrite(@"ovdiag", @"%@", line);
+}
+
+static const void *YTKACEDiagScrubActiveAssociation = &YTKACEDiagScrubActiveAssociation;
+static const void *YTKACEDiagScrubTitleAssociation = &YTKACEDiagScrubTitleAssociation;
+static const void *YTKACEDiagScrubLastAssociation = &YTKACEDiagScrubLastAssociation;
+
+// v10 diagnostics: capture the overlay while the seek bar is being
+// scrubbed, before the finger lifts — at scrub start, whenever the
+// chapter title changes mid-scrub (a boundary crossing), and at scrub
+// end. Scrubbing is detected from the fine scrubber's on-screen state:
+// its filmstrip gains height and the scrubbed timestamp unhides.
+static void YTKACEDiagScrubCheck(UIView *overlay) {
+    if (!YTKACEDebugLogsEnabled() || overlay == nil) return;
+    UIView *filmstrip = YTKACEDiagFindByClassName(overlay, @"YTFineScrubberFilmstripView", 0);
+    UIView *scrubTime = YTKACEDiagFindByClassName(overlay, @"WatchScrubbedTimestampView", 0);
+    BOOL filmstripShown = filmstrip != nil && !filmstrip.hidden &&
+        CGRectGetHeight([filmstrip convertRect:filmstrip.bounds toView:overlay]) > 0.5;
+    BOOL timeShown = scrubTime != nil && !scrubTime.hidden;
+    BOOL active = filmstripShown || timeShown;
+    BOOL was = [objc_getAssociatedObject(overlay, YTKACEDiagScrubActiveAssociation) boolValue];
+    NSString *tag = nil;
+    if (active && !was) {
+        tag = @"scrub:begin";
+    } else if (!active && was) {
+        tag = @"scrub:end";
+    } else if (active) {
+        UIView *button = YTKACEDiagFindByAccessibilityId(overlay,
+            @"id.player.current.chapter.title.view", 0);
+        NSString *title = button != nil ? YTKACEDiagChapterTitleText(button) : nil;
+        NSString *old = objc_getAssociatedObject(overlay, YTKACEDiagScrubTitleAssociation);
+        if (title.length > 0) {
+            if (old != nil && ![title isEqualToString:old]) tag = @"scrub:chapter";
+            objc_setAssociatedObject(overlay, YTKACEDiagScrubTitleAssociation, title,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (!active) {
+        objc_setAssociatedObject(overlay, YTKACEDiagScrubTitleAssociation, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(overlay, YTKACEDiagScrubActiveAssociation, @(active),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (tag == nil) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *last = objc_getAssociatedObject(overlay, YTKACEDiagScrubLastAssociation);
+    if (last != nil && now - last.doubleValue < 0.4) return;
+    objc_setAssociatedObject(overlay, YTKACEDiagScrubLastAssociation, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDiagCapture(overlay, tag);
 }
 
 static void YTKACEDiagCollectTopControls(UIView *view, UIView *overlay,
@@ -1548,6 +1751,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEHideBottomPillGlass(receiver);
     YTKACEShrinkTransportGlyphs(receiver);
     YTKACEDiagLayoutCapture(receiver);
+    YTKACEDiagScrubCheck(receiver);
 }
 
 static void YTKACEDidUpdatePlayerOverlayContent(id receiver, SEL selector,
