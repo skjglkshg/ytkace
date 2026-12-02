@@ -704,6 +704,8 @@ static void YTKACESetPivotRenderer(id receiver, SEL selector, id renderer) {
                     YTKACENoteStartupIdentifier(@"ytkace", candidate);
                     if (!duplicate && YTKACEMasterEnabled() &&
                         ![NSUserDefaults.standardUserDefaults boolForKey:@"YTKACE.Preference.Tabs.Hidden.YTKACETab"]) {
+                        candidate = YTKACELabeledTab(candidate);
+                        YTKACEApplyTabName(candidate, @"ytkace");
                         [filtered addObject:candidate];
                     }
                     continue;
@@ -789,6 +791,7 @@ static void YTKACESetPivotRenderer(id receiver, SEL selector, id renderer) {
                 id downloadItem = YTKACEMakePivotItem();
                 if (downloadItem != nil) {
                     YTKACENoteStartupIdentifier(@"ytkace", downloadItem);
+                    YTKACEApplyTabName(downloadItem, @"ytkace");
                     [filtered addObject:downloadItem];
                 }
             }
