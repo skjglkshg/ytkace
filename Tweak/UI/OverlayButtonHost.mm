@@ -352,6 +352,8 @@ static UIView *YTKACEFullscreenActionsHitTest(UIView *receiver, SEL selector, CG
 @end
 
 static const void *YTKACESpeedBackdropAssociation = &YTKACESpeedBackdropAssociation;
+static const void *YTKACESpeedFitAssociation = &YTKACESpeedFitAssociation;
+static const void *YTKACESpeedFitLoggedAssociation = &YTKACESpeedFitLoggedAssociation;
 
 // Panel behind the speed group in the left column, so its + / value / -
 // stack reads as one control, like the play button. v5: the panel is
@@ -553,6 +555,36 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
         if (!CGRectEqualToRect(backdrop.frame, panel)) backdrop.frame = panel;
         backdrop.layer.cornerRadius = panel.size.width / 2.0;
         backdrop.hidden = NO;
+    }
+    // v10 diagnostics: report the fit decision with the displayed
+    // (post-transform, window-coordinate) rects of every item, the speed
+    // group and its backdrop panel — once per distinct state.
+    NSString *fit = objc_getAssociatedObject(self, YTKACESpeedFitAssociation);
+    if (fit != nil) {
+        NSMutableString *line = [NSMutableString stringWithFormat:@"speedfit %@ items:", fit];
+        CGRect speedRect = CGRectNull;
+        for (UIView *view in self.items) {
+            if (view.hidden) continue;
+            CGRect shown = [view convertRect:view.bounds toView:nil];
+            id group = objc_getAssociatedObject(view, YTKACEOverlayGroupAssociation);
+            NSString *name = [group isKindOfClass:NSString.class] ? (NSString *)group : @"?";
+            [line appendFormat:@" %@={%.0f,%.0f,%.0f,%.0f}", name,
+                shown.origin.x, shown.origin.y, shown.size.width, shown.size.height];
+            if ([name isEqualToString:@"speed"]) {
+                speedRect = CGRectIsNull(speedRect) ? shown : CGRectUnion(speedRect, shown);
+            }
+        }
+        UIView *panel = objc_getAssociatedObject(self, YTKACESpeedBackdropAssociation);
+        [line appendFormat:@" speed=%@ panel=%@",
+            CGRectIsNull(speedRect) ? @"nil" : NSStringFromCGRect(speedRect),
+            panel != nil && !panel.hidden
+                ? NSStringFromCGRect([panel convertRect:panel.bounds toView:nil]) : @"nil"];
+        NSString *logged = objc_getAssociatedObject(self, YTKACESpeedFitLoggedAssociation);
+        if (![line isEqualToString:logged]) {
+            objc_setAssociatedObject(self, YTKACESpeedFitLoggedAssociation, [line copy],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEDebugLog(@"ovdiag", @"%@", line);
+        }
     }
 }
 
@@ -1213,6 +1245,15 @@ static BOOL YTKACELayoutLeftStack(UIView *overlay, YTKACEColumnStackView *stack)
             stack.center = center;
         }];
     }
+    // v10 diagnostics: remember the fit decision so the stack's layout
+    // pass can report it together with the final displayed rects.
+    NSString *limitText = limit >= CGFLOAT_MAX / 2.0
+        ? @"inf" : [NSString stringWithFormat:@"%.0f", limit];
+    objc_setAssociatedObject(stack, YTKACESpeedFitAssociation,
+        [NSString stringWithFormat:@"room=%.0f limit=%@ scale=%.2f colsize={%.0f,%.0f} overlay={%.0f,%.0f}",
+            room, limitText, scale, size.width, size.height,
+            CGRectGetWidth(overlay.bounds), CGRectGetHeight(overlay.bounds)],
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
 }
 
