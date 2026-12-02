@@ -56,6 +56,18 @@ static BOOL YTKACEIsDarkPillTarget(UIView *frosted) {
     return NO;
 }
 
+// v10b: the scrub pill (WatchScrubbedTimestampView, shown at the
+// centre of the player while scrubbing: the scrub time, plus the
+// chapter name when the video has chapters) always gets the dark
+// treatment, independent of the Player Buttons setting — the user's
+// explicit choice for this one element, time-only display included.
+// Its background is a single direct YTFrostedGlassView child.
+static BOOL YTKACEIsScrubPillTarget(UIView *frosted) {
+    UIView *parent = frosted.superview;
+    if (parent == nil) return NO;
+    return [NSStringFromClass(parent.class) isEqualToString:@"WatchScrubbedTimestampView"];
+}
+
 static NSMutableDictionary *YTKACEPlayerGlassState(UIView *receiver) {
     NSMutableDictionary *state = objc_getAssociatedObject(receiver, YTKACEPlayerGlassStateAssociation);
     if (state == nil) {
@@ -115,7 +127,8 @@ static void YTKACEApplyFrostedGlass(UIView *receiver) {
     // while it is off, stock otherwise. Every transition is resolved in
     // this same pass, so no state can be left behind by a toggle.
     NSString *wanted = @"none";
-    if (inPlayer && glassOn) wanted = @"glass";
+    if (YTKACEIsScrubPillTarget(receiver)) wanted = @"dark";
+    else if (inPlayer && glassOn) wanted = @"glass";
     else if (inPlayer && YTKACEIsDarkPillTarget(receiver)) wanted = @"dark";
 
     if ([wanted isEqualToString:@"none"]) {
