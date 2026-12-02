@@ -434,8 +434,8 @@ static void YTKACEScalePlayGlyph(UIView *button) {
         CATransform3D t = target.transform;
         YTKACEDebugLogWrite(@"ovdiag",
             @"playglyph applied before={%.1f,%.1f,%.1f,%.1f} "
-            "after={%.1f,%.1f,%.1f,%.1f} pres={%.1f,%.1f,%.1f,%.1f} "
-            "tr=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
+            @"after={%.1f,%.1f,%.1f,%.1f} pres={%.1f,%.1f,%.1f,%.1f} "
+            @"tr=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
             box.origin.x, box.origin.y, box.size.width, box.size.height,
             after.origin.x, after.origin.y, after.size.width,
             after.size.height, presBox.origin.x, presBox.origin.y,
@@ -532,8 +532,8 @@ static void YTKACEFixFullscreenCarousel(UIView *overlay) {
         UIEdgeInsets safe = overlay.safeAreaInsets;
         YTKACEDebugLogWrite(@"ovdiag",
             @"carousel host={%.0f,%.0f,%.0f,%.0f} "
-            "barBefore={%.0f,%.0f,%.0f,%.0f} barAfter={%.0f,%.0f,%.0f,%.0f} "
-            "safe={%.0f,%.0f,%.0f,%.0f}",
+            @"barBefore={%.0f,%.0f,%.0f,%.0f} barAfter={%.0f,%.0f,%.0f,%.0f} "
+            @"safe={%.0f,%.0f,%.0f,%.0f}",
             target.frame.origin.x, target.frame.origin.y,
             target.frame.size.width, target.frame.size.height,
             barBefore.origin.x, barBefore.origin.y, barBefore.size.width,
