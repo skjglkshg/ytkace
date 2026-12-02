@@ -319,6 +319,26 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
         if (glassCount == 1 && glass != nil && !glass.hidden) {
             glass.hidden = YES;
         }
+        // v10c: even with the fill and the glass gone, a pill-shaped
+        // backdrop still showed in the v10b photo. The log pins it to
+        // a YTLightweightShadowLayer in the parent's layer tree whose
+        // frame matches the button's frame (in parent coordinates)
+        // exactly and which hides/shows together with the button —
+        // chapter-specific, unlike the timestamp's plain backing
+        // layer. Hide only that layer.
+        UIView *parent = view.superview;
+        if (parent != nil) {
+            for (CALayer *sub in parent.layer.sublayers) {
+                if ([NSStringFromClass(sub.class) isEqualToString:@"YTLightweightShadowLayer"] &&
+                    !sub.hidden &&
+                    fabs(sub.frame.origin.x - view.frame.origin.x) < 1.0 &&
+                    fabs(sub.frame.origin.y - view.frame.origin.y) < 1.0 &&
+                    fabs(sub.frame.size.width - view.frame.size.width) < 1.0 &&
+                    fabs(sub.frame.size.height - view.frame.size.height) < 1.0) {
+                    sub.hidden = YES;
+                }
+            }
+        }
     }
     for (UIView *subview in view.subviews) {
         YTKACEChapterTitleBackgroundIn(subview, depth + 1);
