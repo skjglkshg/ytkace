@@ -194,13 +194,15 @@ static void YTKACEDiagCaptureSpeedLabel(UIButton *button) {
         UIButton *strong = weakButton;
         if (strong == nil) return;
         UILabel *label = strong.titleLabel;
+        NSDirectionalEdgeInsets insets = strong.configuration != nil
+            ? strong.configuration.contentInsets
+            : NSDirectionalEdgeInsetsZero;
         YTKACEDebugLogWrite(@"ovdiag",
             @"speedlabel title=\"%@\" btnW=%.1f labelW=%.1f font=%.1f "
-            "cInsetLR={%.1f,%.1f} tInsetLR={%.1f,%.1f}",
+            @"cfgInsetLR={%.1f,%.1f}",
             strong.currentTitle, strong.bounds.size.width,
             label.bounds.size.width, label.font.pointSize,
-            strong.contentEdgeInsets.left, strong.contentEdgeInsets.right,
-            strong.titleEdgeInsets.left, strong.titleEdgeInsets.right);
+            insets.leading, insets.trailing);
     });
 }
 
