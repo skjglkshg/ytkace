@@ -183,6 +183,27 @@ UIImage *YTKACESpeedButtonImage(BOOL plus) {
     return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
+// v7 diagnostics: after a title change, record the value button's final
+// laid-out width against its label, so the auto-shrink below can be
+// verified from the log. The specified font stays 14pt; the drawn size
+// is judged from screenshots.
+static void YTKACEDiagCaptureSpeedLabel(UIButton *button) {
+    if (button == nil || !YTKACEDebugLogsEnabled()) return;
+    __weak UIButton *weakButton = button;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIButton *strong = weakButton;
+        if (strong == nil) return;
+        UILabel *label = strong.titleLabel;
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"speedlabel title=\"%@\" btnW=%.1f labelW=%.1f font=%.1f "
+            "cInsetLR={%.1f,%.1f} tInsetLR={%.1f,%.1f}",
+            strong.currentTitle, strong.bounds.size.width,
+            label.bounds.size.width, label.font.pointSize,
+            strong.contentEdgeInsets.left, strong.contentEdgeInsets.right,
+            strong.titleEdgeInsets.left, strong.titleEdgeInsets.right);
+    });
+}
+
 // System buttons crossfade title changes, which made fast +/- taps feel laggy.
 static void YTKACESetSpeedTitle(UIButton *button, NSString *title) {
     if (button == nil || [title isEqualToString:[button titleForState:UIControlStateNormal]]) return;
@@ -191,6 +212,7 @@ static void YTKACESetSpeedTitle(UIButton *button, NSString *title) {
         [button layoutIfNeeded];
     }];
     YTKACEOverlayButtonResized(button);
+    YTKACEDiagCaptureSpeedLabel(button);
 }
 
 @interface YTKACESpeedCoordinator : NSObject
@@ -940,10 +962,21 @@ void YTKACEInstallSpeedHooks(void) {
                 constraint.active = NO;
             }
         }
-        [value.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
-        value.titleLabel.adjustsFontSizeToFitWidth = NO;
+        // v7: in the left column the host fixes this button at 34pt, so
+        // the old >=52pt minimum width is left out there and the label
+        // shrinks to fit instead of clipping (GPT review). Other
+        // placements keep the minimum width.
+        BOOL inColumn = [NSStringFromClass(stack.class)
+            isEqualToString:@"YTKACEColumnStackView"];
+        if (!inColumn) {
+            [value.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
+        }
+        value.titleLabel.numberOfLines = 1;
+        value.titleLabel.adjustsFontSizeToFitWidth = YES;
+        value.titleLabel.minimumScaleFactor = 0.7;
         value.titleLabel.lineBreakMode = NSLineBreakByClipping;
         [value sizeToFit];
+        YTKACEDiagCaptureSpeedLabel(value);
 
         BOOL hidden = !YTKACEFeatureEnabled(YTKACESpeedKey);
         minus.hidden = hidden || YTKACESpeedMenuStyle();
