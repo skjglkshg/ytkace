@@ -10,6 +10,8 @@ extern "C" NSArray<NSString *> *YTKACEFullscreenBarNames(void);
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
 
+static NSString *const YTKACEFullscreenActionsKey =
+    @"YTKACE.Preference.Overlay.FullscreenActionsHidden";
 static const void *YTKACEOverlayHiddenAssociation = &YTKACEOverlayHiddenAssociation;
 static const void *YTKACEOverlayForcedAssociation = &YTKACEOverlayForcedAssociation;
 static const void *YTKACEOverlayEnabledAssociation = &YTKACEOverlayEnabledAssociation;
@@ -20,6 +22,7 @@ static const void *YTKACEProductHiddenAssociation = &YTKACEProductHiddenAssociat
 static const void *YTKACETimelyShelfProductAssociation = &YTKACETimelyShelfProductAssociation;
 static const NSInteger YTKACETimelyShelfStateHidden = 2;
 static IMP OriginalVideoOverlayLayout;
+static IMP OriginalPlaybackButtonLayout;
 static IMP OriginalSetBackgroundVisible;
 static IMP OriginalShouldHidePreviousButton;
 static IMP OriginalShouldHideNextButton;
@@ -352,6 +355,192 @@ static void YTKACEShrinkTransportGlyphsIn(UIView *view, NSUInteger depth) {
 
 static void YTKACEShrinkTransportGlyphs(UIView *view) {
     YTKACEShrinkTransportGlyphsIn(view, 0);
+}
+
+// MARK: Play glyph path scaling (v7)
+//
+// ovdiag (v6) showed the play/pause glyph is a CAShapeLayer that is a
+// direct sublayer of YTPlaybackButton's layer; YouTube swaps its path
+// between the play and pause shapes. Regenerate the path scaled x0.69
+// about its own bounding-box centre (no transforms anywhere, per the
+// v3 rule): the centre point is invariant under the layer's own
+// transform, so the glyph stays centred. Ownership follows the GPT
+// design: the original and generated paths are kept per layer, a
+// pointer hit is the fast path and CGPathEqualToPath is the check,
+// and a generated path is never fed back as input. The only write
+// point is YTPlaybackButton.layoutSubviews after the original IMP
+// (the fork's installer rejects a second hook on the same
+// class/selector, so the diagnostics live in the same hook). While
+// any animation is attached to the layer the write is skipped;
+// integrating with an explicit path animation, if YouTube uses one,
+// is left for a later version.
+static const void *YTKACEPlayGlyphOriginalAssociation = &YTKACEPlayGlyphOriginalAssociation;
+static const void *YTKACEPlayGlyphScaledAssociation = &YTKACEPlayGlyphScaledAssociation;
+
+static void YTKACEScalePlayGlyph(UIView *button) {
+    CAShapeLayer *target = nil;
+    NSUInteger shapeCount = 0;
+    for (CALayer *sublayer in button.layer.sublayers) {
+        if ([sublayer isKindOfClass:CAShapeLayer.class] &&
+            ((CAShapeLayer *)sublayer).path != NULL) {
+            target = (CAShapeLayer *)sublayer;
+            shapeCount++;
+        }
+    }
+    if (shapeCount != 1 || target == nil) return;
+    CGPathRef current = target.path;
+    BOOL diag = YTKACEDebugLogsEnabled();
+    CGPathRef scaled = (__bridge CGPathRef)objc_getAssociatedObject(
+        target, YTKACEPlayGlyphScaledAssociation);
+    if (scaled != NULL &&
+        (current == scaled || CGPathEqualToPath(current, scaled))) {
+        return; // our generated path is already in place
+    }
+    CGRect box = CGPathGetBoundingBox(current);
+    if (CGRectIsEmpty(box) || CGRectIsNull(box)) return;
+    NSArray<NSString *> *animations = target.animationKeys;
+    if (animations.count > 0) {
+        if (diag) {
+            YTKACEDebugLogWrite(@"ovdiag",
+                @"playglyph skip anim=[%@] pathbb={%.1f,%.1f,%.1f,%.1f}",
+                [animations componentsJoinedByString:@","],
+                box.origin.x, box.origin.y, box.size.width, box.size.height);
+        }
+        return;
+    }
+    const CGFloat factor = 0.69;
+    CGPoint centre = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+    CGAffineTransform transform =
+        CGAffineTransformMakeTranslation(centre.x, centre.y);
+    transform = CGAffineTransformScale(transform, factor, factor);
+    transform = CGAffineTransformTranslate(transform, -centre.x, -centre.y);
+    CGPathRef copy = CGPathCreateCopyByTransformingPath(current, &transform);
+    if (copy == NULL) return;
+    objc_setAssociatedObject(target, YTKACEPlayGlyphOriginalAssociation,
+                             (__bridge id)current,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(target, YTKACEPlayGlyphScaledAssociation,
+                             (__bridge id)copy,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    target.path = copy;
+    if (diag) {
+        CGRect after = CGPathGetBoundingBox(copy);
+        CGRect presBox = CGRectNull;
+        if ([target.presentationLayer isKindOfClass:CAShapeLayer.class] &&
+            ((CAShapeLayer *)target.presentationLayer).path != NULL) {
+            presBox = CGPathGetBoundingBox(
+                ((CAShapeLayer *)target.presentationLayer).path);
+        }
+        CATransform3D t = target.transform;
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"playglyph applied before={%.1f,%.1f,%.1f,%.1f} "
+            "after={%.1f,%.1f,%.1f,%.1f} pres={%.1f,%.1f,%.1f,%.1f} "
+            "tr=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
+            box.origin.x, box.origin.y, box.size.width, box.size.height,
+            after.origin.x, after.origin.y, after.size.width,
+            after.size.height, presBox.origin.x, presBox.origin.y,
+            presBox.size.width, presBox.size.height,
+            t.m11, t.m12, t.m21, t.m22, t.m41, t.m42);
+    }
+    CGPathRelease(copy);
+}
+
+static void YTKACEPlaybackButtonLayout(UIView *receiver, SEL selector) {
+    if (OriginalPlaybackButtonLayout != NULL) {
+        ((void (*)(id, SEL))OriginalPlaybackButtonLayout)(receiver, selector);
+    }
+    YTKACEScalePlayGlyph(receiver);
+}
+
+// MARK: Fullscreen metadata carousel (v7)
+//
+// YouTube's server-driven "video metadata carousel" (a
+// YTAsyncCollectionView hosting id.elements.video_metadata_carousel)
+// now appears in the fullscreen bottom row, and YouTube's own layout
+// narrows YTFullscreenActionsView to make room for it ({62,336,750,66}
+// -> {287,336,525,66} on the 874pt-wide overlay), pushing the
+// engagement buttons to the right. Both views are direct children of
+// the overlay, so their frames share one coordinate system. When the
+// carousel is present in the same bottom row, hide its host and give
+// the bar its full width back: the right margin is derived from the
+// bar's current frame, and the frame is written only when it actually
+// changes (GPT review). The bar's internal layout is left to its own
+// existing hook. If the carousel content leaves a reused host, the
+// hide we applied is undone.
+static const void *YTKACECarouselHiddenAssociation = &YTKACECarouselHiddenAssociation;
+
+static BOOL YTKACESubtreeHasCarouselID(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 12) return NO;
+    if ([view.accessibilityIdentifier
+            isEqualToString:@"id.elements.video_metadata_carousel"]) {
+        return YES;
+    }
+    for (UIView *subview in view.subviews) {
+        if (YTKACESubtreeHasCarouselID(subview, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static void YTKACEFixFullscreenCarousel(UIView *overlay) {
+    if (YTKACEFeatureEnabled(YTKACEFullscreenActionsKey)) return;
+    UIView *bar = nil;
+    NSMutableArray<UIView *> *hosts = [NSMutableArray array];
+    for (UIView *child in overlay.subviews) {
+        NSString *name = NSStringFromClass(child.class);
+        if ([name isEqualToString:@"YTFullscreenActionsView"]) bar = child;
+        if ([name isEqualToString:@"YTAsyncCollectionView"]) {
+            [hosts addObject:child];
+        }
+    }
+    UIView *target = nil;
+    for (UIView *host in hosts) {
+        if (YTKACESubtreeHasCarouselID(host, 0)) {
+            target = host;
+        } else if (objc_getAssociatedObject(host,
+                       YTKACECarouselHiddenAssociation) != nil) {
+            host.hidden = NO;
+            objc_setAssociatedObject(host, YTKACECarouselHiddenAssociation,
+                                     nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (target == nil || bar == nil) return;
+    if (fabs(CGRectGetMinY(target.frame) - CGRectGetMinY(bar.frame)) > 24.0) {
+        return;
+    }
+    BOOL changed = NO;
+    if (!target.hidden) {
+        target.hidden = YES;
+        objc_setAssociatedObject(target, YTKACECarouselHiddenAssociation,
+                                 @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        changed = YES;
+    }
+    CGFloat overlayWidth = CGRectGetWidth(overlay.bounds);
+    CGFloat rightMargin =
+        CGRectGetMaxX(overlay.bounds) - CGRectGetMaxX(bar.frame);
+    if (rightMargin < 0.0 || rightMargin > overlayWidth * 0.25) return;
+    CGRect barBefore = bar.frame;
+    CGRect fixed = barBefore;
+    fixed.origin.x = rightMargin;
+    fixed.size.width = overlayWidth - 2.0 * rightMargin;
+    if (fixed.size.width > barBefore.size.width + 0.5 &&
+        (fabs(fixed.origin.x - barBefore.origin.x) > 0.5 ||
+         fabs(fixed.size.width - barBefore.size.width) > 0.5)) {
+        bar.frame = fixed;
+        changed = YES;
+    }
+    if (changed && YTKACEDebugLogsEnabled()) {
+        UIEdgeInsets safe = overlay.safeAreaInsets;
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"carousel host={%.0f,%.0f,%.0f,%.0f} "
+            "barBefore={%.0f,%.0f,%.0f,%.0f} barAfter={%.0f,%.0f,%.0f,%.0f} "
+            "safe={%.0f,%.0f,%.0f,%.0f}",
+            target.frame.origin.x, target.frame.origin.y,
+            target.frame.size.width, target.frame.size.height,
+            barBefore.origin.x, barBefore.origin.y, barBefore.size.width,
+            barBefore.size.height, bar.frame.origin.x, bar.frame.origin.y,
+            bar.frame.size.width, bar.frame.size.height,
+            safe.top, safe.left, safe.bottom, safe.right);
+    }
 }
 
 static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
@@ -1243,8 +1432,9 @@ static void YTKACEDiagDumpLayer(CALayer *layer, int depth,
         layer.anchorPoint.x, layer.anchorPoint.y];
     CATransform3D transform = layer.transform;
     if (!CATransform3DIsIdentity(transform)) {
-        [line appendFormat:@" tr=[%.2f,%.2f,%.2f,%.2f]",
-            transform.m11, transform.m12, transform.m21, transform.m22];
+        [line appendFormat:@" tr=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
+            transform.m11, transform.m12, transform.m21, transform.m22,
+            transform.m41, transform.m42];
     }
     [line appendFormat:@" hid=%d op=%.2f", layer.hidden ? 1 : 0,
         layer.opacity];
@@ -1543,6 +1733,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     }
     YTKACEHideBottomPillGlass(receiver);
     YTKACEShrinkTransportGlyphs(receiver);
+    YTKACEFixFullscreenCarousel(receiver);
     YTKACEDiagLayoutCapture(receiver);
 }
 
@@ -1788,9 +1979,6 @@ static void YTKACEWatermarkNodeApply(id receiver, SEL selector) {
         if (node != nil) YTKACEApplyWatermarkNode(node);
     });
 }
-
-static NSString *const YTKACEFullscreenActionsKey =
-    @"YTKACE.Preference.Overlay.FullscreenActionsHidden";
 
 static CGFloat const YTKACEFullscreenActionsReservedHeight = 34.0;
 
@@ -2256,6 +2444,9 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"layoutSubviews",
                               (IMP)YTKACEVideoOverlayLayout,
                               &OriginalVideoOverlayLayout);
+    YTKACEInstallInstanceHook(@"YTPlaybackButton", @"layoutSubviews",
+                              (IMP)YTKACEPlaybackButtonLayout,
+                              &OriginalPlaybackButtonLayout);
     YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayView",
                               @"setBackgroundVisible:isGradientBackground:",
                               (IMP)YTKACEOverlaySetBackgroundVisible,
