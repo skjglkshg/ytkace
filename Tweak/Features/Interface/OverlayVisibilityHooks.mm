@@ -1436,8 +1436,8 @@ static NSString *YTKACEDiagExtendedLineForView(UIView *view, UIView *root, NSStr
             [line appendFormat:@" cfgBgA=%.2f cfgBgImg=%@ cfgCR=%.1f",
                 background.backgroundColor != nil
                     ? CGColorGetAlpha(background.backgroundColor.CGColor) : -1.0,
-                background.backgroundImage != nil
-                    ? NSStringFromCGSize(background.backgroundImage.size) : @"nil",
+                background.image != nil
+                    ? NSStringFromCGSize(background.image.size) : @"nil",
                 background.cornerRadius];
         }
     }
