@@ -1387,11 +1387,75 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
 
 void YTKACEDuoDeskControlsLayout(UIView *controls);
 
+static BOOL PlayerAncestor(UIView *view, NSString *name) {
+    Class type = NSClassFromString(name);
+    for (; view; view = view.superview) if ([view isKindOfClass:type]) return YES;
+    return NO;
+}
+
+static UIView *SoleGlassChild(UIView *view) {
+    Class type = NSClassFromString(@"YTFrostedGlassView");
+    UIView *result = nil;
+    for (UIView *child in view.subviews) if ([child isKindOfClass:type]) {
+        if (result) return nil;
+        result = child;
+    }
+    return result;
+}
+
+static void UpdateChapter(UIControl *button) {
+    static char maskKey, layerKey;
+    CALayer *mask = objc_getAssociatedObject(button, &maskKey);
+    CALayer *prior = objc_getAssociatedObject(button, &layerKey);
+    CALayer *target = nil;
+    if ([button.accessibilityIdentifier isEqualToString:@"id.player.current.chapter.title.view"]) {
+        for (CALayer *layer in button.superview.layer.sublayers) {
+            if ([layer isKindOfClass:NSClassFromString(@"YTLightweightShadowLayer")] && CGRectEqualToRect(layer.frame, button.frame)) { target = layer; break; }
+        }
+    }
+    if (prior && prior.mask == mask && (target != prior || button.highlighted)) prior.mask = nil;
+    if (prior != target) objc_setAssociatedObject(button, &layerKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!target || button.highlighted || target.mask) return;
+    if (!mask) {
+        mask = [CALayer layer];
+        objc_setAssociatedObject(button, &maskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    mask.frame = target.bounds;
+    target.mask = mask;
+}
+
+static BOOL LiveBadge(UIButton *button) {
+    NSString *title = [button respondsToSelector:@selector(currentTitle)] ? button.currentTitle : nil;
+    if (!title.length) title = button.accessibilityLabel;
+    return ([title isEqualToString:@"ライブ"] || [title.uppercaseString isEqualToString:@"LIVE"]) && PlayerAncestor(button, @"YTInlinePlayerBarContainerView");
+}
+
+static void ApplyPlayerChips(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    if ([name isEqualToString:@"YTLightweightQTMButton"]) UpdateChapter((UIControl *)view);
+    else if ([name isEqualToString:@"WatchTimestampView"] || [name isEqualToString:@"YTEnterExitFullscreenButtonView"] ||
+             ([view.accessibilityIdentifier isEqualToString:@"id.livechat.fullscreen_entrypoint"] && PlayerAncestor(view, @"YCHLiveChatFullscreenOverlayView"))) SoleGlassChild(view).hidden = YES;
+    else if ([name isEqualToString:@"YTQTMButton"] && LiveBadge((UIButton *)view)) SoleGlassChild(view).hidden = ![(UIControl *)view isHighlighted];
+    else if ([name isEqualToString:@"YTMutedPlaybackButtonView"] && [view.superview isKindOfClass:NSClassFromString(@"YTWatchPlayerControlsRightIcons")]) view.hidden = YES;
+    for (UIView *child in view.subviews) ApplyPlayerChips(child);
+}
+
+static IMP chapterHighlight, liveHighlight;
+static void ChapterHighlight(UIControl *button, SEL cmd, BOOL on) {
+    ((void (*)(id,SEL,BOOL))chapterHighlight)(button,cmd,on);
+    UpdateChapter(button);
+}
+static void LiveHighlight(UIButton *button, SEL cmd, BOOL on) {
+    ((void (*)(id,SEL,BOOL))liveHighlight)(button,cmd,on);
+    if (LiveBadge(button)) SoleGlassChild(button).hidden = !on;
+}
+
 static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
     if (OriginalControlsOverlayLayout != NULL) {
         ((void (*)(id, SEL))OriginalControlsOverlayLayout)(receiver, selector);
     }
 
+    ApplyPlayerChips(receiver);
     Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
     id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
     if ([scrim isMemberOfClass:UIView.class]) [(UIView *)scrim setBackgroundColor:UIColor.blackColor];
@@ -1453,6 +1517,8 @@ void YTKACERegisterOverlayConfigurator(NSString *identifier,
         }];
     }
 
+    YTKACEInstallInstanceHook(@"YTQTMButton", @"setHighlighted:", (IMP)LiveHighlight, &liveHighlight);
+    YTKACEInstallInstanceHook(@"YTLightweightQTMButton", @"setHighlighted:", (IMP)ChapterHighlight, &chapterHighlight);
     YTKACEInstallInstanceHook(@"YTMainAppControlsOverlayView",
                               @"layoutSubviews",
                               (IMP)YTKACEControlsOverlayLayout,
