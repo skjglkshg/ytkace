@@ -291,6 +291,14 @@ static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
 }
 
+// v10f bisect (GPT's order): restore exactly ONE write at a time on
+// top of the v10e all-off baseline. Current step: glass-child hide
+// only — it is the write that can change the tap destination in the
+// view hierarchy. bg clear and shadow hide stay off.
+static const BOOL YTKACEChapterBGClearEnabled = NO;
+static const BOOL YTKACEChapterGlassHideEnabled = YES;
+static const BOOL YTKACEChapterShadowHideEnabled = NO;
+
 // v10b: the resting chapter title (YTLightweightQTMButton,
 // id.player.current.chapter.title.view) draws its pill background two
 // ways at once: the button's own backgroundColor (black 0.30 in
@@ -304,7 +312,8 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
     if ([NSStringFromClass(view.class) isEqualToString:@"YTLightweightQTMButton"] &&
         [view.accessibilityIdentifier isEqualToString:@"id.player.current.chapter.title.view"]) {
         UIColor *bg = view.backgroundColor;
-        if (bg != nil && CGColorGetAlpha(bg.CGColor) > 0.0) {
+        if (YTKACEChapterBGClearEnabled && bg != nil &&
+            CGColorGetAlpha(bg.CGColor) > 0.0) {
             view.backgroundColor = UIColor.clearColor;
         }
         UIView *glass = nil;
@@ -316,7 +325,8 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
                 glassCount++;
             }
         }
-        if (glassCount == 1 && glass != nil && !glass.hidden) {
+        if (YTKACEChapterGlassHideEnabled && glassCount == 1 &&
+            glass != nil && !glass.hidden) {
             glass.hidden = YES;
         }
         // v10c: even with the fill and the glass gone, a pill-shaped
@@ -328,7 +338,7 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
         // layer. Hide it only when it is the unique match, counting
         // already-hidden layers as candidates too (GPT's rule).
         UIView *parent = view.superview;
-        if (parent != nil) {
+        if (YTKACEChapterShadowHideEnabled && parent != nil) {
             CALayer *match = nil;
             NSUInteger matchCount = 0;
             for (CALayer *sub in parent.layer.sublayers) {
@@ -348,21 +358,17 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
     }
 }
 
-// v10e experiment (GPT-reviewed A/B): the whole chapter treatment is
-// switched OFF to test whether the chapter button staying hidden (and
-// the chapter list never opening) is caused by these writes or is
-// stock YouTube 21.47.6 behaviour. Flip this one constant back to YES
-// to restore the v10b/v10c treatment.
-static const BOOL YTKACEChapterBGEnabled = NO;
-
 static void YTKACEChapterTitleBackground(UIView *view) {
-    if (!YTKACEChapterBGEnabled) {
-        static BOOL logged = NO;
-        if (!logged && YTKACEDebugLogsEnabled()) {
-            logged = YES;
-            YTKACEDebugLogWrite(@"ovdiag",
-                @"chapterbg: OFF (v10e experiment - no bg clear, no glass hide, no shadow hide)");
-        }
+    static BOOL logged = NO;
+    if (!logged && YTKACEDebugLogsEnabled()) {
+        logged = YES;
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"chapterbg: bisect flags bgClear=%d glassHide=%d shadowHide=%d",
+            YTKACEChapterBGClearEnabled, YTKACEChapterGlassHideEnabled,
+            YTKACEChapterShadowHideEnabled);
+    }
+    if (!YTKACEChapterBGClearEnabled && !YTKACEChapterGlassHideEnabled &&
+        !YTKACEChapterShadowHideEnabled) {
         return;
     }
     YTKACEChapterTitleBackgroundIn(view, 0);
