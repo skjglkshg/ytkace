@@ -2012,17 +2012,7 @@ static UIView *YTKACEWindowHitTest(UIWindow *receiver, SEL selector,
     return hit;
 }
 
-static IMP OriginalLiveBadgeSetHighlighted;
-
-static void YTKACELiveBadgeSetHighlighted(id receiver, SEL selector,
-                                          BOOL highlighted) {
-    if (OriginalLiveBadgeSetHighlighted != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalLiveBadgeSetHighlighted)(
-            receiver, selector, highlighted);
-    }
-    if (!YTKACEDebugLogsEnabled()) return;
-    UIView *button = (UIView *)receiver;
-    if (!YTKACEIsLiveBadgeButton(button)) return;
+static void YTKACELiveBadgeApplyGlass(UIView *button) {
     UIView *glass = nil;
     NSUInteger glassCount = 0;
     for (UIView *child in button.subviews) {
@@ -2032,16 +2022,81 @@ static void YTKACELiveBadgeSetHighlighted(id receiver, SEL selector,
             glassCount++;
         }
     }
-    NSMutableArray<NSString *> *subs = [NSMutableArray array];
-    for (CALayer *sub in button.layer.sublayers) {
-        [subs addObject:YTKACELayerBrief(sub)];
-        if (subs.count >= 6) break;
+    if (glassCount != 1 || glass == nil) return;
+    // v11: the live badge's pill is drawn by its only glass child.
+    // Hide it at rest and restore it while highlighted, so the
+    // stock press feedback still shows (v10k's rule). Captures show
+    // the glass view takes no touches (userInteractionEnabled NO),
+    // so hiding it cannot break the tap.
+    BOOL wantHidden = ![button isKindOfClass:UIControl.class] ||
+        !((UIControl *)button).highlighted;
+    if (glass.hidden != wantHidden) glass.hidden = wantHidden;
+}
+
+static IMP OriginalLiveBadgeSetHighlighted;
+
+static void YTKACELiveBadgeSetHighlighted(id receiver, SEL selector,
+                                          BOOL highlighted) {
+    if (OriginalLiveBadgeSetHighlighted != NULL) {
+        ((void (*)(id, SEL, BOOL))OriginalLiveBadgeSetHighlighted)(
+            receiver, selector, highlighted);
     }
-    YTKACEDebugLogWrite(@"ovdiag",
-        @"livebadge hi=%d btn=%p glass=%p glasscount=%lu glassstate=%@ subs: %@",
-        highlighted ? 1 : 0, button, glass, (unsigned long)glassCount,
-        YTKACEDiagViewState(glass),
-        subs.count ? [subs componentsJoinedByString:@" | "] : @"none");
+    UIView *button = (UIView *)receiver;
+    if (!YTKACEIsLiveBadgeButton(button)) return;
+    YTKACELiveBadgeApplyGlass(button);
+    if (YTKACEDebugLogsEnabled()) {
+        UIView *glass = nil;
+        for (UIView *child in button.subviews) {
+            if ([NSStringFromClass(child.class)
+                    isEqualToString:@"YTFrostedGlassView"]) {
+                glass = child;
+                break;
+            }
+        }
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"livebadge hi=%d btn=%p glass=%p glassstate=%@",
+            highlighted ? 1 : 0, button, glass,
+            YTKACEDiagViewState(glass));
+    }
+}
+
+static void YTKACELiveChipBackgroundsIn(UIView *view, NSUInteger depth,
+                                        BOOL inBar) {
+    if (view == nil || depth > 10) return;
+    if ([NSStringFromClass(view.class)
+            isEqualToString:@"YTInlinePlayerBarContainerView"]) {
+        inBar = YES;
+    }
+    if (inBar && YTKACEIsLiveBadgeButton(view)) {
+        YTKACELiveBadgeApplyGlass(view);
+    }
+    if ([view.accessibilityIdentifier
+            isEqualToString:@"id.livechat.fullscreen_entrypoint"]) {
+        UIView *glass = nil;
+        NSUInteger glassCount = 0;
+        for (UIView *child in view.subviews) {
+            if ([NSStringFromClass(child.class)
+                    isEqualToString:@"YTFrostedGlassView"]) {
+                glass = child;
+                glassCount++;
+            }
+        }
+        // v11: the viewer-count chip (the fullscreen live chat
+        // entrypoint) draws its pill with this one glass child. The
+        // dot, icon and count are ASDK layers of the host view, and
+        // its press feedback is drawn there too, so hiding the
+        // glass removes only the pill.
+        if (glassCount == 1 && glass != nil && !glass.hidden) {
+            glass.hidden = YES;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YTKACELiveChipBackgroundsIn(subview, depth + 1, inBar);
+    }
+}
+
+static void YTKACELiveChipBackgrounds(UIView *view) {
+    YTKACELiveChipBackgroundsIn(view, 0, NO);
 }
 
 static BOOL YTKACEDiagSubtreeHasPremiumLabel(UIView *view, int depth) {
@@ -2168,6 +2223,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     }
     YTKACEHideBottomPillGlass(receiver);
     YTKACEChapterTitleBackground(receiver);
+    YTKACELiveChipBackgrounds(receiver);
     YTKACEShrinkTransportGlyphs(receiver);
     YTKACEDiagLayoutCapture(receiver);
     YTKACEDiagScrubCheck(receiver);
@@ -2514,6 +2570,13 @@ static BOOL YTKACEFullscreenIsPill(id group) {
     return NO;
 }
 
+static BOOL YTKACEFullscreenGroupHasButtonID(id group, NSString *identifier) {
+    for (id slot in YTKACEFullscreenChildren(group)) {
+        if ([YTKACEFullscreenID(YTKACEFullscreenButton(slot)) isEqualToString:identifier]) return YES;
+    }
+    return NO;
+}
+
 static const void *YTKACEFullscreenNameKey = &YTKACEFullscreenNameKey;
 
 // YTKACE's buttons in the fullscreen zone, as [{id, width}] in their own
@@ -2720,9 +2783,38 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
     for (id group in groups) {
         if (YTKACEFullscreenIsPill(group)) pill = group;
     }
-    if (pill == nil) return;
-    BOOL changed = NO;
     BOOL hideMore = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.MoreVideosHidden");
+    if (pill == nil) {
+        // Live bars have no like pill, so the collapse loop below
+        // never runs and More Videos used to leak through on live.
+        // Apply the same setting to every group except the live
+        // chat toggle group, which is a separate feature.
+        if (YTKACEDebugLogsEnabled()) {
+            NSMutableArray<NSString *> *desc = [NSMutableArray array];
+            for (id group in groups) {
+                NSMutableArray<NSString *> *ids = [NSMutableArray array];
+                for (id slot in YTKACEFullscreenChildren(group)) {
+                    [ids addObject:YTKACEFullscreenID(
+                        YTKACEFullscreenButton(slot)) ?: @"-"];
+                }
+                [desc addObject:[ids componentsJoinedByString:@","]];
+            }
+            YTKACEDebugLogWrite(@"fsbar",
+                @"nopill groups=%lu hideMore=%d [%@]",
+                (unsigned long)groups.count, hideMore ? 1 : 0,
+                [desc componentsJoinedByString:@" | "]);
+        }
+        BOOL liveChanged = NO;
+        for (id group in groups) {
+            if (YTKACEFullscreenChildren(group).count == 0) continue;
+            if (YTKACEFullscreenGroupHasButtonID(group,
+                    @"id.player.chat.toggle.button")) continue;
+            liveChanged |= YTKACEFullscreenCollapse(group, hideMore);
+        }
+        if (liveChanged) YTKACEFullscreenRelayout(root);
+        return;
+    }
+    BOOL changed = NO;
     for (id group in groups) {
         if (group == pill || YTKACEFullscreenChildren(group).count == 0) continue;
         changed |= YTKACEFullscreenCollapse(group, hideMore);
