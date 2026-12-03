@@ -306,6 +306,81 @@ static const BOOL YTKACEChapterShadowMaskEnabled = YES;
 static const void *YTKACEChapterShadowMaskAssociation =
     &YTKACEChapterShadowMaskAssociation;
 
+// The one shadow layer that belongs to the chapter button: class and
+// exact frame match against the button's frame in parent coordinates,
+// unique match only (GPT's rule, kept since v10c). Already-hidden
+// layers still count as candidates.
+static CALayer *YTKACEChapterShadowMatch(UIView *button) {
+    UIView *parent = button.superview;
+    if (parent == nil) return nil;
+    CALayer *match = nil;
+    NSUInteger matchCount = 0;
+    for (CALayer *sub in parent.layer.sublayers) {
+        if ([NSStringFromClass(sub.class) isEqualToString:@"YTLightweightShadowLayer"] &&
+            CGRectEqualToRect(sub.frame, button.frame)) {
+            match = sub;
+            matchCount++;
+        }
+    }
+    return matchCount == 1 ? match : nil;
+}
+
+// Attach or detach our transparent mask on the shadow layer. Ours is
+// tracked per instance via the association; a foreign mask is never
+// touched (our claim is dropped instead). Detaching keeps the
+// instance, so re-attaching reuses it.
+static void YTKACEChapterShadowMaskApply(CALayer *match, BOOL on) {
+    if (match == nil || match.hidden) return;
+    CALayer *ours = objc_getAssociatedObject(match,
+        YTKACEChapterShadowMaskAssociation);
+    if (on) {
+        if (match.mask != nil && match.mask == ours) {
+            // Already masked by us: keep the mask sized to the layer
+            // (the title length can change it).
+            CGRect wanted = CGRectMake(0, 0,
+                match.bounds.size.width, match.bounds.size.height);
+            if (!CGRectEqualToRect(ours.frame, wanted)) {
+                ours.frame = wanted;
+            }
+        } else if (match.mask == nil) {
+            CALayer *mask = ours;
+            if (mask == nil) {
+                mask = [CALayer layer];
+                mask.backgroundColor = [UIColor clearColor].CGColor;
+                objc_setAssociatedObject(match,
+                    YTKACEChapterShadowMaskAssociation, mask,
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            mask.frame = CGRectMake(0, 0,
+                match.bounds.size.width, match.bounds.size.height);
+            if (YTKACEDebugLogsEnabled()) {
+                YTKACEDebugLogWrite(@"ovdiag",
+                    @"shadowmask: attach layer=%p contents=%d so=%.2f",
+                    match, match.contents != nil ? 1 : 0,
+                    match.shadowOpacity);
+            }
+            match.mask = mask;
+        } else if (ours != nil) {
+            // The layer carries someone else's mask now; it was
+            // repurposed. Drop our claim and leave it alone.
+            if (YTKACEDebugLogsEnabled()) {
+                YTKACEDebugLogWrite(@"ovdiag",
+                    @"shadowmask: foreign mask on layer=%p, claim dropped",
+                    match);
+            }
+            objc_setAssociatedObject(match,
+                YTKACEChapterShadowMaskAssociation, nil,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (match.mask != nil && match.mask == ours) {
+        if (YTKACEDebugLogsEnabled()) {
+            YTKACEDebugLogWrite(@"ovdiag",
+                @"shadowmask: detach (highlight) layer=%p", match);
+        }
+        match.mask = nil;
+    }
+}
+
 // v10b: the resting chapter title (YTLightweightQTMButton,
 // id.player.current.chapter.title.view) draws its pill background two
 // ways at once: the button's own backgroundColor (black 0.30 in
@@ -341,57 +416,15 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
         // button itself) or clearing its paint (v10i: no effect on
         // the rendering), attach a fully transparent mask so the
         // layer composites to nothing while hidden/opacity stay
-        // stock. Unique exact-frame match rule unchanged (GPT).
-        UIView *parent = view.superview;
-        if (YTKACEChapterShadowMaskEnabled && parent != nil) {
-            CALayer *match = nil;
-            NSUInteger matchCount = 0;
-            for (CALayer *sub in parent.layer.sublayers) {
-                if ([NSStringFromClass(sub.class) isEqualToString:@"YTLightweightShadowLayer"] &&
-                    CGRectEqualToRect(sub.frame, view.frame)) {
-                    match = sub;
-                    matchCount++;
-                }
-            }
-            if (matchCount == 1 && match != nil && !match.hidden) {
-                CALayer *ours = objc_getAssociatedObject(match,
-                    YTKACEChapterShadowMaskAssociation);
-                if (match.mask != nil && match.mask == ours) {
-                    // Already masked by us: keep the mask sized to
-                    // the layer (the title length can change it).
-                    CGRect wanted = CGRectMake(0, 0,
-                        match.bounds.size.width, match.bounds.size.height);
-                    if (!CGRectEqualToRect(ours.frame, wanted)) {
-                        ours.frame = wanted;
-                    }
-                } else if (match.mask == nil) {
-                    CALayer *mask = [CALayer layer];
-                    mask.frame = CGRectMake(0, 0,
-                        match.bounds.size.width, match.bounds.size.height);
-                    mask.backgroundColor = [UIColor clearColor].CGColor;
-                    if (YTKACEDebugLogsEnabled()) {
-                        YTKACEDebugLogWrite(@"ovdiag",
-                            @"shadowmask: attach layer=%p contents=%d so=%.2f",
-                            match, match.contents != nil ? 1 : 0,
-                            match.shadowOpacity);
-                    }
-                    match.mask = mask;
-                    objc_setAssociatedObject(match,
-                        YTKACEChapterShadowMaskAssociation, mask,
-                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                } else if (ours != nil) {
-                    // The layer carries someone else's mask now; it
-                    // was repurposed. Drop our claim and leave the
-                    // foreign mask alone.
-                    if (YTKACEDebugLogsEnabled()) {
-                        YTKACEDebugLogWrite(@"ovdiag",
-                            @"shadowmask: foreign mask on layer=%p, claim dropped",
-                            match);
-                    }
-                    objc_setAssociatedObject(match,
-                        YTKACEChapterShadowMaskAssociation, nil,
-                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
+        // stock. v10k: the same layer also carries the pressed-state
+        // highlight, so the mask follows the button's highlight
+        // state — off while pressed (stock feedback), on at rest.
+        if (YTKACEChapterShadowMaskEnabled) {
+            CALayer *match = YTKACEChapterShadowMatch(view);
+            if (match != nil) {
+                BOOL highlighted = [view isKindOfClass:UIControl.class] &&
+                    ((UIControl *)view).highlighted;
+                YTKACEChapterShadowMaskApply(match, !highlighted);
             }
         }
     }
@@ -414,6 +447,30 @@ static void YTKACEChapterTitleBackground(UIView *view) {
         return;
     }
     YTKACEChapterTitleBackgroundIn(view, 0);
+}
+
+// v10k: while the chapter button is highlighted, drop our mask so
+// the stock press highlight (drawn by the same shadow layer) shows;
+// re-attach when the highlight ends. The layout walk applies the
+// same rule, so a missed transition self-heals on the next layout.
+static IMP OriginalChapterSetHighlighted;
+
+static void YTKACEChapterSetHighlighted(id receiver, SEL selector,
+                                        BOOL highlighted) {
+    if (OriginalChapterSetHighlighted != NULL) {
+        ((void (*)(id, SEL, BOOL))OriginalChapterSetHighlighted)(
+            receiver, selector, highlighted);
+    }
+    if (!YTKACEChapterShadowMaskEnabled) return;
+    UIView *button = (UIView *)receiver;
+    if (![button.accessibilityIdentifier
+            isEqualToString:@"id.player.current.chapter.title.view"]) {
+        return;
+    }
+    CALayer *match = YTKACEChapterShadowMatch(button);
+    if (match != nil) {
+        YTKACEChapterShadowMaskApply(match, !highlighted);
+    }
 }
 
 // v6: the prev/next glyphs grew in YouTube 21.x (ink 13pt -> 17.4pt). The
@@ -2681,6 +2738,10 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"hitTest:withEvent:",
                               (IMP)YTKACEOverlayHitTest,
                               &OriginalOverlayHitTest);
+    YTKACEInstallInstanceHook(@"YTLightweightQTMButton",
+                              @"setHighlighted:",
+                              (IMP)YTKACEChapterSetHighlighted,
+                              &OriginalChapterSetHighlighted);
     YTKACEInstallInstanceHook(@"YTMainAppVideoPlayerOverlayView",
                               @"setBackgroundVisible:isGradientBackground:",
                               (IMP)YTKACEOverlaySetBackgroundVisible,
