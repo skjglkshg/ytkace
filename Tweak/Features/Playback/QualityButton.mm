@@ -9,7 +9,6 @@
 #import <objc/runtime.h>
 
 static NSString *const YTKACEQualityButtonKey = @"YTKACE.Preference.Player.QualityButton";
-static const void *YTKACEQualityStyledAssociation = &YTKACEQualityStyledAssociation;
 static NSHashTable<UIButton *> *YTKACEQualityButtons;
 static IMP OriginalRedesignedDidSelectFormat;
 static IMP OriginalOriginalDidSelectFormat;
@@ -44,7 +43,12 @@ static NSString *YTKACEShortQualityLabel(NSString *label) {
     NSString *first = words.firstObject;
     if (first.length == 0) return nil;
     if (!YTKACEQualityCompact()) {
-        return YTKACEQualityIsPremium(label) ? [first stringByAppendingString:@"+"] : first;
+        NSScanner *scanner = [NSScanner scannerWithString:first];
+        NSInteger height = 0;
+        if (![scanner scanInteger:&height] || ![scanner scanString:@"p" intoString:NULL]) return first;
+        NSString *tier = height >= 2160 ? @"4K" : height >= 1440 ? @"2K" : height >= 720 ? @"HD" : @"SD";
+        NSInteger fps = 0;
+        return [scanner scanInteger:&fps] && fps > 0 ? [tier stringByAppendingFormat:@"%ld", (long)fps] : tier;
     }
     NSRange p = [first rangeOfString:@"p"];
     NSString *resolution = p.location == NSNotFound ? first : [first substringToIndex:p.location];
@@ -108,31 +112,14 @@ static NSString *YTKACECurrentQualityLabel(UIView *overlay) {
 
 @end
 
-static const void *YTKACEQualityMinWidthAssociation = &YTKACEQualityMinWidthAssociation;
-
 static void YTKACEStyleQualityButton(UIButton *button) {
     BOOL compact = YTKACEQualityCompact();
-    if (objc_getAssociatedObject(button, YTKACEQualityStyledAssociation) == nil) {
-        objc_setAssociatedObject(button, YTKACEQualityStyledAssociation, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        button.titleLabel.adjustsFontSizeToFitWidth = NO;
-        button.titleLabel.lineBreakMode = NSLineBreakByClipping;
-        button.titleLabel.textAlignment = NSTextAlignmentCenter;
-        // fit the text; the row used to squeeze it and cut "1080p+" to "1080"
-        for (NSLayoutConstraint *constraint in button.constraints) {
-            if (constraint.firstItem == button && constraint.firstAttribute == NSLayoutAttributeWidth &&
-                constraint.relation == NSLayoutRelationEqual) constraint.active = NO;
-        }
-        NSLayoutConstraint *minimum = [button.widthAnchor constraintGreaterThanOrEqualToConstant:40.0];
-        minimum.active = YES;
-        objc_setAssociatedObject(button, YTKACEQualityMinWidthAssociation, minimum, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-        [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    }
-    button.titleLabel.font = [UIFont systemFontOfSize:compact ? 10.0 : 17.0 weight:UIFontWeightSemibold];
+    [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:compact ? 10.0 : 13.0 weight:UIFontWeightSemibold];
     button.titleLabel.numberOfLines = compact ? 3 : 1;
-    NSLayoutConstraint *minimum = objc_getAssociatedObject(button, YTKACEQualityMinWidthAssociation);
-    minimum.constant = compact ? 24.0 : 40.0;
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.65;
+    button.titleLabel.textAlignment = NSTextAlignmentCenter;
 }
 
 static void YTKACESetQualityTitle(UIButton *button, NSString *quality) {
