@@ -169,7 +169,6 @@ UIImage *YTKACESpeedButtonImage(BOOL plus) {
     CGContextRef context = UIGraphicsGetCurrentContext();
     CGContextSetStrokeColorWithColor(context, UIColor.whiteColor.CGColor);
     CGContextSetLineWidth(context, 2.0);
-    CGContextAddEllipseInRect(context, CGRectInset((CGRect){CGPointZero, size}, 1.5, 1.5));
     CGContextMoveToPoint(context, 6.5, 11.0);
     CGContextAddLineToPoint(context, 15.5, 11.0);
     if (plus) {
@@ -890,7 +889,7 @@ void YTKACEInstallSpeedHooks(void) {
         UIButton *minus = YTKACEOverlayButton(
             stack,
             @"YTKACE Slower",
-            @"minus.circle",
+            @"minus",
             coordinator,
             @selector(decrease)
         );
@@ -904,7 +903,7 @@ void YTKACEInstallSpeedHooks(void) {
         UIButton *plus = YTKACEOverlayButton(
             stack,
             @"YTKACE Faster",
-            @"plus.circle",
+            @"plus",
             coordinator,
             @selector(increase)
         );
@@ -925,16 +924,9 @@ void YTKACEInstallSpeedHooks(void) {
         [value setImage:nil forState:UIControlStateNormal];
         [value setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         value.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
-        for (NSLayoutConstraint *constraint in value.constraints) {
-            if (constraint.firstAttribute == NSLayoutAttributeWidth) {
-                constraint.active = NO;
-            }
-        }
-        [value.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
-        value.titleLabel.adjustsFontSizeToFitWidth = NO;
-        value.titleLabel.lineBreakMode = NSLineBreakByClipping;
-        [value sizeToFit];
-
+        value.titleLabel.numberOfLines = 1;
+        value.titleLabel.adjustsFontSizeToFitWidth = YES;
+        value.titleLabel.minimumScaleFactor = 0.65;
         BOOL hidden = !YTKACEFeatureEnabled(YTKACESpeedKey);
         minus.hidden = hidden || YTKACESpeedMenuStyle();
         value.hidden = hidden;
