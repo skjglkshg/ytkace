@@ -56,7 +56,9 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *YTKACEOverlayLayout(void
         layout[zone] = ids;
     }
     for (NSDictionary *button in YTKACEOverlayButtonCatalog()) {
-        if (![placed containsObject:button[@"id"]]) [layout[YTKACEOverlayZoneBelow] addObject:button[@"id"]];
+        NSString *identifier = button[@"id"];
+        NSString *zone = [identifier isEqualToString:@"speed"] ? YTKACEOverlayZoneLeft : YTKACEOverlayZoneTop;
+        if (![placed containsObject:identifier]) [layout[zone] addObject:identifier];
     }
     cachedStored = [stored copy];
     cachedLayout = [layout copy];
