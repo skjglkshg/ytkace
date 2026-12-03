@@ -291,11 +291,9 @@ static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
 }
 
-// v10f bisect (GPT's order): restore exactly ONE write at a time on
-// top of the v10e all-off baseline. Current step: glass-child hide
-// only — it is the write that can change the tap destination in the
-// view hierarchy. bg clear and shadow hide stay off.
-static const BOOL YTKACEChapterBGClearEnabled = NO;
+// v10g bisect step 2: glass hide was innocent (v10f: panel opens),
+// so the bg clear is restored as well. Shadow hide stays off.
+static const BOOL YTKACEChapterBGClearEnabled = YES;
 static const BOOL YTKACEChapterGlassHideEnabled = YES;
 static const BOOL YTKACEChapterShadowHideEnabled = NO;
 
