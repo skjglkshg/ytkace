@@ -902,7 +902,7 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
                 CGFloat ratio = 16.0 / MAX(icon.size.width, icon.size.height);
                 CGSize size = CGSizeMake(icon.size.width * ratio, icon.size.height * ratio);
                 UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
-                UIImage *small = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                UIImage *small = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
                     [icon drawInRect:(CGRect){CGPointZero, size}];
                 }];
                 [button setImage:[small imageWithRenderingMode:icon.renderingMode] forState:UIControlStateNormal];
@@ -1458,7 +1458,11 @@ static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEApplyPlayerChips(receiver);
     Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
     id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
-    if ([scrim isMemberOfClass:UIView.class]) [(UIView *)scrim setBackgroundColor:UIColor.blackColor];
+    if ([scrim isMemberOfClass:UIView.class]) {
+        UIView *surface = scrim;
+        surface.backgroundColor = UIColor.blackColor;
+        for (CALayer *layer in surface.layer.sublayers) if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
+    }
     NSDictionary<NSString *, UIStackView *> *stacks = YTKACEZoneStacks(receiver);
     UIStackView *stack = stacks[YTKACEOverlayZoneBelow];
     NSArray<NSDictionary *> *configurators = nil;
