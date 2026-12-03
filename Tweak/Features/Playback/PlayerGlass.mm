@@ -44,8 +44,13 @@ static void YTKACEApplyFrostedGlass(UIView *receiver) {
         }
     }
     BOOL wanted = enabled && !scrubbing && YTKACEInPlayerControls(receiver);
-    static char originalColorKey, originalAlphaKey;
+    static char originalColorKey, originalAlphaKey, radiusKey;
     id color = objc_getAssociatedObject(receiver, &originalColorKey);
+    NSNumber *savedRadius = objc_getAssociatedObject(receiver, &radiusKey);
+    if (savedRadius && !dark) {
+        receiver.layer.cornerRadius = savedRadius.doubleValue;
+        objc_setAssociatedObject(receiver, &radiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     NSMapTable *alphas = objc_getAssociatedObject(receiver, &originalAlphaKey);
     if (!wanted && !dark) {
         [glass removeFromSuperview];
@@ -66,6 +71,8 @@ static void YTKACEApplyFrostedGlass(UIView *receiver) {
     }
     if (dark) {
         [glass removeFromSuperview];
+        if (!savedRadius) objc_setAssociatedObject(receiver, &radiusKey, @(receiver.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        receiver.layer.cornerRadius = MIN(CGRectGetWidth(receiver.bounds), CGRectGetHeight(receiver.bounds)) / 2;
         receiver.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
         return;
     }
