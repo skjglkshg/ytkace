@@ -33,12 +33,40 @@ static NSArray<UIView *> *YTKACEFrostedLayers(UIView *frosted) {
 static void YTKACEApplyFrostedGlass(UIView *receiver) {
     UIVisualEffectView *glass = objc_getAssociatedObject(receiver, YTKACEPlayerGlassAssociation);
     BOOL enabled = YTKACELiquidGlassAvailable() && YTKACEFeatureEnabled(@"YTKACE.Preference.Glass.Player");
-    BOOL wanted = enabled && YTKACEInPlayerControls(receiver);
-    if (!wanted) {
-        if (glass != nil) {
-            [glass removeFromSuperview];
-            for (UIView *layer in YTKACEFrostedLayers(receiver)) layer.alpha = 1.0;
+    UIView *parent = receiver.superview;
+    BOOL scrubbing = [parent isKindOfClass:NSClassFromString(@"WatchScrubbedTimestampView")];
+    BOOL dark = scrubbing;
+    if (!enabled) {
+        for (UIView *v = parent; v && !dark; v = v.superview) {
+            dark = [v isKindOfClass:NSClassFromString(@"YTPlaybackButton")] ||
+                   [v isKindOfClass:NSClassFromString(@"YTTransportControlsButtonView")] ||
+                   [v isKindOfClass:NSClassFromString(@"YTFullscreenActionsView")];
         }
+    }
+    BOOL wanted = enabled && !scrubbing && YTKACEInPlayerControls(receiver);
+    static char originalColorKey, originalAlphaKey;
+    id color = objc_getAssociatedObject(receiver, &originalColorKey);
+    NSMapTable *alphas = objc_getAssociatedObject(receiver, &originalAlphaKey);
+    if (!wanted && !dark) {
+        [glass removeFromSuperview];
+        if (color) receiver.backgroundColor = color == NSNull.null ? nil : color;
+        for (UIView *layer in alphas) layer.alpha = [[alphas objectForKey:layer] doubleValue];
+        objc_setAssociatedObject(receiver, &originalColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(receiver, &originalAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!color) {
+        objc_setAssociatedObject(receiver, &originalColorKey, receiver.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        alphas = [NSMapTable weakToStrongObjectsMapTable];
+        objc_setAssociatedObject(receiver, &originalAlphaKey, alphas, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *layer in YTKACEFrostedLayers(receiver)) {
+        if (![alphas objectForKey:layer]) [alphas setObject:@(layer.alpha) forKey:layer];
+        layer.alpha = 0;
+    }
+    if (dark) {
+        [glass removeFromSuperview];
+        receiver.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
         return;
     }
     if (glass == nil) {
@@ -74,7 +102,6 @@ static void YTKACEFrostedMoveToWindow(UIView *receiver, SEL selector) {
 }
 
 __attribute__((constructor)) static void YTKACEInstallPlayerGlass(void) {
-    if (!YTKACELiquidGlassAvailable()) return;
     YTKACEInstallInstanceHook(@"YTFrostedGlassView", @"layoutSubviews",
                               (IMP)YTKACEFrostedLayout, &OriginalFrostedLayout);
     YTKACEInstallInstanceHook(@"YTFrostedGlassView", @"didMoveToWindow",
