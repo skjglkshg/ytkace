@@ -1898,6 +1898,152 @@ static UIView *YTKACEOverlayHitTest(UIView *receiver, SEL selector, CGPoint poin
     return hit;
 }
 
+// v11 diagnostics (live badges): the viewer-count chip is not in the
+// overlay tree, so probe at window level (GPT's plan: reverse from
+// the real touch). Log the hit view and its ancestor chain for taps
+// on the live badge or in the fullscreen bottom-right, plus every
+// view whose window frame covers the tap point (the drawing host
+// may differ from the hit view). Also log the live badge's
+// highlight transitions together with its glass child's state.
+static IMP OriginalWindowHitTest;
+static const void *YTKACEWindowTapLastAssociation =
+    &YTKACEWindowTapLastAssociation;
+
+static BOOL YTKACEIsLiveBadgeButton(UIView *view) {
+    if (![NSStringFromClass(view.class) isEqualToString:@"YTQTMButton"]) {
+        return NO;
+    }
+    if (![view isKindOfClass:UIButton.class]) return NO;
+    NSString *title = [(UIButton *)view currentTitle];
+    return [title isEqualToString:@"ライブ"] ||
+        [view.accessibilityLabel isEqualToString:@"ライブ"];
+}
+
+static NSString *YTKACELayerBrief(CALayer *layer) {
+    CGFloat bgA = -1.0;
+    if (layer.backgroundColor != NULL) {
+        bgA = CGColorGetAlpha(layer.backgroundColor);
+    }
+    return [NSString stringWithFormat:
+        @"%@ f={%.0f,%.0f,%.0f,%.0f} bgA=%.2f cr=%.1f hid=%d op=%.2f ct=%d",
+        NSStringFromClass(layer.class),
+        layer.frame.origin.x, layer.frame.origin.y,
+        layer.frame.size.width, layer.frame.size.height,
+        bgA, layer.cornerRadius, layer.hidden ? 1 : 0, layer.opacity,
+        layer.contents != nil ? 1 : 0];
+}
+
+static void YTKACEDiagCoverWalk(UIView *view, CGRect probe, int depth,
+                                int *budget) {
+    if (view == nil || depth > 12 || *budget <= 0) return;
+    (*budget)--;
+    CGRect wf = [view convertRect:view.bounds toView:nil];
+    if (CGRectIntersectsRect(wf, probe) && !view.hidden && view.alpha > 0.01) {
+        NSMutableArray<NSString *> *subs = [NSMutableArray array];
+        for (CALayer *sub in view.layer.sublayers) {
+            [subs addObject:YTKACELayerBrief(sub)];
+            if (subs.count >= 6) break;
+        }
+        NSString *extra = @"";
+        if ([view isKindOfClass:UIButton.class]) {
+            UIButton *b = (UIButton *)view;
+            extra = [NSString stringWithFormat:@" title=\"%@\" hi=%d sel=%d",
+                b.currentTitle ?: @"", b.highlighted ? 1 : 0,
+                b.selected ? 1 : 0];
+        } else if ([view isKindOfClass:UILabel.class]) {
+            extra = [NSString stringWithFormat:@" txt=\"%@\"",
+                ((UILabel *)view).text ?: @""];
+        }
+        YTKACEDebugLogWrite(@"ovdiag",
+            @"cover %p %@ wf={%.0f,%.0f,%.0f,%.0f} hid=%d a=%.2f acc=%@%@ subs: %@",
+            view, NSStringFromClass(view.class),
+            wf.origin.x, wf.origin.y, wf.size.width, wf.size.height,
+            view.hidden ? 1 : 0, view.alpha,
+            view.accessibilityIdentifier ?: @"-", extra,
+            subs.count ? [subs componentsJoinedByString:@" | "] : @"none");
+    }
+    for (UIView *sub in view.subviews) {
+        YTKACEDiagCoverWalk(sub, probe, depth + 1, budget);
+    }
+}
+
+static UIView *YTKACEWindowHitTest(UIWindow *receiver, SEL selector,
+                                   CGPoint point, UIEvent *event) {
+    UIView *hit = nil;
+    if (OriginalWindowHitTest != NULL) {
+        hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))OriginalWindowHitTest)(
+            receiver, selector, point, event);
+    }
+    if (!YTKACEDebugLogsEnabled() || hit == nil) return hit;
+    NSMutableArray<NSString *> *chain = [NSMutableArray array];
+    UIView *liveBadge = nil;
+    UIView *cursor = hit;
+    int steps = 0;
+    while (cursor != nil && steps < 16) {
+        CGRect wf = [cursor convertRect:cursor.bounds toView:nil];
+        [chain addObject:[NSString stringWithFormat:
+            @"%@ %p wf={%.0f,%.0f,%.0f,%.0f} hid=%d a=%.2f",
+            NSStringFromClass(cursor.class), cursor,
+            wf.origin.x, wf.origin.y, wf.size.width, wf.size.height,
+            cursor.hidden ? 1 : 0, cursor.alpha]];
+        if (liveBadge == nil && YTKACEIsLiveBadgeButton(cursor)) {
+            liveBadge = cursor;
+        }
+        cursor = cursor.superview;
+        steps++;
+    }
+    CGSize w = receiver.bounds.size;
+    BOOL bottomRight = w.width > w.height &&
+        point.x > w.width * 0.62 && point.y > w.height * 0.68;
+    if (liveBadge == nil && !bottomRight) return hit;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *last = objc_getAssociatedObject(receiver,
+        YTKACEWindowTapLastAssociation);
+    if (last != nil && now - last.doubleValue < 0.5) return hit;
+    objc_setAssociatedObject(receiver, YTKACEWindowTapLastAssociation,
+                             @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDebugLogWrite(@"ovdiag",
+        @"livetap point={%.0f,%.0f} hit=%@ livebadge=%p chain=%@",
+        point.x, point.y, YTKACEDiagViewState(hit), liveBadge,
+        [chain componentsJoinedByString:@" < "]);
+    int budget = 4000;
+    CGRect probe = CGRectInset(CGRectMake(point.x, point.y, 1, 1), -45, -45);
+    YTKACEDiagCoverWalk(receiver, probe, 0, &budget);
+    return hit;
+}
+
+static IMP OriginalLiveBadgeSetHighlighted;
+
+static void YTKACELiveBadgeSetHighlighted(id receiver, SEL selector,
+                                          BOOL highlighted) {
+    if (OriginalLiveBadgeSetHighlighted != NULL) {
+        ((void (*)(id, SEL, BOOL))OriginalLiveBadgeSetHighlighted)(
+            receiver, selector, highlighted);
+    }
+    if (!YTKACEDebugLogsEnabled()) return;
+    UIView *button = (UIView *)receiver;
+    if (!YTKACEIsLiveBadgeButton(button)) return;
+    UIView *glass = nil;
+    NSUInteger glassCount = 0;
+    for (UIView *child in button.subviews) {
+        if ([NSStringFromClass(child.class)
+                isEqualToString:@"YTFrostedGlassView"]) {
+            glass = child;
+            glassCount++;
+        }
+    }
+    NSMutableArray<NSString *> *subs = [NSMutableArray array];
+    for (CALayer *sub in button.layer.sublayers) {
+        [subs addObject:YTKACELayerBrief(sub)];
+        if (subs.count >= 6) break;
+    }
+    YTKACEDebugLogWrite(@"ovdiag",
+        @"livebadge hi=%d btn=%p glass=%p glasscount=%lu glassstate=%@ subs: %@",
+        highlighted ? 1 : 0, button, glass, (unsigned long)glassCount,
+        YTKACEDiagViewState(glass),
+        subs.count ? [subs componentsJoinedByString:@" | "] : @"none");
+}
+
 static BOOL YTKACEDiagSubtreeHasPremiumLabel(UIView *view, int depth) {
     if (depth > 6) return NO;
     if ([view isKindOfClass:UILabel.class] &&
@@ -2738,6 +2884,14 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               @"hitTest:withEvent:",
                               (IMP)YTKACEOverlayHitTest,
                               &OriginalOverlayHitTest);
+    YTKACEInstallInstanceHook(@"UIWindow",
+                              @"hitTest:withEvent:",
+                              (IMP)YTKACEWindowHitTest,
+                              &OriginalWindowHitTest);
+    YTKACEInstallInstanceHook(@"YTQTMButton",
+                              @"setHighlighted:",
+                              (IMP)YTKACELiveBadgeSetHighlighted,
+                              &OriginalLiveBadgeSetHighlighted);
     YTKACEInstallInstanceHook(@"YTLightweightQTMButton",
                               @"setHighlighted:",
                               (IMP)YTKACEChapterSetHighlighted,
