@@ -36,7 +36,9 @@ jobs:
           import json
           import os
 
-          targets = [{"label": "ios16", "url": os.environ["IPA_URL"]}]
+          source = os.environ["IPA_URL"]
+          label = "ios17" if source == "armconverter-secret" else "ios16"
+          targets = [{"label": label, "url": source}]
           second = os.environ.get("IPA_URL_IOS17", "").strip()
           if second:
               targets.append({"label": "ios17", "url": second})
@@ -66,8 +68,16 @@ jobs:
       - name: YouTube
         env:
           IPA_URL: ${{ matrix.target.url }}
+          PRIVATE_IPA_URL: ${{ secrets.CODEX_YTKACE_IPA_URL }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$IPA_URL" == "armconverter-secret" ]]; then
+            if [[ -z "$PRIVATE_IPA_URL" ]]; then
+              echo "The private IPA URL is missing." >&2
+              exit 1
+            fi
+            IPA_URL="$PRIVATE_IPA_URL"
+          fi
           if [[ "$IPA_URL" == "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/"* ]]; then
             curl --fail --location \
               --header "Accept: application/octet-stream" \
