@@ -89,6 +89,11 @@ static id YTKACENew(NSString *className) {
     return cls == Nil ? nil : [[cls alloc] init];
 }
 
+static NSString *YTKACEDownloadTabTitle(void) {
+    id title = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"YTKACE.Preference.Tabs.Names"][@"ytkace"];
+    return [title isKindOfClass:NSString.class] && [title length] ? title : @"ダウンロード";
+}
+
 static id YTKACEMakePivotItem(void) {
     Class rendererClass = NSClassFromString(@"YTIPivotBarRenderer");
     SEL factory = NSSelectorFromString(@"pivotSupportedRenderersWithBrowseId:title:iconType:");
@@ -97,7 +102,7 @@ static id YTKACEMakePivotItem(void) {
             rendererClass,
             factory,
             YTKACEPivotIdentifier,
-            @"YTKACE",
+            YTKACEDownloadTabTitle(),
             77
         );
         id item = YTKACEValue(renderer, @"pivotBarItemRenderer");
@@ -127,7 +132,7 @@ static id YTKACEMakePivotItem(void) {
     id title = ((id (*)(id, SEL, id))objc_msgSend)(
         formattedClass,
         formattedSelector,
-        @"YTKACE"
+        YTKACEDownloadTabTitle()
     );
     YTKACESetValue(itemRenderer, @"setTitle:", title);
 
@@ -793,6 +798,7 @@ static void YTKACESetPivotRenderer(id receiver, SEL selector, id renderer) {
                 ![NSUserDefaults.standardUserDefaults boolForKey:@"YTKACE.Preference.Tabs.Hidden.YTKACETab"]) {
                 id downloadItem = YTKACEMakePivotItem();
                 if (downloadItem != nil) {
+                    YTKACEApplyTabName(downloadItem, @"ytkace");
                     YTKACENoteStartupIdentifier(@"ytkace", downloadItem);
                     [filtered addObject:downloadItem];
                 }
@@ -1188,8 +1194,8 @@ static void YTKACEApplyDownloadIcon(UIView *view) {
         view,
         YTKACETabAssociation
     ) boolValue];
-    BOOL definiteOther = (token.length != 0 && !exactIdentifier) ||
-        (text.length != 0 && !exactLabel);
+    BOOL definiteOther = token.length ? !exactIdentifier :
+        (text.length && !exactLabel && ![text isEqualToString:YTKACEDownloadTabTitle()]);
     BOOL hideLabel = YTKACETabLabelsHidden(view);
     if (definiteOther) {
         YTKACERestorePivotItem(view, nativeLabel, hideLabel);
@@ -1214,13 +1220,14 @@ static void YTKACEApplyDownloadIcon(UIView *view) {
     if (label == nil) {
         label = [[UILabel alloc] initWithFrame:CGRectZero];
         label.tag = 0x59414347;
-        label.text = @"YTKACE";
+        label.text = YTKACEDownloadTabTitle();
         label.font = nativeLabel.font ?: [UIFont systemFontOfSize:10.0];
         label.textAlignment = NSTextAlignmentCenter;
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth |
             UIViewAutoresizingFlexibleTopMargin;
         [view addSubview:label];
     }
+    label.text = YTKACEDownloadTabTitle();
     label.textColor = tabColor;
     label.hidden = hideLabel;
     label.alpha = 1.0;
