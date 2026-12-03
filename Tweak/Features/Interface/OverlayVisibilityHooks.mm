@@ -2070,6 +2070,18 @@ static void YTKACELiveChipBackgroundsIn(UIView *view, NSUInteger depth,
     if (inBar && YTKACEIsLiveBadgeButton(view)) {
         YTKACELiveBadgeApplyGlass(view);
     }
+    if ([NSStringFromClass(view.class)
+            isEqualToString:@"YTMutedPlaybackButtonView"] &&
+        [NSStringFromClass(view.superview.class)
+            isEqualToString:@"YTWatchPlayerControlsRightIcons"] &&
+        !view.hidden) {
+        // v11b: the stock unmute button shown while playback is
+        // muted. The user asked for it gone entirely; the class and
+        // its direct parent identify it (GPT's rule). Width and
+        // position are left alone, so the fullscreen button next
+        // to it keeps its place.
+        view.hidden = YES;
+    }
     if ([view.accessibilityIdentifier
             isEqualToString:@"id.livechat.fullscreen_entrypoint"]) {
         UIView *glass = nil;
