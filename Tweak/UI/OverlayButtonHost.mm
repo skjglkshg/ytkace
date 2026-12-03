@@ -1430,14 +1430,14 @@ static BOOL LiveBadge(UIButton *button) {
     return ([title isEqualToString:@"ライブ"] || [title.uppercaseString isEqualToString:@"LIVE"]) && PlayerAncestor(button, @"YTInlinePlayerBarContainerView");
 }
 
-static void ApplyPlayerChips(UIView *view) {
+void YTKACEApplyPlayerChips(UIView *view) {
     NSString *name = NSStringFromClass(view.class);
     if ([name isEqualToString:@"YTLightweightQTMButton"]) UpdateChapter((UIControl *)view);
     else if ([name isEqualToString:@"WatchTimestampView"] || [name isEqualToString:@"YTEnterExitFullscreenButtonView"] ||
              ([view.accessibilityIdentifier isEqualToString:@"id.livechat.fullscreen_entrypoint"] && PlayerAncestor(view, @"YCHLiveChatFullscreenOverlayView"))) SoleGlassChild(view).hidden = YES;
     else if ([name isEqualToString:@"YTQTMButton"] && LiveBadge((UIButton *)view)) SoleGlassChild(view).hidden = ![(UIControl *)view isHighlighted];
     else if ([name isEqualToString:@"YTMutedPlaybackButtonView"] && [view.superview isKindOfClass:NSClassFromString(@"YTWatchPlayerControlsRightIcons")]) view.hidden = YES;
-    for (UIView *child in view.subviews) ApplyPlayerChips(child);
+    for (UIView *child in view.subviews) YTKACEApplyPlayerChips(child);
 }
 
 static IMP chapterHighlight, liveHighlight;
@@ -1455,7 +1455,7 @@ static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
         ((void (*)(id, SEL))OriginalControlsOverlayLayout)(receiver, selector);
     }
 
-    ApplyPlayerChips(receiver);
+    YTKACEApplyPlayerChips(receiver);
     Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
     id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
     if ([scrim isMemberOfClass:UIView.class]) [(UIView *)scrim setBackgroundColor:UIColor.blackColor];
