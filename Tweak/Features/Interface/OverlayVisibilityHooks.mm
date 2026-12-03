@@ -918,10 +918,21 @@ void YTKACEHideProductSubtree(UIView *root) {
     YTKACESweepProductViews(root, YES);
 }
 
+void YTKACEApplyPlayerChips(UIView *view);
+
 static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     if (OriginalVideoOverlayLayout != NULL) {
         ((void (*)(id, SEL))OriginalVideoOverlayLayout)(receiver, selector);
     }
+    YTKACEApplyPlayerChips(receiver);
+    Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
+    id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
+    if ([scrim isMemberOfClass:UIView.class]) {
+        UIView *surface = scrim;
+        surface.backgroundColor = UIColor.blackColor;
+        for (CALayer *layer in surface.layer.sublayers) if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
+    }
+
     YTKACEApplyOverlaySelectors(receiver);
     YTKACEApplyProductVisibility(receiver);
     if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {
@@ -1226,7 +1237,7 @@ static BOOL YTKACEFullscreenCollapse(id node, BOOL collapse) {
         SEL setter = NSSelectorFromString([NSString stringWithFormat:@"set%@%@:",
             [name substringToIndex:1].uppercaseString, [name substringFromIndex:1]]);
         if (![style respondsToSelector:setter]) continue;
-        YTKACEDimension value = {1, 0};
+        YTKACEDimension value = {1, 1};
         if (!collapse) {
             value = (YTKACEDimension){0, 0};
             if (index < saved.count) [saved[index] getValue:&value];
@@ -1474,12 +1485,48 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
     for (id group in groups) {
         if (YTKACEFullscreenIsPill(group)) pill = group;
     }
-    if (pill == nil) return;
     BOOL changed = NO;
     BOOL hideMore = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.MoreVideosHidden");
+    static char groupKey;
+    id chat = nil, candidate = nil;
+    NSUInteger candidates = 0;
+    BOOL leadingButtons = NO;
     for (id group in groups) {
-        if (group == pill || YTKACEFullscreenChildren(group).count == 0) continue;
-        changed |= YTKACEFullscreenCollapse(group, hideMore);
+        BOOL hasButton = NO;
+        for (id slot in YTKACEFullscreenChildren(group)) {
+            id button = YTKACEFullscreenButton(slot);
+            if (!button) continue;
+            hasButton = YES;
+            if ([YTKACEFullscreenID(button) isEqualToString:@"id.player.chat.toggle.button"]) chat = group;
+        }
+        if (group == groups.firstObject) { leadingButtons = hasButton; continue; }
+        if (hasButton) continue;
+        CGFloat width = 0;
+        if ([group respondsToSelector:@selector(frame)]) width = CGRectGetWidth([(UIView *)group frame]);
+        if (!(width > 0) && [group respondsToSelector:NSSelectorFromString(@"isNodeLoaded")] &&
+            ((BOOL (*)(id, SEL))objc_msgSend)(group, NSSelectorFromString(@"isNodeLoaded"))) {
+            UIView *loaded = YTKACEFullscreenGet(group, @"view");
+            if ([loaded isKindOfClass:UIView.class]) width = CGRectGetWidth(loaded.bounds);
+        }
+        if (width > 0 || objc_getAssociatedObject(group, &groupKey)) { candidate = group; candidates++; }
+    }
+    BOOL afterPill = NO;
+    for (id group in groups) {
+        BOOL target = pill ? afterPill : chat ? group != chat : leadingButtons && candidates == 1 && group == candidate;
+        if (hideMore && target) {
+            changed |= YTKACEFullscreenCollapse(group, YES);
+            objc_setAssociatedObject(group, &groupKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (objc_getAssociatedObject(group, &groupKey)) {
+            changed |= YTKACEFullscreenCollapse(group, NO);
+            objc_setAssociatedObject(group, &groupKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (group == pill) afterPill = YES;
+    }
+    if (!pill) {
+        YTKACEFullscreenLivePill = nil;
+        YTKACEFullscreenAnchors = nil;
+        if (changed) YTKACEFullscreenRelayout(root);
+        return;
     }
     NSMutableArray *buttons = [NSMutableArray array];
     NSMutableArray *slots = [NSMutableArray array];
