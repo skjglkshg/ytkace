@@ -2799,8 +2799,20 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
     if (pill == nil) {
         // Live bars have no like pill, so the collapse loop below
         // never runs and More Videos used to leak through on live.
-        // Apply the same setting to every group except the live
-        // chat toggle group, which is a separate feature.
+        // Run this path only for the confirmed live configuration:
+        // some group must carry the live chat toggle button. A VOD
+        // bar whose pill is built from generic id.elements.button
+        // slots fails the pill search too, and collapsing its
+        // groups erased the whole bar (v11 regression) — with no
+        // chat group present, keep the stock do-nothing return.
+        BOOL hasChat = NO;
+        for (id group in groups) {
+            if (YTKACEFullscreenGroupHasButtonID(group,
+                    @"id.player.chat.toggle.button")) {
+                hasChat = YES;
+                break;
+            }
+        }
         if (YTKACEDebugLogsEnabled()) {
             NSMutableArray<NSString *> *desc = [NSMutableArray array];
             for (id group in groups) {
@@ -2812,18 +2824,21 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
                 [desc addObject:[ids componentsJoinedByString:@","]];
             }
             YTKACEDebugLogWrite(@"fsbar",
-                @"nopill groups=%lu hideMore=%d [%@]",
+                @"nopill groups=%lu hideMore=%d chat=%d [%@]",
                 (unsigned long)groups.count, hideMore ? 1 : 0,
+                hasChat ? 1 : 0,
                 [desc componentsJoinedByString:@" | "]);
         }
-        BOOL liveChanged = NO;
-        for (id group in groups) {
-            if (YTKACEFullscreenChildren(group).count == 0) continue;
-            if (YTKACEFullscreenGroupHasButtonID(group,
-                    @"id.player.chat.toggle.button")) continue;
-            liveChanged |= YTKACEFullscreenCollapse(group, hideMore);
+        if (hasChat) {
+            BOOL liveChanged = NO;
+            for (id group in groups) {
+                if (YTKACEFullscreenChildren(group).count == 0) continue;
+                if (YTKACEFullscreenGroupHasButtonID(group,
+                        @"id.player.chat.toggle.button")) continue;
+                liveChanged |= YTKACEFullscreenCollapse(group, hideMore);
+            }
+            if (liveChanged) YTKACEFullscreenRelayout(root);
         }
-        if (liveChanged) YTKACEFullscreenRelayout(root);
         return;
     }
     BOOL changed = NO;
