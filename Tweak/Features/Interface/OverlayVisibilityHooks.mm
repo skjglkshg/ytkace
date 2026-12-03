@@ -291,16 +291,20 @@ static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
 }
 
-// v10i: glass hide and bg clear were both innocent (v10f/v10g: the
-// panel still opens), and with both applied the pill still shows —
-// so the shadow layer alone draws the visible backdrop, and its
-// `hidden` write is the remaining suspect for the tap breakage.
-// Instead of hiding the layer, clear only its paint (contents and
-// shadow), leaving hidden=NO and opacity untouched: the layer
-// stays structurally "visible" but draws nothing.
+// v10j (GPT's plan): glass hide and bg clear stay on (both proven
+// innocent). For the shadow layer, the v10i paint clear (contents /
+// shadowOpacity) kept the tap alive but did NOT stop the pill from
+// rendering, so the layer paints through some other route. This
+// step changes ONLY the shadow treatment to a fully transparent
+// mask: hidden and opacity stay untouched, but compositing draws
+// nothing. The mask is ours alone (tracked per layer instance via
+// an associated object) and is only ever removed when the layer's
+// current mask is still exactly that instance.
 static const BOOL YTKACEChapterBGClearEnabled = YES;
 static const BOOL YTKACEChapterGlassHideEnabled = YES;
-static const BOOL YTKACEChapterShadowClearEnabled = YES;
+static const BOOL YTKACEChapterShadowMaskEnabled = YES;
+static const void *YTKACEChapterShadowMaskAssociation =
+    &YTKACEChapterShadowMaskAssociation;
 
 // v10b: the resting chapter title (YTLightweightQTMButton,
 // id.player.current.chapter.title.view) draws its pill background two
@@ -332,13 +336,14 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
             glass != nil && !glass.hidden) {
             glass.hidden = YES;
         }
-        // v10c identified this layer as the pill's remaining drawer;
-        // v10i clears its paint instead of hiding it (see the flag
-        // comment above). The layer paints via a contents image and
-        // its shadow (its backgroundColor is nil), so clear both.
-        // Unique exact-frame match rule unchanged (GPT).
+        // v10c identified this layer as the pill's remaining drawer.
+        // v10j: instead of hiding it (which made YouTube hide the
+        // button itself) or clearing its paint (v10i: no effect on
+        // the rendering), attach a fully transparent mask so the
+        // layer composites to nothing while hidden/opacity stay
+        // stock. Unique exact-frame match rule unchanged (GPT).
         UIView *parent = view.superview;
-        if (YTKACEChapterShadowClearEnabled && parent != nil) {
+        if (YTKACEChapterShadowMaskEnabled && parent != nil) {
             CALayer *match = nil;
             NSUInteger matchCount = 0;
             for (CALayer *sub in parent.layer.sublayers) {
@@ -349,11 +354,43 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
                 }
             }
             if (matchCount == 1 && match != nil && !match.hidden) {
-                if (match.contents != nil) {
-                    match.contents = nil;
-                }
-                if (match.shadowOpacity != 0.0f) {
-                    match.shadowOpacity = 0.0f;
+                CALayer *ours = objc_getAssociatedObject(match,
+                    YTKACEChapterShadowMaskAssociation);
+                if (match.mask != nil && match.mask == ours) {
+                    // Already masked by us: keep the mask sized to
+                    // the layer (the title length can change it).
+                    CGRect wanted = CGRectMake(0, 0,
+                        match.bounds.size.width, match.bounds.size.height);
+                    if (!CGRectEqualToRect(ours.frame, wanted)) {
+                        ours.frame = wanted;
+                    }
+                } else if (match.mask == nil) {
+                    CALayer *mask = [CALayer layer];
+                    mask.frame = CGRectMake(0, 0,
+                        match.bounds.size.width, match.bounds.size.height);
+                    mask.backgroundColor = [UIColor clearColor].CGColor;
+                    if (YTKACEDebugLogsEnabled()) {
+                        YTKACEDebugLogWrite(@"ovdiag",
+                            @"shadowmask: attach layer=%p contents=%d so=%.2f",
+                            match, match.contents != nil ? 1 : 0,
+                            match.shadowOpacity);
+                    }
+                    match.mask = mask;
+                    objc_setAssociatedObject(match,
+                        YTKACEChapterShadowMaskAssociation, mask,
+                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                } else if (ours != nil) {
+                    // The layer carries someone else's mask now; it
+                    // was repurposed. Drop our claim and leave the
+                    // foreign mask alone.
+                    if (YTKACEDebugLogsEnabled()) {
+                        YTKACEDebugLogWrite(@"ovdiag",
+                            @"shadowmask: foreign mask on layer=%p, claim dropped",
+                            match);
+                    }
+                    objc_setAssociatedObject(match,
+                        YTKACEChapterShadowMaskAssociation, nil,
+                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
             }
         }
@@ -368,12 +405,12 @@ static void YTKACEChapterTitleBackground(UIView *view) {
     if (!logged && YTKACEDebugLogsEnabled()) {
         logged = YES;
         YTKACEDebugLogWrite(@"ovdiag",
-            @"chapterbg: flags bgClear=%d glassHide=%d shadowClear=%d",
+            @"chapterbg: flags bgClear=%d glassHide=%d shadowMask=%d",
             YTKACEChapterBGClearEnabled, YTKACEChapterGlassHideEnabled,
-            YTKACEChapterShadowClearEnabled);
+            YTKACEChapterShadowMaskEnabled);
     }
     if (!YTKACEChapterBGClearEnabled && !YTKACEChapterGlassHideEnabled &&
-        !YTKACEChapterShadowClearEnabled) {
+        !YTKACEChapterShadowMaskEnabled) {
         return;
     }
     YTKACEChapterTitleBackgroundIn(view, 0);
@@ -1512,6 +1549,15 @@ static NSString *YTKACEDiagExtendedLineForView(UIView *view, UIView *root, NSStr
                 sub.frame.size.width, sub.frame.size.height,
                 sub.backgroundColor != nil ? CGColorGetAlpha(sub.backgroundColor) : -1.0,
                 sub.cornerRadius, sub.hidden ? 1 : 0, sub.opacity];
+            if ([NSStringFromClass(sub.class) isEqualToString:@"YTLightweightShadowLayer"]) {
+                // v10j diagnostics (GPT): how does the shadow layer
+                // paint, and is our mask still on it? Kept to shadow
+                // layers only so the log stays small.
+                [line appendFormat:@" ct=%d so=%.2f scA=%.2f sp=%d mk=%p",
+                    sub.contents != nil ? 1 : 0, sub.shadowOpacity,
+                    sub.shadowColor != NULL ? CGColorGetAlpha(sub.shadowColor) : -1.0,
+                    sub.shadowPath != NULL ? 1 : 0, sub.mask];
+            }
         }
     }
     if ([view isKindOfClass:UIButton.class]) {
