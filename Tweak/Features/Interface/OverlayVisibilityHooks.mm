@@ -348,7 +348,23 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
     }
 }
 
+// v10e experiment (GPT-reviewed A/B): the whole chapter treatment is
+// switched OFF to test whether the chapter button staying hidden (and
+// the chapter list never opening) is caused by these writes or is
+// stock YouTube 21.47.6 behaviour. Flip this one constant back to YES
+// to restore the v10b/v10c treatment.
+static const BOOL YTKACEChapterBGEnabled = NO;
+
 static void YTKACEChapterTitleBackground(UIView *view) {
+    if (!YTKACEChapterBGEnabled) {
+        static BOOL logged = NO;
+        if (!logged && YTKACEDebugLogsEnabled()) {
+            logged = YES;
+            YTKACEDebugLogWrite(@"ovdiag",
+                @"chapterbg: OFF (v10e experiment - no bg clear, no glass hide, no shadow hide)");
+        }
+        return;
+    }
     YTKACEChapterTitleBackgroundIn(view, 0);
 }
 
@@ -1715,8 +1731,10 @@ static UIView *YTKACEOverlayHitTest(UIView *receiver, SEL selector, CGPoint poin
     UIView *bar = button.superview;
     CGRect barFrame = [bar convertRect:bar.bounds toView:receiver];
     CGRect buttonFrame = [button convertRect:button.bounds toView:receiver];
-    if (!CGRectContainsPoint(CGRectInset(barFrame, 0, -6), point) ||
-        point.x < CGRectGetMinX(buttonFrame) - 8.0) return hit;
+    // v10e: log taps anywhere on the bottom bar (not just the chapter
+    // half) so a tap on the working timestamp view is captured as a
+    // control alongside the chapter name / chevron taps.
+    if (!CGRectContainsPoint(CGRectInset(barFrame, 0, -6), point)) return hit;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSNumber *last = objc_getAssociatedObject(receiver, YTKACEDiagTapLastAssociation);
     if (last != nil && now - last.doubleValue < 0.35) return hit;
@@ -1755,7 +1773,10 @@ static UIView *YTKACEOverlayHitTest(UIView *receiver, SEL selector, CGPoint poin
         point.x, point.y, YTKACEDiagViewState(hit),
         [chain componentsJoinedByString:@" < "],
         recognizers.count > 0 ? [recognizers componentsJoinedByString:@", "] : @"none");
-    YTKACEDebugLogWrite(@"ovdiag", @"tap cluster button=%@ en=%d glass=%@ bar=%@ sibs=%@",
+    YTKACEDebugLogWrite(@"ovdiag", @"tap cluster btnid=%p glassid=%p barid=%p btnframe={%.0f,%.0f,%.0f,%.0f} button=%@ en=%d glass=%@ bar=%@ sibs=%@",
+        button, glass, bar,
+        buttonFrame.origin.x, buttonFrame.origin.y,
+        buttonFrame.size.width, buttonFrame.size.height,
         YTKACEDiagViewState(button),
         [button isKindOfClass:UIControl.class] ? (int)((UIControl *)button).enabled : -1,
         YTKACEDiagViewState(glass), YTKACEDiagViewState(bar),
