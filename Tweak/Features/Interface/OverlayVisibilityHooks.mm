@@ -291,11 +291,16 @@ static void YTKACEHideBottomPillGlass(UIView *view) {
     YTKACEHideBottomPillGlassIn(view, 0);
 }
 
-// v10g bisect step 2: glass hide was innocent (v10f: panel opens),
-// so the bg clear is restored as well. Shadow hide stays off.
+// v10i: glass hide and bg clear were both innocent (v10f/v10g: the
+// panel still opens), and with both applied the pill still shows —
+// so the shadow layer alone draws the visible backdrop, and its
+// `hidden` write is the remaining suspect for the tap breakage.
+// Instead of hiding the layer, clear only its paint (contents and
+// shadow), leaving hidden=NO and opacity untouched: the layer
+// stays structurally "visible" but draws nothing.
 static const BOOL YTKACEChapterBGClearEnabled = YES;
 static const BOOL YTKACEChapterGlassHideEnabled = YES;
-static const BOOL YTKACEChapterShadowHideEnabled = NO;
+static const BOOL YTKACEChapterShadowClearEnabled = YES;
 
 // v10b: the resting chapter title (YTLightweightQTMButton,
 // id.player.current.chapter.title.view) draws its pill background two
@@ -327,16 +332,13 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
             glass != nil && !glass.hidden) {
             glass.hidden = YES;
         }
-        // v10c: even with the fill and the glass gone, a pill-shaped
-        // backdrop still showed in the v10b photo. The log pins it to
-        // a YTLightweightShadowLayer in the parent's layer tree whose
-        // frame matches the button's frame (in parent coordinates)
-        // exactly and which hides/shows together with the button —
-        // chapter-specific, unlike the timestamp's plain backing
-        // layer. Hide it only when it is the unique match, counting
-        // already-hidden layers as candidates too (GPT's rule).
+        // v10c identified this layer as the pill's remaining drawer;
+        // v10i clears its paint instead of hiding it (see the flag
+        // comment above). The layer paints via a contents image and
+        // its shadow (its backgroundColor is nil), so clear both.
+        // Unique exact-frame match rule unchanged (GPT).
         UIView *parent = view.superview;
-        if (YTKACEChapterShadowHideEnabled && parent != nil) {
+        if (YTKACEChapterShadowClearEnabled && parent != nil) {
             CALayer *match = nil;
             NSUInteger matchCount = 0;
             for (CALayer *sub in parent.layer.sublayers) {
@@ -347,7 +349,12 @@ static void YTKACEChapterTitleBackgroundIn(UIView *view, NSUInteger depth) {
                 }
             }
             if (matchCount == 1 && match != nil && !match.hidden) {
-                match.hidden = YES;
+                if (match.contents != nil) {
+                    match.contents = nil;
+                }
+                if (match.shadowOpacity != 0.0f) {
+                    match.shadowOpacity = 0.0f;
+                }
             }
         }
     }
@@ -361,12 +368,12 @@ static void YTKACEChapterTitleBackground(UIView *view) {
     if (!logged && YTKACEDebugLogsEnabled()) {
         logged = YES;
         YTKACEDebugLogWrite(@"ovdiag",
-            @"chapterbg: bisect flags bgClear=%d glassHide=%d shadowHide=%d",
+            @"chapterbg: flags bgClear=%d glassHide=%d shadowClear=%d",
             YTKACEChapterBGClearEnabled, YTKACEChapterGlassHideEnabled,
-            YTKACEChapterShadowHideEnabled);
+            YTKACEChapterShadowClearEnabled);
     }
     if (!YTKACEChapterBGClearEnabled && !YTKACEChapterGlassHideEnabled &&
-        !YTKACEChapterShadowHideEnabled) {
+        !YTKACEChapterShadowClearEnabled) {
         return;
     }
     YTKACEChapterTitleBackgroundIn(view, 0);
