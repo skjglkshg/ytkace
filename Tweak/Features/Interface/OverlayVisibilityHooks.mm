@@ -2589,6 +2589,28 @@ static BOOL YTKACEFullscreenGroupHasButtonID(id group, NSString *identifier) {
     return NO;
 }
 
+// Width a group node currently occupies, from its own frame or its
+// loaded view. Zero for groups that never materialised (empty
+// groups have neither a frame nor a host view).
+static CGFloat YTKACEFullscreenNodeWidth(id node) {
+    SEL frameSel = NSSelectorFromString(@"frame");
+    if ([node respondsToSelector:frameSel]) {
+        CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(node, frameSel);
+        if (frame.size.width > 0.0) return (CGFloat)frame.size.width;
+    }
+    SEL loadedSel = NSSelectorFromString(@"isNodeLoaded");
+    SEL viewSel = NSSelectorFromString(@"view");
+    if ([node respondsToSelector:loadedSel] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(node, loadedSel) &&
+        [node respondsToSelector:viewSel]) {
+        id view = ((id (*)(id, SEL))objc_msgSend)(node, viewSel);
+        if ([view isKindOfClass:UIView.class]) {
+            return (CGFloat)CGRectGetWidth(((UIView *)view).bounds);
+        }
+    }
+    return 0.0;
+}
+
 static const void *YTKACEFullscreenNameKey = &YTKACEFullscreenNameKey;
 
 // YTKACE's buttons in the fullscreen zone, as [{id, width}] in their own
@@ -2838,6 +2860,70 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
                 liveChanged |= YTKACEFullscreenCollapse(group, hideMore);
             }
             if (liveChanged) YTKACEFullscreenRelayout(root);
+        } else if (groups.count > 1) {
+            // Generic-ID bars (some VODs, chat-less live): group 0
+            // is the engagement pill built from generic slots, so
+            // the pill search missed it and the More Videos segment
+            // behind it is never collapsed. Identify the segment
+            // directly (v11d, from the 2026-12-03 capture): a later
+            // group with no button in any slot but a materialised
+            // frame — the right-side host with the label/thumb.
+            // Fire only when exactly one such group exists.
+            BOOL genChanged = NO;
+            // Re-apply our state to groups collapsed here before,
+            // so turning the setting off restores them even though
+            // a collapsed group no longer has a frame to find.
+            for (NSUInteger i = 1; i < groups.count; i++) {
+                if (objc_getAssociatedObject(groups[i],
+                        YTKACEFullscreenCollapsedKey) != nil) {
+                    genChanged |= YTKACEFullscreenCollapse(groups[i],
+                                                            hideMore);
+                }
+            }
+            if (hideMore) {
+                BOOL pillHasButton = NO;
+                for (id slot in YTKACEFullscreenChildren(groups[0])) {
+                    if (YTKACEFullscreenButton(slot) != nil) {
+                        pillHasButton = YES;
+                        break;
+                    }
+                }
+                id segment = nil;
+                NSUInteger segmentIndex = NSNotFound;
+                NSUInteger candidates = 0;
+                if (pillHasButton) {
+                    for (NSUInteger i = 1; i < groups.count; i++) {
+                        id group = groups[i];
+                        BOOL hasButton = NO;
+                        for (id slot in
+                                 YTKACEFullscreenChildren(group)) {
+                            if (YTKACEFullscreenButton(slot) != nil) {
+                                hasButton = YES;
+                                break;
+                            }
+                        }
+                        if (hasButton) continue;
+                        if (YTKACEFullscreenNodeWidth(group) <= 0.0) {
+                            continue;
+                        }
+                        segment = group;
+                        segmentIndex = i;
+                        candidates++;
+                    }
+                }
+                BOOL fired = candidates == 1 && segment != nil;
+                if (fired) {
+                    genChanged |= YTKACEFullscreenCollapse(segment, YES);
+                }
+                if (YTKACEDebugLogsEnabled()) {
+                    YTKACEDebugLogWrite(@"fsbar",
+                        @"genseg pillbtn=%d cand=%lu fired=%d seg=%lu",
+                        pillHasButton ? 1 : 0,
+                        (unsigned long)candidates, fired ? 1 : 0,
+                        (unsigned long)(fired ? segmentIndex : 0));
+                }
+            }
+            if (genChanged) YTKACEFullscreenRelayout(root);
         }
         return;
     }
