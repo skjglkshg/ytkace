@@ -305,7 +305,7 @@ static UIStackView *YTKACEStackForOverlay(UIView *overlay) {
     [NSLayoutConstraint activateConstraints:@[
         trailing,
         [stack.topAnchor constraintEqualToAnchor:overlay.safeAreaLayoutGuide.topAnchor constant:50.0],
-        [stack.heightAnchor constraintEqualToConstant:40.0]
+        [stack.heightAnchor constraintEqualToConstant:34.0]
     ]];
     objc_setAssociatedObject(overlay, YTKACEOverlayTrailingAssociation,
                              trailing, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -353,11 +353,8 @@ static UIView *YTKACEFullscreenActionsHitTest(UIView *receiver, SEL selector, CG
 
 @implementation YTKACEColumnStackView
 
-// Our buttons are 40pt square; text ones (quality, speed) get wider.
-static CGSize YTKACEColumnButtonSize(UIView *view) {
-    const CGSize intrinsic = view.intrinsicContentSize;
-    const CGFloat width = intrinsic.width > 0.0 && intrinsic.width != UIViewNoIntrinsicMetric ? intrinsic.width : 40.0;
-    return CGSizeMake(ceil(MAX(40.0, width)), 40.0);
+static CGSize YTKACEColumnButtonSize(__unused UIView *view) {
+    return CGSizeMake(34, 34);
 }
 
 - (NSMutableArray<UIView *> *)items {
@@ -432,7 +429,7 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
     }
     // Frames in the views' own order.
     NSMapTable<UIView *, NSValue *> *placed = [NSMapTable strongToStrongObjectsMapTable];
-    CGFloat x = 0.0, height = 0.0;
+    CGFloat x = 4.0, height = 0.0;
     for (NSArray<NSArray<UIView *> *> *column in columns) {
         CGFloat columnWidth = 0.0;
         for (NSArray<UIView *> *group in column) {
@@ -454,7 +451,7 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
     for (NSArray<UIView *> *group in groups) {
         for (UIView *view in group) [frames addObject:[placed objectForKey:view]];
     }
-    if (total != NULL) *total = CGSizeMake(columns.count == 0 ? 0.0 : x - self.spacing, height);
+    if (total != NULL) *total = CGSizeMake(columns.count == 0 ? 0.0 : x + 4.0 - self.spacing, height);
     return frames;
 }
 
@@ -471,12 +468,32 @@ static CGSize YTKACEColumnButtonSize(UIView *view) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     NSArray<NSValue *> *frames = [self columnFrames:NULL];
+    CGRect speedFrame = CGRectNull;
     NSUInteger index = 0;
     for (UIView *view in self.items) {
         if (view.hidden || index >= frames.count) continue;
         const CGRect frame = frames[index++].CGRectValue;
         if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+        if ([objc_getAssociatedObject(view, YTKACEOverlayGroupAssociation) isEqual:@"speed"])
+            speedFrame = CGRectUnion(speedFrame, frame);
     }
+    static char backdropKey;
+    UIVisualEffectView *backdrop = objc_getAssociatedObject(self, &backdropKey);
+    if (CGRectIsNull(speedFrame)) { backdrop.hidden = YES; return; }
+    if (!backdrop) {
+        backdrop = [[UIVisualEffectView alloc] initWithEffect:nil];
+        backdrop.userInteractionEnabled = NO;
+        backdrop.clipsToBounds = YES;
+        [self insertSubview:backdrop atIndex:0];
+        objc_setAssociatedObject(self, &backdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL glass = YTKACELiquidGlassAvailable() && YTKACEFeatureEnabled(@"YTKACE.Preference.Glass.Player");
+    if (glass && !backdrop.effect) backdrop.effect = [NSClassFromString(@"UIGlassEffect") new];
+    if (!glass && backdrop.effect) backdrop.effect = nil;
+    backdrop.backgroundColor = glass ? UIColor.clearColor : [UIColor colorWithWhite:0 alpha:0.30];
+    backdrop.hidden = NO;
+    backdrop.frame = CGRectInset(speedFrame, -4, -3);
+    backdrop.layer.cornerRadius = CGRectGetWidth(backdrop.bounds) / 2;
 }
 
 @end
@@ -697,8 +714,7 @@ static void YTKACEStackGroups(UIStackView *stack, NSMutableArray<NSString *> *na
         if (view.hidden) continue;
         NSString *group = objc_getAssociatedObject(view, YTKACEOverlayGroupAssociation) ?: @"";
         // The row can squeeze a button; a text one's own width is its title's.
-        const CGFloat width = ceil(MAX([view systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width,
-                                       view.intrinsicContentSize.width));
+        const CGFloat width = 34.0;
         if (current != nil && [group isEqualToString:current]) {
             widths[widths.count - 1] = @(widths.lastObject.doubleValue + stack.spacing + width);
             lastViews[lastViews.count - 1] = view;
@@ -860,10 +876,7 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
         else if (seenNative && [names containsObject:name]) mixed = YES;
     }
     if (!mixed) objc_setAssociatedObject(top, YTKACETopSlotsAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!mixed && [order isEqualToArray:YTKACENativeTopDefaultOrder()]) {
-        YTKACEUnpinTopRow(overlay);
-        return;
-    }
+
     NSDictionary *identifiers = YTKACENativeTopIdentifiers();
     UIView *container = nil;
     NSMutableDictionary<NSString *, UIView *> *items = [NSMutableDictionary dictionary];
@@ -882,6 +895,19 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
             YTKACEUnpinTopRow(overlay);
             return;
         }
+        if ([view isKindOfClass:UIButton.class]) {
+            UIButton *button = (UIButton *)view;
+            UIImage *icon = [button imageForState:UIControlStateNormal];
+            if (icon && MAX(icon.size.width, icon.size.height) > 17) {
+                CGFloat ratio = 16.0 / MAX(icon.size.width, icon.size.height);
+                CGSize size = CGSizeMake(icon.size.width * ratio, icon.size.height * ratio);
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+                UIImage *small = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                    [icon drawInRect:(CGRect){CGPointZero, size}];
+                }];
+                [button setImage:[small imageWithRenderingMode:icon.renderingMode] forState:UIControlStateNormal];
+            }
+        }
         items[name] = item;
     }
     NSMutableArray<UIView *> *visible = [NSMutableArray array];
@@ -894,12 +920,12 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
     for (UIView *item in items.allValues) {
         if (![visible containsObject:item]) YTKACEUnpinTopItem(item);
     }
-    if (!mixed && visible.count < 2) return;
+
     NSArray<UIView *> *byX = [visible sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         return [@(CGRectGetMinX(a.frame)) compare:@(CGRectGetMinX(b.frame))];
     }];
     // Already in place, unless slots have to be made.
-    if (!mixed && [byX isEqualToArray:visible]) return;
+
     // YouTube's right edge and gap, measured while nothing is pinned (pinned
     // spots are ours) and kept as an inset from the row's right edge.
     BOOL pinned = NO;
@@ -917,8 +943,8 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
         metrics = [NSValue valueWithCGPoint:CGPointMake(CGRectGetWidth(container.bounds) - maxX, measured)];
         objc_setAssociatedObject(container, YTKACETopMetricsAssociation, metrics, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGFloat right = CGRectGetWidth(container.bounds) - metrics.CGPointValue.x;
-    const CGFloat gap = metrics.CGPointValue.y;
+    CGFloat right = MIN(CGRectGetWidth(container.bounds), CGRectGetMaxX([overlay convertRect:overlay.safeAreaLayoutGuide.layoutFrame toView:container])) - 2.0;
+    const CGFloat gap = MIN(4.0, metrics.CGPointValue.y);
     if (!mixed) {
         for (UIView *item in visible.reverseObjectEnumerator) {
             YTKACEMoveNativeTopItem(item, container, items.allValues, right - CGRectGetWidth(item.frame));
@@ -1334,7 +1360,7 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
     button.tintColor = UIColor.whiteColor;
     if (@available(iOS 13.0, *)) {
         UIImageSymbolConfiguration *configuration =
-            [UIImageSymbolConfiguration configurationWithPointSize:21.0
+            [UIImageSymbolConfiguration configurationWithPointSize:16.0
                                                             weight:UIImageSymbolWeightMedium];
         [button setPreferredSymbolConfiguration:configuration
                                 forImageInState:UIControlStateNormal];
@@ -1346,8 +1372,8 @@ UIButton *YTKACEOverlayButton(UIStackView *stack,
     [button addTarget:YTKACEOverlayTapRouter.sharedRouter action:@selector(buttonTouched:)
      forControlEvents:UIControlEventTouchDown];
     [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.widthAnchor constraintEqualToConstant:40.0].active = YES;
-    [button.heightAnchor constraintEqualToConstant:40.0].active = YES;
+    [button.widthAnchor constraintEqualToConstant:34.0].active = YES;
+    [button.heightAnchor constraintEqualToConstant:34.0].active = YES;
     if (YTKACECurrentOverlayGroup != nil) {
         objc_setAssociatedObject(button, YTKACEOverlayGroupAssociation, YTKACECurrentOverlayGroup,
                                  OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -1366,6 +1392,9 @@ static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
         ((void (*)(id, SEL))OriginalControlsOverlayLayout)(receiver, selector);
     }
 
+    Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
+    id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
+    if ([scrim isMemberOfClass:UIView.class]) [(UIView *)scrim setBackgroundColor:UIColor.blackColor];
     NSDictionary<NSString *, UIStackView *> *stacks = YTKACEZoneStacks(receiver);
     UIStackView *stack = stacks[YTKACEOverlayZoneBelow];
     NSArray<NSDictionary *> *configurators = nil;
