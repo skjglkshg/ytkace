@@ -40,7 +40,7 @@ jobs:
           label = "ios17" if source == "armconverter-secret" else "ios16"
           targets = [{"label": label, "url": source}]
           second = os.environ.get("IPA_URL_IOS17", "").strip()
-          if second:
+          if second and source != "armconverter-secret":
               targets.append({"label": "ios17", "url": second})
           print("targets=" + json.dumps(targets))
           PY
