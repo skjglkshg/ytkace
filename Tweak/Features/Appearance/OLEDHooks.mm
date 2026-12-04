@@ -249,6 +249,73 @@ static void YTKACEApplyLiveChatBackground(UIView *view, BOOL active, BOOL surfac
     }
 }
 
+static char YTKACELiveChatCollectionKey;
+static char YTKACELiveChatRowColorsKey;
+
+void YTKACERestoreLiveChatRow(UIView *row) {
+    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(row, &YTKACELiveChatRowColorsKey);
+    if (colors == nil) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *layer in colors) {
+        CGColorRef current = layer.backgroundColor;
+        if (current && CGColorEqualToColor(current, UIColor.blackColor.CGColor)) {
+            layer.backgroundColor = [colors objectForKey:layer].CGColor;
+        }
+    }
+    [CATransaction commit];
+    objc_setAssociatedObject(row, &YTKACELiveChatRowColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void YTKACEApplyLiveChatRow(UICollectionViewCell *cell) {
+    // The message renderer can paint the row on a layer-backed Texture node.
+    // Match the wide background, keeping avatars, chips and colored messages.
+    CGFloat minimumWidth = CGRectGetWidth(cell.bounds) * 0.9;
+    if (minimumWidth <= 0.0) return;
+    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(cell, &YTKACELiveChatRowColorsKey);
+    NSMutableArray<CALayer *> *pending = [NSMutableArray arrayWithObject:cell.layer];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < pending.count; i++) {
+        CALayer *layer = pending[i];
+        if (layer.hidden || CGRectGetWidth(layer.bounds) < minimumWidth) continue;
+        if (layer.sublayers.count != 0) [pending addObjectsFromArray:layer.sublayers];
+
+        CGColorRef background = layer.backgroundColor;
+        if (background == NULL) continue;
+        UIColor *original = [UIColor colorWithCGColor:background];
+        CGFloat red, green, blue, alpha;
+        if (![original getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < 0.95) continue;
+        const CGFloat lightest = MAX(red, MAX(green, blue));
+        const CGFloat darkest = MIN(red, MIN(green, blue));
+        if (lightest < 0.025 || lightest > 0.10 || lightest - darkest > 0.01) continue;
+        if (colors == nil) {
+            colors = [NSMapTable weakToStrongObjectsMapTable];
+            objc_setAssociatedObject(cell, &YTKACELiveChatRowColorsKey, colors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [colors setObject:original forKey:layer];
+        layer.backgroundColor = UIColor.blackColor.CGColor;
+    }
+    [CATransaction commit];
+}
+
+void YTKACEApplyLiveChatRows(UICollectionView *collection) {
+    if (!objc_getAssociatedObject(collection, &YTKACELiveChatCollectionKey)) {
+        if (!YTKACEOLEDActive(collection.traitCollection)) return;
+        Class chatController = NSClassFromString(@"YCHAsyncLiveChatCollectionViewController");
+        UIResponder *owner = collection.nextResponder;
+        while (owner && ![owner isKindOfClass:UIViewController.class]) owner = owner.nextResponder;
+        if (![owner isKindOfClass:chatController]) return;
+        objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    BOOL active = YTKACEOLEDActive(collection.traitCollection);
+    for (UICollectionViewCell *cell in collection.visibleCells) {
+        if (active) YTKACEApplyLiveChatRow(cell);
+        else YTKACERestoreLiveChatRow(cell);
+    }
+}
+
 static void YTKACEApplyLiveChatSurfaces(UIView *view, BOOL active, BOOL root) {
     if ([view isKindOfClass:UICollectionViewCell.class] || [view isKindOfClass:UIControl.class] ||
         [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class]) return;
@@ -256,9 +323,12 @@ static void YTKACEApplyLiveChatSurfaces(UIView *view, BOOL active, BOOL root) {
     BOOL isCollection = [view isKindOfClass:UICollectionView.class];
     YTKACEApplyLiveChatBackground(view, active, root || isCollection);
     if (isCollection) {
-        UIView *background = ((UICollectionView *)view).backgroundView;
+        UICollectionView *collection = (UICollectionView *)view;
+        UIView *background = collection.backgroundView;
         if (background) YTKACEApplyLiveChatBackground(background, active, YES);
-        return; // Chat messages, ticker items and their badges keep their colors.
+        objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEApplyLiveChatRows(collection);
+        return;
     }
     for (UIView *child in view.subviews) {
         YTKACEApplyLiveChatSurfaces(child, active, NO);
