@@ -8,6 +8,7 @@
 
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEOLEDOriginals;
 static IMP OriginalQualitySheetDidAppear;
+static IMP OriginalLiveChatDidLayout;
 static IMP OriginalAppTraitChanged;
 static IMP OriginalAppStatusBarStyle;
 
@@ -219,6 +220,66 @@ static void YTKACEQualitySheetDidAppear(id receiver, SEL selector, BOOL animated
     });
 }
 
+static BOOL YTKACEIsLiveChatSurfaceColor(UIColor *color, UITraitCollection *traits) {
+    CGFloat red, green, blue, alpha;
+    UIColor *resolved = [color resolvedColorWithTraitCollection:traits];
+    if (![resolved getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < 0.95) return NO;
+    const CGFloat lightest = MAX(red, MAX(green, blue));
+    const CGFloat darkest = MIN(red, MIN(green, blue));
+    return lightest <= 0.30 && lightest - darkest <= 0.02;
+}
+
+static void YTKACEApplyLiveChatBackground(UIView *view, BOOL active, BOOL surface) {
+    static char baselineKey;
+    UIColor *color = view.backgroundColor;
+    id baseline = objc_getAssociatedObject(view, &baselineKey);
+
+    if (!active || (!surface && !YTKACEIsLiveChatSurfaceColor(color, view.traitCollection))) {
+        if (baseline) {
+            if ([color isEqual:UIColor.blackColor]) view.backgroundColor = baseline == NSNull.null ? nil : baseline;
+            objc_setAssociatedObject(view, &baselineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    if (![color isEqual:UIColor.blackColor]) {
+        // YouTube can reset the surface when it reloads the chat or changes theme.
+        objc_setAssociatedObject(view, &baselineKey, color ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        view.backgroundColor = UIColor.blackColor;
+    }
+}
+
+static void YTKACEApplyLiveChatSurfaces(UIView *view, BOOL active, BOOL root) {
+    if ([view isKindOfClass:UICollectionViewCell.class] || [view isKindOfClass:UIControl.class] ||
+        [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class]) return;
+
+    BOOL isCollection = [view isKindOfClass:UICollectionView.class];
+    YTKACEApplyLiveChatBackground(view, active, root || isCollection);
+    if (isCollection) {
+        UIView *background = ((UICollectionView *)view).backgroundView;
+        if (background) YTKACEApplyLiveChatBackground(background, active, YES);
+        return; // Chat messages, ticker items and their badges keep their colors.
+    }
+    for (UIView *child in view.subviews) {
+        YTKACEApplyLiveChatSurfaces(child, active, NO);
+    }
+}
+
+static void YTKACELiveChatDidLayout(UIViewController *receiver, SEL selector) {
+    ((void (*)(id, SEL))OriginalLiveChatDidLayout)(receiver, selector);
+    UIView *root = receiver.viewIfLoaded;
+    if (root == nil) return;
+    BOOL active = YTKACEOLEDActive(root.traitCollection);
+    YTKACEApplyLiveChatSurfaces(root, active, YES);
+    // The chat panel can supply its own gray surface around the collection.
+    for (UIView *host = root.superview; host != nil; host = host.superview) {
+        NSString *name = NSStringFromClass(host.class);
+        if (![name hasPrefix:@"YCH"] || ![name containsString:@"Chat"] ||
+            [name containsString:@"Overlay"]) break;
+        YTKACEApplyLiveChatBackground(host, active, NO);
+    }
+}
+
 void YTKACEInstallOLEDHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -251,6 +312,10 @@ void YTKACEInstallOLEDHooks(void) {
         YTKACEInstallColorHook(@"YTCommonColorPalette", selector, YES);
     }
 
+    YTKACEInstallInstanceHook(@"YCHAsyncLiveChatCollectionViewController",
+                              @"viewDidLayoutSubviews",
+                              (IMP)YTKACELiveChatDidLayout,
+                              &OriginalLiveChatDidLayout);
     YTKACEInstallInstanceHook(@"YTActionSheetDialogViewController",
                               @"viewDidAppear:",
                               (IMP)YTKACEQualitySheetDidAppear,
