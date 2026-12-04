@@ -73,7 +73,7 @@ static void YTKACEApplyFrostedGlass(UIView *receiver) {
         [glass removeFromSuperview];
         if (!savedRadius) objc_setAssociatedObject(receiver, &radiusKey, @(receiver.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         receiver.layer.cornerRadius = MIN(CGRectGetWidth(receiver.bounds), CGRectGetHeight(receiver.bounds)) / 2;
-        receiver.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
+        receiver.backgroundColor = [UIColor colorWithWhite:0 alpha:scrubbing ? 0.68 : 0.30];
         return;
     }
     if (glass == nil) {
