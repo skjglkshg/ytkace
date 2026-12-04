@@ -16,6 +16,9 @@ static IMP OriginalVideoSetOverlayVisible;
 static IMP OriginalVideoSetControlsVisible;
 static IMP OriginalControlsSetHidden;
 static IMP OriginalPlayerBarHitTest;
+static IMP OriginalPlayerBarScrubStart;
+static IMP OriginalPlayerBarScrubEnd;
+static char YTKACEScrubbingOverlayKey;
 static NSHashTable<UIStackView *> *YTKACEBottomStacks;
 static NSHashTable<UIStackView *> *YTKACEFullscreenStacks;
 static IMP OriginalFullscreenActionsHitTest;
@@ -209,10 +212,23 @@ static BOOL YTKACEKeepControlsVisible(void) {
         YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowControls");
 }
 
+static BOOL YTKACEIsOverlayScrubbing(UIView *view) {
+    for (UIView *parent = view; parent != nil; parent = parent.superview) {
+        if (objc_getAssociatedObject(parent, &YTKACEScrubbingOverlayKey)) return YES;
+    }
+    return NO;
+}
+
 static void YTKACESetHostedControlsHidden(UIView *view, BOOL hidden) {
     if ([view.accessibilityIdentifier isEqualToString:@"YTKACEOverlayControls"]) {
-        BOOL visible = !hidden;
+        BOOL scrubbing = YTKACEIsOverlayScrubbing(view);
+        BOOL visible = !hidden && !scrubbing;
         view.userInteractionEnabled = visible;
+        if (scrubbing) {
+            [view.layer removeAllAnimations];
+            [UIView performWithoutAnimation:^{ view.alpha = 0.0; }];
+            return;
+        }
         if (visible) {
             [view.superview setNeedsLayout];
         }
@@ -236,6 +252,36 @@ static void YTKACESetHostedControlsHidden(UIView *view, BOOL hidden) {
 static void YTKACEUpdateHostedVisibility(UIView *receiver, BOOL visible) {
     YTKACENativeControlsVisible = visible;
     YTKACESetHostedControlsHidden(receiver, !visible);
+}
+
+static UIView *YTKACEPlayerOverlayForBar(UIView *bar) {
+    Class overlayClass = NSClassFromString(@"YTMainAppVideoPlayerOverlayView");
+    for (UIView *view = bar.superview; view != nil; view = view.superview) {
+        if ([view isKindOfClass:overlayClass]) return view;
+    }
+    Class controllerClass = NSClassFromString(@"YTMainAppVideoPlayerOverlayViewController");
+    for (UIResponder *responder = bar.nextResponder; responder != nil; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:controllerClass]) return ((UIViewController *)responder).viewIfLoaded;
+    }
+    return nil;
+}
+
+static void YTKACEPlayerBarScrubStart(UIView *bar, SEL selector) {
+    UIView *overlay = YTKACEPlayerOverlayForBar(bar);
+    if (overlay != nil) {
+        objc_setAssociatedObject(overlay, &YTKACEScrubbingOverlayKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACESetHostedControlsHidden(overlay, YES);
+    }
+    ((void (*)(id, SEL))OriginalPlayerBarScrubStart)(bar, selector);
+}
+
+static void YTKACEPlayerBarScrubEnd(UIView *bar, SEL selector) {
+    UIView *overlay = YTKACEPlayerOverlayForBar(bar);
+    ((void (*)(id, SEL))OriginalPlayerBarScrubEnd)(bar, selector);
+    if (overlay != nil && objc_getAssociatedObject(overlay, &YTKACEScrubbingOverlayKey)) {
+        objc_setAssociatedObject(overlay, &YTKACEScrubbingOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACESetHostedControlsHidden(overlay, !YTKACENativeControlsVisible);
+    }
 }
 
 static void YTKACEControlsSetOverlayVisible(UIView *receiver, SEL selector, BOOL visible) {
@@ -293,8 +339,9 @@ static UIStackView *YTKACEStackForOverlay(UIView *overlay) {
     stack.layoutMargins = UIEdgeInsetsZero;
     stack.layoutMarginsRelativeArrangement = YES;
     stack.backgroundColor = UIColor.clearColor;
-    stack.alpha = YTKACENativeControlsVisible ? 1.0 : 0.0;
-    stack.userInteractionEnabled = YTKACENativeControlsVisible;
+    BOOL visible = YTKACENativeControlsVisible && !YTKACEIsOverlayScrubbing(overlay);
+    stack.alpha = visible ? 1.0 : 0.0;
+    stack.userInteractionEnabled = visible;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.accessibilityIdentifier = @"YTKACEOverlayControls";
 
@@ -505,8 +552,9 @@ static UIStackView *YTKACENewZoneStackOfClass(UIView *overlay, Class cls) {
     stack.distribution = UIStackViewDistributionFill;
     stack.spacing = 7.0;
     stack.backgroundColor = UIColor.clearColor;
-    stack.alpha = YTKACENativeControlsVisible ? 1.0 : 0.0;
-    stack.userInteractionEnabled = YTKACENativeControlsVisible;
+    BOOL visible = YTKACENativeControlsVisible && !YTKACEIsOverlayScrubbing(overlay);
+    stack.alpha = visible ? 1.0 : 0.0;
+    stack.userInteractionEnabled = visible;
     stack.translatesAutoresizingMaskIntoConstraints = YES;
     stack.accessibilityIdentifier = @"YTKACEOverlayControls";
     stack.hidden = YES;
@@ -1537,6 +1585,10 @@ void YTKACERegisterOverlayConfigurator(NSString *identifier,
         }];
     }
 
+    YTKACEInstallInstanceHook(@"YTInlinePlayerBarContainerView", @"didStartScrubbing",
+                              (IMP)YTKACEPlayerBarScrubStart, &OriginalPlayerBarScrubStart);
+    YTKACEInstallInstanceHook(@"YTInlinePlayerBarContainerView", @"didEndScrubbing",
+                              (IMP)YTKACEPlayerBarScrubEnd, &OriginalPlayerBarScrubEnd);
     YTKACEInstallInstanceHook(@"YTQTMButton", @"setHighlighted:", (IMP)LiveHighlight, &liveHighlight);
     YTKACEInstallInstanceHook(@"YTLightweightQTMButton", @"setHighlighted:", (IMP)ChapterHighlight, &chapterHighlight);
     YTKACEInstallInstanceHook(@"YTMainAppControlsOverlayView",
