@@ -775,17 +775,54 @@ static id YTKACEElementsValue(id object, NSString *selectorName) {
     return ((id (*)(id, SEL))objc_msgSend)(object, selector);
 }
 
-static BOOL YTKACENodeIsInVideoSubtitle(id node) {
+static NSString *YTKACEElementsTemplateURI(id node) {
     id controller = YTKACEElementsValue(node, @"nodeController");
     for (NSUInteger depth = 0; controller != nil && depth < 8; depth++) {
         id component = YTKACEElementsValue(controller, @"owningComponent");
         if (component != nil) {
-            NSString *uri = [YTKACEElementsValue(component, @"templateURI") description];
-            return [uri hasPrefix:@"video_subtitle.eml"];
+            return [YTKACEElementsValue(component, @"templateURI") description];
         }
         controller = YTKACEElementsValue(controller, @"parent");
     }
-    return NO;
+    return nil;
+}
+
+NSAttributedString *YTKACEWatchTitleWithSystemFont(id node, NSAttributedString *text) {
+    if (![text isKindOfClass:NSAttributedString.class] || text.length == 0) return text;
+
+    static NSCharacterSet *japaneseCharacters;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableCharacterSet *characters =
+            [[NSCharacterSet characterSetWithRange:NSMakeRange(0x3040, 0x3100 - 0x3040)] mutableCopy]; // Kana
+        [characters addCharactersInRange:NSMakeRange(0x3400, 0x4DC0 - 0x3400)]; // Han Extension A
+        [characters addCharactersInRange:NSMakeRange(0x4E00, 0xA000 - 0x4E00)]; // Han
+        [characters addCharactersInRange:NSMakeRange(0xFF66, 0xFFA0 - 0xFF66)]; // Half-width kana
+        japaneseCharacters = [characters copy];
+    });
+    if ([text.string rangeOfCharacterFromSet:japaneseCharacters].location == NSNotFound ||
+        !YTKACEMasterEnabled()) return text;
+
+    NSString *uri = YTKACEElementsTemplateURI(node);
+    if (![uri hasPrefix:@"video_metadata.eml"] &&
+        ![uri hasPrefix:@"video_metadata_inner.eml"] &&
+        ![uri hasPrefix:@"video_description_header.eml"]) return text;
+
+    __block NSMutableAttributedString *result = nil;
+    [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, text.length)
+                     options:0 usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
+        if (![value isKindOfClass:UIFont.class]) return;
+        UIFont *font = value;
+        NSString *name = font.fontName;
+        // Match the larger YouTube display type used for the title in these templates.
+        if (font.pointSize < 16.0 ||
+            (![name hasPrefix:@"YouTubeSans"] && ![name hasPrefix:@"YouTubeMarquee"] &&
+             ![name hasPrefix:@"YTSans"])) return;
+        if (result == nil) result = [text mutableCopy];
+        [result addAttribute:NSFontAttributeName value:[UIFont boldSystemFontOfSize:font.pointSize]
+                       range:range];
+    }];
+    return result ?: text;
 }
 
 static BOOL YTKACESubtitleSeparatorCharacter(unichar character, BOOL *bullet) {
@@ -858,7 +895,7 @@ NSAttributedString *YTKACESubtitleWithoutProductCount(id node, NSAttributedStrin
         }
         start = NSMaxRange(separator);
     }
-    if (counts.count == 0 || !YTKACENodeIsInVideoSubtitle(node)) return text;
+    if (counts.count == 0 || ![YTKACEElementsTemplateURI(node) hasPrefix:@"video_subtitle.eml"]) return text;
 
     NSMutableAttributedString *filtered = [NSMutableAttributedString new];
     BOOL leading = separators.count != 0 && separators.firstObject.rangeValue.location == 0;
@@ -894,7 +931,8 @@ static void YTKACETextNodeSetNodeController(id receiver, SEL selector, id contro
                                                                    controller);
     }
     NSAttributedString *text = YTKACEElementsValue(receiver, @"attributedText");
-    NSAttributedString *filtered = YTKACESubtitleWithoutProductCount(receiver, text);
+    NSAttributedString *filtered = YTKACEWatchTitleWithSystemFont(receiver,
+        YTKACESubtitleWithoutProductCount(receiver, text));
     if (filtered != text) {
         ((void (*)(id, SEL, id))objc_msgSend)(
             receiver, NSSelectorFromString(@"setAttributedText:"), filtered);

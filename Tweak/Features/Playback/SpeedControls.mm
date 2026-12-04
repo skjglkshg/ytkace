@@ -750,8 +750,8 @@ static BOOL YTKACELooksLikeSpeedPill(NSString *text) {
 static void YTKACETextNodeSetAttributedText(id receiver, SEL selector,
                                             NSAttributedString *value) {
     value = YTKACEQueuePremiumText(value) ?: value;
-    NSAttributedString *replacement = YTKACEDislikeMetaText(receiver,
-        YTKACESubtitleWithoutProductCount(receiver, value));
+    NSAttributedString *replacement = YTKACEWatchTitleWithSystemFont(receiver,
+        YTKACEDislikeMetaText(receiver, YTKACESubtitleWithoutProductCount(receiver, value)));
     NSString *text = [value isKindOfClass:NSAttributedString.class]
         ? value.string : nil;
     if (text.length != 0 && YTKACEHoldPillActive &&

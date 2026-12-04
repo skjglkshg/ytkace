@@ -128,6 +128,8 @@ void YTKACEHideProductSubtree(UIView *view);
 BOOL YTKACEProductOverlayMatches(id overlay);
 NSAttributedString * _Nullable YTKACESubtitleWithoutProductCount(id _Nullable node,
     NSAttributedString * _Nullable text);
+NSAttributedString * _Nullable YTKACEWatchTitleWithSystemFont(id _Nullable node,
+    NSAttributedString * _Nullable text);
 void YTKACEInstallNativeShareHooks(void);
 void YTKACEReturnDislikeConsiderView(UIView *view);
 NSAttributedString *YTKACEDislikeMetaText(id node, NSAttributedString *value);
