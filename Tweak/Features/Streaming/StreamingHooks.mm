@@ -142,15 +142,14 @@ static NSString *YTKACETargetQualityLabel(NSArray *formats, NSString *target) {
 
 static __weak id YTKACEQualityController;
 
-static void YTKACEApplyPreferredQuality(id controller) {
-    NSInteger index = YTKACEQualityIndex();
+static BOOL YTKACEApplyPreferredQuality(id controller, NSInteger index) {
     if (index == 0) {
-        return;
+        return NO;
     }
     id activeVideo = YTKACEValue(controller, @"activeVideo");
     id formats = YTKACEValue(activeVideo, @"selectableVideoFormats");
     if (![formats isKindOfClass:NSArray.class] || [formats count] == 0) {
-        return;
+        return NO;
     }
     NSString *label = YTKACETargetQualityLabel(formats, YTKACEQualityLabels()[index]);
     Class constraintClass = NSClassFromString(
@@ -160,17 +159,17 @@ static void YTKACEApplyPreferredQuality(id controller) {
     SEL setter = NSSelectorFromString(@"setVideoFormatConstraint:");
     if (label.length == 0 || constraintClass == Nil ||
         ![activeVideo respondsToSelector:setter]) {
-        return;
+        return NO;
     }
     id allocated = [constraintClass alloc];
     if (![allocated respondsToSelector:initializer]) {
-        return;
+        return NO;
     }
     id constraint = ((id (*)(id, SEL, NSInteger, NSInteger, id))objc_msgSend)(
         allocated, initializer, 3, 2, label);
-    if (constraint != nil) {
-        ((void (*)(id, SEL, id))objc_msgSend)(activeVideo, setter, constraint);
-    }
+    if (constraint == nil) return NO;
+    ((void (*)(id, SEL, id))objc_msgSend)(activeVideo, setter, constraint);
+    return YES;
 }
 
 BOOL YTKACEPlayerIsShorts(id player) {
@@ -187,6 +186,27 @@ BOOL YTKACEPlayerIsShorts(id player) {
     return NO;
 }
 
+static char YTKACEInitialQualityRequestKey;
+
+static void YTKACETryInitialQuality(id controller, id video, NSObject *request, NSUInteger attempt) {
+    if (controller == nil || objc_getAssociatedObject(controller, &YTKACEInitialQualityRequestKey) != request) return;
+    id currentVideo = YTKACEValue(controller, @"activeVideo");
+    if (video != nil && currentVideo != video) return;
+
+    NSInteger index = YTKACEQualityIndex();
+    if (index == 0 || YTKACEApplyPreferredQuality(controller, index)) return;
+
+    // Some playback paths populate selectable formats after the load callback.
+    // Try as soon as possible, then briefly wait for formats if they are missing.
+    static const NSTimeInterval retryDelays[] = {0.05, 0.10, 0.20, 0.40, 0.50};
+    if (attempt >= sizeof(retryDelays) / sizeof(retryDelays[0])) return;
+    __weak id weakController = controller;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(retryDelays[attempt] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        YTKACETryInitialQuality(weakController, currentVideo ?: video, request, attempt + 1);
+    });
+}
+
 static void YTKACEDidLoadContentPlaybackData(id receiver,
                                               SEL selector,
                                               id playbackController,
@@ -195,19 +215,17 @@ static void YTKACEDidLoadContentPlaybackData(id receiver,
         ((void (*)(id, SEL, id, id))OriginalDidLoadContentPlaybackData)(
             receiver, selector, playbackController, playbackData);
     }
-    if (playbackController == nil || playbackData == nil ||
-        YTKACEQualityIndex() == 0) {
-        return;
-    }
-    if (YTKACEPlayerIsShorts(receiver)) {
-        return;
-    }
+    NSObject *request = [NSObject new];
+    objc_setAssociatedObject(receiver, &YTKACEInitialQualityRequestKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (playbackController == nil || playbackData == nil || YTKACEPlayerIsShorts(receiver)) return;
+
     YTKACEQualityController = receiver;
     __weak id weakReceiver = receiver;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC),
-                   dispatch_get_main_queue(), ^{
-        YTKACEApplyPreferredQuality(weakReceiver);
-    });
+    void (^apply)(void) = ^{
+        YTKACETryInitialQuality(weakReceiver, nil, request, 0);
+    };
+    if (NSThread.isMainThread) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
 }
 
 // AirPlay or Low Power Mode changed during a video.
@@ -219,7 +237,7 @@ static void YTKACEQualityScenarioChanged(void) {
         BOOL first = lastIndex == -1;
         lastIndex = index;
         id controller = YTKACEQualityController;
-        if (!first && index != 0 && controller != nil) YTKACEApplyPreferredQuality(controller);
+        if (!first && index != 0 && controller != nil) YTKACEApplyPreferredQuality(controller, index);
     });
 }
 
