@@ -3,6 +3,7 @@
 #import "../../Runtime/Preferences.h"
 #import "../../UI/Assets.h"
 #import "../../UI/OverlayButtonHost.h"
+#import "../../UI/OverlayButtonLayout.h"
 #import "../Downloads/DownloadLog.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -161,6 +162,19 @@ static NSString *YTKACESpeedText(double rate) {
         return [NSString stringWithFormat:@"%.1fx", rate];
     }
     return [NSString stringWithFormat:@"%.2fx", rate];
+}
+
+static UIFont *YTKACEVerticalSpeedFont(void) {
+    static UIFont *font;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const CGFloat buttonWidth = 34.0;
+        UIFont *reference = [UIFont monospacedDigitSystemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        CGFloat width = [YTKACESpeedText(1.25) sizeWithAttributes:@{NSFontAttributeName: reference}].width;
+        CGFloat size = floor(reference.pointSize * MIN(1.0, buttonWidth / ceil(width)));
+        font = [reference fontWithSize:size];
+    });
+    return font;
 }
 
 UIImage *YTKACESpeedButtonImage(BOOL plus) {
@@ -923,9 +937,12 @@ void YTKACEInstallSpeedHooks(void) {
         }
         [value setImage:nil forState:UIControlStateNormal];
         [value setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        value.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        BOOL vertical = [YTKACEOverlayButtonZone(@"speed") isEqualToString:YTKACEOverlayZoneLeft];
+        value.titleLabel.font = vertical ? YTKACEVerticalSpeedFont() :
+            [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
         value.titleLabel.numberOfLines = 1;
-        value.titleLabel.adjustsFontSizeToFitWidth = YES;
+        value.titleLabel.adjustsFontSizeToFitWidth = !vertical;
+        value.titleLabel.lineBreakMode = NSLineBreakByClipping;
         value.titleLabel.minimumScaleFactor = 0.65;
         BOOL hidden = !YTKACEFeatureEnabled(YTKACESpeedKey);
         minus.hidden = hidden || YTKACESpeedMenuStyle();
