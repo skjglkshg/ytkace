@@ -860,6 +860,32 @@ static void YTKACEMoveNativeTopItem(UIView *item, UIView *container, NSArray<UIV
     [UIView performWithoutAnimation:^{ item.frame = frame; }];
 }
 
+static void YTKACESizeNativeTopIcon(UIButton *button, BOOL isGear) {
+    UIImage *icon = [button imageForState:UIControlStateNormal];
+    const CGFloat edge = MAX(icon.size.width, icon.size.height);
+    if (edge <= 0.0) return;
+
+    // Leave the button frame and hit target alone. The settings gear needs a
+    // larger canvas than the generic small-icon treatment to match PiP.
+    const CGFloat target = isGear ? 24.0 : 16.0;
+    if (isGear ? fabs(edge - target) < 0.5 : edge <= 17.0) return;
+
+    static char sourceKey, resultKey;
+    UIImage *resized = objc_getAssociatedObject(button, &resultKey);
+    if (objc_getAssociatedObject(button, &sourceKey) != icon || resized == nil) {
+        CGFloat ratio = target / edge;
+        CGSize size = CGSizeMake(icon.size.width * ratio, icon.size.height * ratio);
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+        resized = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+            [icon drawInRect:(CGRect){CGPointZero, size}];
+        }];
+        resized = [resized imageWithRenderingMode:icon.renderingMode];
+        objc_setAssociatedObject(button, &sourceKey, icon, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, &resultKey, resized, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [button setImage:resized forState:UIControlStateNormal];
+}
+
 // With some of YTKACE's top buttons saved between YouTube's, YouTube's are
 // spaced out to leave a slot for each, and the slots are kept on the row for
 // YTKACELayoutTopStack.
@@ -896,17 +922,7 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
             return;
         }
         if ([view isKindOfClass:UIButton.class]) {
-            UIButton *button = (UIButton *)view;
-            UIImage *icon = [button imageForState:UIControlStateNormal];
-            if (icon && MAX(icon.size.width, icon.size.height) > 17) {
-                CGFloat ratio = 16.0 / MAX(icon.size.width, icon.size.height);
-                CGSize size = CGSizeMake(icon.size.width * ratio, icon.size.height * ratio);
-                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
-                UIImage *small = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
-                    [icon drawInRect:(CGRect){CGPointZero, size}];
-                }];
-                [button setImage:[small imageWithRenderingMode:icon.renderingMode] forState:UIControlStateNormal];
-            }
+            YTKACESizeNativeTopIcon((UIButton *)view, [name isEqualToString:@"gear"]);
         }
         items[name] = item;
     }
