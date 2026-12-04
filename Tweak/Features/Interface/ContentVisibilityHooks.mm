@@ -5,6 +5,7 @@
 #import "AiSList.h"
 
 #import <UIKit/UIKit.h>
+#import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
@@ -440,9 +441,10 @@ static NSString *YTKACEPreferenceForIconName(NSString *name) {
     return nil;
 }
 
-// Icon names of the ELM image nodes inside a view, closest first.
-static NSArray<NSString *> *YTKACEIconNamesInView(UIView *view) {
-    if (view == nil || OriginalLocalImage == NULL) return @[];
+// ELM images may be layer-backed, so walk Texture nodes as well as UIViews.
+static NSArray *YTKACEImageNodesInView(UIView *view) {
+    Class imageClass = NSClassFromString(@"ELMImageNode");
+    if (view == nil || imageClass == Nil) return @[];
     SEL nodeSelector = NSSelectorFromString(@"asyncdisplaykit_node");
     id root = nil;
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:view];
@@ -456,18 +458,27 @@ static NSArray<NSString *> *YTKACEIconNamesInView(UIView *view) {
     }
     if (root == nil) return @[];
     SEL subnodesSelector = NSSelectorFromString(@"subnodes");
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableArray *images = [NSMutableArray array];
     NSMutableArray *pending = [NSMutableArray arrayWithObject:root];
     NSUInteger visited = 0;
     while (pending.count != 0 && visited < 48) {
         id node = pending.firstObject;
         [pending removeObjectAtIndex:0];
         visited++;
-        NSString *name = objc_getAssociatedObject(node, YTKACEIconNameAssociation);
-        if (name.length != 0) [names addObject:name];
+        if ([node isKindOfClass:imageClass]) [images addObject:node];
         if (![node respondsToSelector:subnodesSelector]) continue;
         NSArray *subnodes = ((id (*)(id, SEL))objc_msgSend)(node, subnodesSelector);
         if ([subnodes isKindOfClass:NSArray.class]) [pending addObjectsFromArray:subnodes];
+    }
+    return images;
+}
+
+static NSArray<NSString *> *YTKACEIconNamesInView(UIView *view) {
+    if (OriginalLocalImage == NULL) return @[];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (id node in YTKACEImageNodesInView(view)) {
+        NSString *name = objc_getAssociatedObject(node, YTKACEIconNameAssociation);
+        if (name.length != 0) [names addObject:name];
     }
     return names;
 }
@@ -1221,6 +1232,41 @@ static NSString *YTKACEBarSlotPreference(UIView *slot) {
     return nil;
 }
 
+static void YTKACECenterFixedDownloadIcon(UIView *slot) {
+    NSArray *images = YTKACEImageNodesInView(slot);
+    id glyph = nil;
+    for (id node in images) {
+        NSString *icon = objc_getAssociatedObject(node, YTKACEIconNameAssociation);
+        if ([YTKACEPreferenceForIconName(icon) isEqualToString:@"YTKACE.Preference.ActionBar.DownloadHidden"]) {
+            glyph = node;
+            break;
+        }
+    }
+    // A promoted icon-only Download can have no resource name on some
+    // versions. Its sole image is still unambiguous.
+    if (!glyph && images.count == 1) glyph = images.firstObject;
+    SEL loaded = NSSelectorFromString(@"isNodeLoaded");
+    if (![glyph respondsToSelector:loaded] || !((BOOL (*)(id, SEL))objc_msgSend)(glyph, loaded)) return;
+    CALayer *layer = YTKACEActionNodeGet(glyph, @"layer");
+    CGRect bounds = layer.bounds;
+    if (CGRectIsEmpty(bounds) || CGRectGetWidth(bounds) >= CGRectGetWidth(slot.bounds)) return;
+    CALayer *parent = layer.superlayer;
+    CALayer *ancestor = parent;
+    while (ancestor && ancestor != slot.layer) ancestor = ancestor.superlayer;
+    if (!ancestor) return;
+    CGPoint centerInSlot = [layer convertPoint:CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds))
+                                       toLayer:slot.layer];
+    const CGFloat offset = CGRectGetMidX(slot.bounds) - centerInSlot.x;
+    if (!isfinite(offset) || fabs(offset) < 0.5) return;
+    CGPoint current = [slot.layer convertPoint:centerInSlot toLayer:parent];
+    centerInSlot.x += offset;
+    CGPoint desired = [slot.layer convertPoint:centerInSlot toLayer:parent];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.position = CGPointMake(layer.position.x + desired.x - current.x, layer.position.y);
+    [CATransaction commit];
+}
+
 static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
     if (OriginalFixedBarLayout != NULL) {
         ((void (*)(id, SEL))OriginalFixedBarLayout)(receiver, selector);
@@ -1329,6 +1375,9 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
         frame.origin.x = x;
         x += naturalSlot;
         slot.frame = frame;
+        if ([[names objectForKey:slot] isEqualToString:@"Download"]) {
+            YTKACECenterFixedDownloadIcon(slot);
+        }
     }
 
     static NSTimeInterval lastLog = 0.0;
