@@ -889,6 +889,7 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
         ((void (*)(id, SEL))OriginalASCollectionViewLayout)(receiver, selector);
     }
     if (receiver.window == nil) return;
+    YTKACEApplyLiveChatRows(receiver);
     CGFloat height = CGRectGetHeight(receiver.bounds);
     if (height < 36.0 || height > 68.0) return;
     static BOOL notedChips;
@@ -1165,6 +1166,7 @@ static NSUInteger YTKACESizableChildCount(UIView *view) {
 }
 
 static void YTKACEActionCellPrepareForReuse(UIView *receiver, SEL selector) {
+    YTKACERestoreLiveChatRow(receiver);
     if ([objc_getAssociatedObject(receiver, YTKACEHostCellAssociation) boolValue]) {
         objc_setAssociatedObject(receiver, YTKACEHostCellAssociation, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
