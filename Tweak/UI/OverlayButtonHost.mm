@@ -19,6 +19,8 @@ static IMP OriginalControlsSetHidden;
 static IMP OriginalPlayerBarHitTest;
 static IMP OriginalPlayerBarScrubStart;
 static IMP OriginalPlayerBarScrubEnd;
+static IMP OriginalPlayerBarShouldShowTitle;
+static IMP OriginalPlayerBarUpdateTitleVisibility;
 static char YTKACEScrubbingOverlayKey;
 static NSHashTable<UIStackView *> *YTKACEBottomStacks;
 static NSHashTable<UIStackView *> *YTKACEFullscreenStacks;
@@ -1501,44 +1503,40 @@ static BOOL YTKACEIsInThisVideoTitle(NSString *title) {
         [trimmed caseInsensitiveCompare:@"In this video"] == NSOrderedSame;
 }
 
-static NSString *YTKACEPlayerChipTitle(UIView *view) {
-    if ([view isKindOfClass:UIButton.class]) {
-        UIButton *button = (UIButton *)view;
-        NSString *title = button.currentAttributedTitle.string ?: button.currentTitle;
-        if (title.length != 0) return title;
+// The player bar owns the title label, chevron and tap view separately.
+static BOOL YTKACEHideTranscriptShortcut(UIView *bar) {
+    if (!YTKACEMasterEnabled()) return NO;
+
+    SEL titleSelector = NSSelectorFromString(@"currentTimeTitleString");
+    if (![bar respondsToSelector:titleSelector]) return NO;
+    id title = ((id (*)(id, SEL))objc_msgSend)(bar, titleSelector);
+    if (![title isKindOfClass:NSString.class] || !YTKACEIsInThisVideoTitle(title)) return NO;
+
+    // A creator can give a real chapter or timestamp the same title.
+    SEL markerTitleSelector = @selector(title);
+    const char *markerFields[] = {"_chapters", "_timestampMarkers"};
+    for (const char *field : markerFields) {
+        Ivar ivar = class_getInstanceVariable(bar.class, field);
+        if (ivar == NULL || ivar_getTypeEncoding(ivar)[0] != '@') continue;
+        id markers = object_getIvar(bar, ivar);
+        if (![markers isKindOfClass:NSArray.class]) continue;
+        for (id marker in markers) {
+            if (![marker respondsToSelector:markerTitleSelector]) continue;
+            id markerTitle = ((id (*)(id, SEL))objc_msgSend)(marker, markerTitleSelector);
+            if ([markerTitle isKindOfClass:NSString.class] && YTKACEIsInThisVideoTitle(markerTitle)) return NO;
+        }
     }
-    if ([view isKindOfClass:UILabel.class]) return ((UILabel *)view).text;
-    if ([view.layer isKindOfClass:CATextLayer.class]) {
-        id text = ((CATextLayer *)view.layer).string;
-        if ([text isKindOfClass:NSString.class]) return text;
-        if ([text isKindOfClass:NSAttributedString.class]) return [text string];
-    }
-    for (UIView *child in view.subviews) {
-        NSString *title = YTKACEPlayerChipTitle(child);
-        if (title.length != 0) return title;
-    }
-    return nil;
+    return YES;
 }
 
-static void YTKACEUpdateTranscriptShortcut(UIControl *button) {
-    static char previousHiddenKey;
-    NSNumber *previous = objc_getAssociatedObject(button, &previousHiddenKey);
-    BOOL inChapterSlot = [button.accessibilityIdentifier isEqualToString:@"id.player.current.chapter.title.view"] ||
-        PlayerAncestor(button, @"YTInlinePlayerBarContainerView");
-    BOOL hide = NO;
-    if (inChapterSlot && YTKACEMasterEnabled()) {
-        NSString *title = YTKACEPlayerChipTitle(button);
-        hide = YTKACEIsInThisVideoTitle(title.length != 0 ? title : button.accessibilityLabel);
-    }
-    if (hide) {
-        if (previous == nil) {
-            objc_setAssociatedObject(button, &previousHiddenKey, @(button.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        button.hidden = YES;
-    } else if (previous != nil) {
-        objc_setAssociatedObject(button, &previousHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        button.hidden = previous.boolValue;
-    }
+static BOOL YTKACEPlayerBarShouldShowTitle(UIView *bar, SEL selector) {
+    return !YTKACEHideTranscriptShortcut(bar) &&
+        ((BOOL (*)(id, SEL))OriginalPlayerBarShouldShowTitle)(bar, selector);
+}
+
+static void YTKACEPlayerBarUpdateTitleVisibility(UIView *bar, SEL selector, BOOL show) {
+    ((void (*)(id, SEL, BOOL))OriginalPlayerBarUpdateTitleVisibility)(
+        bar, selector, show && !YTKACEHideTranscriptShortcut(bar));
 }
 
 static void UpdateChapter(UIControl *button) {
@@ -1570,16 +1568,10 @@ static BOOL LiveBadge(UIButton *button) {
 
 void YTKACEApplyPlayerChips(UIView *view) {
     NSString *name = NSStringFromClass(view.class);
-    if ([name isEqualToString:@"YTLightweightQTMButton"]) {
-        YTKACEUpdateTranscriptShortcut((UIControl *)view);
-        UpdateChapter((UIControl *)view);
-    }
+    if ([name isEqualToString:@"YTLightweightQTMButton"]) UpdateChapter((UIControl *)view);
     else if ([name isEqualToString:@"WatchTimestampView"] || [name isEqualToString:@"YTEnterExitFullscreenButtonView"] ||
              ([view.accessibilityIdentifier isEqualToString:@"id.livechat.fullscreen_entrypoint"] && PlayerAncestor(view, @"YCHLiveChatFullscreenOverlayView"))) SoleGlassChild(view).hidden = YES;
-    else if ([name isEqualToString:@"YTQTMButton"]) {
-        YTKACEUpdateTranscriptShortcut((UIControl *)view);
-        if (LiveBadge((UIButton *)view)) SoleGlassChild(view).hidden = ![(UIControl *)view isHighlighted];
-    }
+    else if ([name isEqualToString:@"YTQTMButton"] && LiveBadge((UIButton *)view)) SoleGlassChild(view).hidden = ![(UIControl *)view isHighlighted];
     else if ([name isEqualToString:@"YTMutedPlaybackButtonView"] && [view.superview isKindOfClass:NSClassFromString(@"YTWatchPlayerControlsRightIcons")]) view.hidden = YES;
     for (UIView *child in view.subviews) YTKACEApplyPlayerChips(child);
 }
@@ -1670,6 +1662,10 @@ void YTKACERegisterOverlayConfigurator(NSString *identifier,
                               (IMP)YTKACEPlayerBarScrubStart, &OriginalPlayerBarScrubStart);
     YTKACEInstallInstanceHook(@"YTInlinePlayerBarContainerView", @"didEndScrubbing",
                               (IMP)YTKACEPlayerBarScrubEnd, &OriginalPlayerBarScrubEnd);
+    YTKACEInstallInstanceHook(@"YTInlinePlayerBarContainerView", @"shouldShowCurrentTitleLabel",
+                              (IMP)YTKACEPlayerBarShouldShowTitle, &OriginalPlayerBarShouldShowTitle);
+    YTKACEInstallInstanceHook(@"YTInlinePlayerBarContainerView", @"updateCurrentTimeTitleViewsHiddenWithShouldShow:",
+                              (IMP)YTKACEPlayerBarUpdateTitleVisibility, &OriginalPlayerBarUpdateTitleVisibility);
     YTKACEInstallInstanceHook(@"YTQTMButton", @"setHighlighted:", (IMP)LiveHighlight, &liveHighlight);
     YTKACEInstallInstanceHook(@"YTLightweightQTMButton", @"setHighlighted:", (IMP)ChapterHighlight, &chapterHighlight);
     YTKACEInstallInstanceHook(@"YTMainAppControlsOverlayView",
