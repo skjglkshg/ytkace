@@ -4,6 +4,7 @@
 #import "../Interface/NavigationVisibility.h"
 
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEOLEDOriginals;
@@ -11,6 +12,10 @@ static IMP OriginalQualitySheetDidAppear;
 static IMP OriginalLiveChatDidLayout;
 static IMP OriginalAppTraitChanged;
 static IMP OriginalAppStatusBarStyle;
+static IMP OriginalWatchLayerLayout;
+static IMP OriginalFullscreenAmbient;
+static IMP OriginalFullscreenRotationAmbient;
+static char YTKACEOLEDStatusBarLayerKey;
 
 static NSValue *YTKACEOLEDValue(IMP implementation) {
     return [NSValue value:&implementation withObjCType:@encode(IMP)];
@@ -52,6 +57,73 @@ static UIColor *YTKACEOLEDColor(id receiver, SEL selector) {
             resolvedColorWithTraitCollection:traits]
             : [current resolvedColorWithTraitCollection:traits];
     }];
+}
+
+static BOOL YTKACEOLEDWatchFlag(UIView *view, SEL selector) {
+    return [view respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(view, selector);
+}
+
+static BOOL YTKACEOLEDLandscape(UIView *view) {
+    UIWindow *window = view.window;
+    UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+    if (orientation == UIInterfaceOrientationUnknown) {
+        return CGRectGetWidth(window.bounds) > CGRectGetHeight(window.bounds);
+    }
+    return UIInterfaceOrientationIsLandscape(orientation);
+}
+
+static BOOL YTKACEOLEDUseBlackFullscreenBackdrop(UIView *watch) {
+    return YTKACEOLEDActive(watch.traitCollection) && YTKACEOLEDLandscape(watch) &&
+        YTKACEOLEDWatchFlag(watch, NSSelectorFromString(@"isFullscreen"));
+}
+
+static BOOL YTKACEOLEDFullscreenAmbient(UIView *watch, SEL selector) {
+    return !YTKACEOLEDUseBlackFullscreenBackdrop(watch) &&
+        ((BOOL (*)(id, SEL))OriginalFullscreenAmbient)(watch, selector);
+}
+
+static BOOL YTKACEOLEDFullscreenRotationAmbient(UIView *watch, SEL selector) {
+    return !YTKACEOLEDUseBlackFullscreenBackdrop(watch) &&
+        ((BOOL (*)(id, SEL))OriginalFullscreenRotationAmbient)(watch, selector);
+}
+
+static void YTKACEOLEDWatchLayerLayout(UIView *watch, SEL selector) {
+    ((void (*)(id, SEL))OriginalWatchLayerLayout)(watch, selector);
+    CALayer *backdrop = objc_getAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey);
+
+    UIView *statusBar = nil;
+    SEL statusBarSelector = NSSelectorFromString(@"statusBarView");
+    if (YTKACEOLEDActive(watch.traitCollection) && watch.window != nil &&
+        !YTKACEOLEDLandscape(watch) &&
+        YTKACEOLEDWatchFlag(watch, NSSelectorFromString(@"isExpanded")) &&
+        [watch respondsToSelector:statusBarSelector]) {
+        id view = ((id (*)(id, SEL))objc_msgSend)(watch, statusBarSelector);
+        if ([view isKindOfClass:UIView.class]) statusBar = view;
+    }
+
+    if (statusBar == nil || CGRectIsEmpty(statusBar.bounds)) {
+        if (backdrop != nil) {
+            [backdrop removeFromSuperlayer];
+            objc_setAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    // YouTube can place a cinematic snapshot inside this strip during rotation.
+    // The black layer sits above that snapshot, behind the system status items.
+    if (backdrop == nil) {
+        backdrop = [CALayer layer];
+        backdrop.backgroundColor = UIColor.blackColor.CGColor;
+        backdrop.zPosition = 1.0;
+        objc_setAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey, backdrop,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    backdrop.frame = statusBar.bounds;
+    if (backdrop.superlayer != statusBar.layer) [statusBar.layer addSublayer:backdrop];
+    [CATransaction commit];
 }
 
 static void YTKACERefreshStatusBars(UIViewController *controller) {
@@ -382,6 +454,14 @@ void YTKACEInstallOLEDHooks(void) {
         YTKACEInstallColorHook(@"YTCommonColorPalette", selector, YES);
     }
 
+    // YouTube paints the fullscreen player backdrop pure black when these
+    // ambient modes are inactive, including the padding outside the picture.
+    YTKACEInstallInstanceHook(@"YTWatchView", @"isFullScreenAmbientModeActive",
+                              (IMP)YTKACEOLEDFullscreenAmbient, &OriginalFullscreenAmbient);
+    YTKACEInstallInstanceHook(@"YTWatchView", @"isFullScreenAmbientModeActiveForRotationEverywhere",
+                              (IMP)YTKACEOLEDFullscreenRotationAmbient, &OriginalFullscreenRotationAmbient);
+    YTKACEInstallInstanceHook(@"YTWatchLayerView", @"layoutSubviews",
+                              (IMP)YTKACEOLEDWatchLayerLayout, &OriginalWatchLayerLayout);
     YTKACEInstallInstanceHook(@"YCHAsyncLiveChatCollectionViewController",
                               @"viewDidLayoutSubviews",
                               (IMP)YTKACELiveChatDidLayout,
