@@ -33,79 +33,16 @@ static void YTKACEStartupBlacken(UIView *view) {
     }
 }
 
-static UIUserInterfaceStyle YTKACEStoredStartupStyle(void) {
-    // Read the preference from the same store used by YouTube's General settings.
-    id delegate = UIApplication.sharedApplication.delegate;
-    Ivar field = class_getInstanceVariable([delegate class], "_userDefaults");
-    id defaults = field != NULL && ivar_getTypeEncoding(field)[0] == '@'
-        ? object_getIvar(delegate, field) : nil;
-    SEL selector = @selector(appThemeSetting);
-    NSInteger setting = [defaults respondsToSelector:selector]
-        ? ((NSInteger (*)(id, SEL))objc_msgSend)(defaults, selector)
-        : [NSUserDefaults.standardUserDefaults integerForKey:@"app_theme_setting_v3"];
-    switch (setting) {
-        case 2: return UIUserInterfaceStyleLight;
-        case 3: return UIUserInterfaceStyleDark;
-        default: return UIUserInterfaceStyleUnspecified;
-    }
-}
-
-static void YTKACEApplyStartupAppearance(UIViewController *controller) {
-    UIUserInterfaceStyle overrideStyle = YTKACEStoredStartupStyle();
-    if (overrideStyle != UIUserInterfaceStyleUnspecified &&
-        controller.overrideUserInterfaceStyle != overrideStyle) {
-        controller.overrideUserInterfaceStyle = overrideStyle;
-        [controller setNeedsStatusBarAppearanceUpdate];
-    }
-
-    UITraitCollection *traits = overrideStyle == UIUserInterfaceStyleUnspecified
-        ? controller.traitCollection
-        : [UITraitCollection traitCollectionWithUserInterfaceStyle:overrideStyle];
-    BOOL oled = YTKACEOLEDActive(traits);
-    if (!oled && overrideStyle == UIUserInterfaceStyleUnspecified) return;
-
-    // LaunchCairo uses systemGray6Color for both its light and dark backgrounds.
-    UIColor *background = oled ? UIColor.blackColor
-        : [UIColor.systemGray6Color resolvedColorWithTraitCollection:traits];
-    controller.view.backgroundColor = background;
-    if (oled) YTKACEStartupBlacken(controller.view);
-
-    SEL windowSelector = @selector(startupAnimationWindow);
-    if ([controller respondsToSelector:windowSelector]) {
-        UIWindow *window = ((id (*)(id, SEL))objc_msgSend)(controller, windowSelector);
-        if ([window isKindOfClass:UIWindow.class] && window.rootViewController == controller) {
-            window.backgroundColor = background;
-        }
-    }
-}
-
-static void YTKACEStartupViewDidLoad(UIViewController *receiver, SEL selector) {
+static void YTKACEStartupViewDidLoad(UIViewController *receiver,
+                                     SEL selector) {
     IMP original = YTKACEStartupOriginal(receiver, selector);
-    if (original != NULL) ((void (*)(id, SEL))original)(receiver, selector);
-    YTKACEApplyStartupAppearance(receiver);
-}
-
-static void YTKACEStartupCopyLaunchBackground(UIViewController *receiver, SEL selector) {
-    IMP original = YTKACEStartupOriginal(receiver, selector);
-    if (original != NULL) ((void (*)(id, SEL))original)(receiver, selector);
-    YTKACEApplyStartupAppearance(receiver);
-}
-
-static void YTKACEStartupViewWillAppear(UIViewController *receiver, SEL selector, BOOL animated) {
-    IMP original = YTKACEStartupOriginal(receiver, selector);
-    if (original != NULL) ((void (*)(id, SEL, BOOL))original)(receiver, selector, animated);
-    YTKACEApplyStartupAppearance(receiver);
-}
-
-static NSInteger YTKACEStartupStatusBarStyle(UIViewController *receiver, SEL selector) {
-    switch (YTKACEStoredStartupStyle()) {
-        case UIUserInterfaceStyleLight: return UIStatusBarStyleDarkContent;
-        case UIUserInterfaceStyleDark: return UIStatusBarStyleLightContent;
-        default: {
-            IMP original = YTKACEStartupOriginal(receiver, selector);
-            return original != NULL ? ((NSInteger (*)(id, SEL))original)(receiver, selector)
-                : UIStatusBarStyleDefault;
-        }
+    if (original != NULL) {
+        ((void (*)(id, SEL))original)(receiver, selector);
+    }
+    if (YTKACEOLEDActive(receiver.traitCollection)) {
+        receiver.view.backgroundColor = UIColor.blackColor;
+        YTKACEStartupBlacken(receiver.view);
+        receiver.view.window.backgroundColor = UIColor.blackColor;
     }
 }
 
@@ -135,7 +72,11 @@ static void YTKACEStartupViewDidAppear(UIViewController *receiver,
     if (original != NULL) {
         ((void (*)(id, SEL, BOOL))original)(receiver, selector, animated);
     }
-    YTKACEApplyStartupAppearance(receiver);
+    if (YTKACEOLEDActive(receiver.traitCollection)) {
+        receiver.view.backgroundColor = UIColor.blackColor;
+        YTKACEStartupBlacken(receiver.view);
+        receiver.view.window.backgroundColor = UIColor.blackColor;
+    }
     if (YTKACEFeatureEnabled(@"YTKACE.Preference.Appearance.LaunchAnimationDisabled")) {
         dispatch_async(dispatch_get_main_queue(), ^{
             YTKACEFinishStartup(receiver);
@@ -163,20 +104,12 @@ void YTKACEInstallStartupHooks(void) {
         YTKACEStartupOriginals = [NSMutableDictionary dictionary];
     });
 
-    YTKACEInstallStartupHook(@"YTStartupAnimationViewController",
-                             @"copyLaunchStoryboardBackgroundColor",
-                             (IMP)YTKACEStartupCopyLaunchBackground);
     for (NSString *className in @[
         @"YTStartupAnimationViewController",
-        @"YTRiveStartupAnimationViewController",
-        @"YTRiveStartupAnimationViewControllerV2"
+        @"YTRiveStartupAnimationViewController"
     ]) {
         YTKACEInstallStartupHook(className, @"viewDidLoad",
                                  (IMP)YTKACEStartupViewDidLoad);
-        YTKACEInstallStartupHook(className, @"viewWillAppear:",
-                                 (IMP)YTKACEStartupViewWillAppear);
-        YTKACEInstallStartupHook(className, @"preferredStatusBarStyle",
-                                 (IMP)YTKACEStartupStatusBarStyle);
         YTKACEInstallStartupHook(className, @"viewDidAppear:",
                                  (IMP)YTKACEStartupViewDidAppear);
     }
