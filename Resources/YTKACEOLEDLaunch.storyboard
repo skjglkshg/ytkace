@@ -16,7 +16,7 @@
                         <rect key="frame" x="0" y="0" width="393" height="852"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <imageView contentMode="scaleAspectFit" image="LaunchImageStoryboardCairo.png"
+                            <imageView contentMode="scaleAspectFit" image="YTKACELaunchLogo.png"
                                 translatesAutoresizingMaskIntoConstraints="NO" id="YTK-LA-IMG">
                                 <rect key="frame" x="139" y="386" width="115" height="80"/>
                                 <constraints>
@@ -40,6 +40,6 @@
         </scene>
     </scenes>
     <resources>
-        <image name="LaunchImageStoryboardCairo.png" width="115" height="80"/>
+        <image name="YTKACELaunchLogo.png" width="115" height="80"/>
     </resources>
 </document>
