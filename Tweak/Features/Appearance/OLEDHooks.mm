@@ -10,7 +10,7 @@
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEOLEDOriginals;
 static IMP OriginalQualitySheetDidAppear;
 static IMP OriginalLiveChatDidLayout;
-static IMP OriginalFeedHeaderDidLayout;
+static IMP OriginalFeedBackdropUpdateBackground;
 static IMP OriginalFeedHeaderUpdateBackground;
 static IMP OriginalSubscriptionsHeaderDidLayout;
 static IMP OriginalSubscriptionsAvatarsDidLayout;
@@ -326,59 +326,42 @@ static void YTKACEApplyOLEDBackground(UIView *view, BOOL active, BOOL surface) {
     }
 }
 
-static void YTKACEFeedHeaderDidLayout(UIView *combo, SEL selector) {
-    ((void (*)(id, SEL))OriginalFeedHeaderDidLayout)(combo, selector);
-    SEL headerSelector = NSSelectorFromString(@"headerView");
-    if (![combo respondsToSelector:headerSelector]) return;
-    UIView *header = ((id (*)(id, SEL))objc_msgSend)(combo, headerSelector);
-    if ([header isKindOfClass:UIView.class]) {
-        // The header includes the status area and sits above the feed's blur.
-        YTKACEApplyOLEDBackground(header, YTKACEOLEDActive(header.traitCollection), YES);
+static UIView *YTKACEOLEDViewIvar(UIView *owner, const char *name) {
+    Ivar field = class_getInstanceVariable(owner.class, name);
+    id value = field && ivar_getTypeEncoding(field)[0] == '@'
+        ? object_getIvar(owner, field) : nil;
+    return [value isKindOfClass:UIView.class] ? value : nil;
+}
+
+static void YTKACEBlackenFeedHeaderTint(UIView *view) {
+    if (view == nil || !YTKACEOLEDActive(view.traitCollection)) return;
+    UIColor *color = [view.backgroundColor resolvedColorWithTraitCollection:view.traitCollection];
+    CGFloat red, green, blue, alpha;
+    if (![color getRed:&red green:&green blue:&blue alpha:&alpha] || alpha <= 0.0) return;
+    CGFloat lightest = MAX(red, MAX(green, blue));
+    CGFloat darkest = MIN(red, MIN(green, blue));
+    if (lightest > 0.0 && lightest <= 0.30 && lightest - darkest <= 0.02) {
+        view.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:alpha];
     }
+}
+
+static void YTKACEFeedBackdropUpdateBackground(UIView *combo, SEL selector) {
+    ((void (*)(id, SEL))OriginalFeedBackdropUpdateBackground)(combo, selector);
+    // The tint sits behind the header. YouTube animates its opacity and mask.
+    YTKACEBlackenFeedHeaderTint(YTKACEOLEDViewIvar(combo, "_blurOpacityView"));
 }
 
 static void YTKACEFeedHeaderUpdateBackground(UIView *header, SEL selector) {
     ((void (*)(id, SEL))OriginalFeedHeaderUpdateBackground)(header, selector);
-    Class comboClass = NSClassFromString(@"YTHeaderContentComboView");
-    UIView *host = header.superview;
-    while (host && ![host isKindOfClass:comboClass]) host = host.superview;
-    YTKACEApplyOLEDBackground(header, host != nil && YTKACEOLEDActive(header.traitCollection), YES);
-}
-
-static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
-    ((void (*)(id, SEL))OriginalSubscriptionsHeaderDidLayout)(header, selector);
-    BOOL active = YTKACEOLEDActive(header.traitCollection);
-    YTKACEApplyOLEDBackground(header, active, YES);
-    // The avatar and filter rows can supply their own full-width backgrounds.
-    for (UIView *row in header.subviews) {
-        if (![row isKindOfClass:UIControl.class] &&
-            CGRectGetWidth(row.bounds) >= CGRectGetWidth(header.bounds) * 0.9) {
-            YTKACEApplyOLEDBackground(row, active, NO);
-        }
-    }
-}
-
-static void YTKACESubscriptionsAvatarsDidLayout(UIView *row, SEL selector) {
-    ((void (*)(id, SEL))OriginalSubscriptionsAvatarsDidLayout)(row, selector);
-    YTKACEApplyOLEDBackground(row, YTKACEOLEDActive(row.traitCollection), YES);
-}
-
-static void YTKACESubscriptionsDrawerDidLayout(UIView *drawer, SEL selector) {
-    ((void (*)(id, SEL))OriginalSubscriptionsDrawerDidLayout)(drawer, selector);
-    SEL panelSelector = NSSelectorFromString(@"panelView");
-    if (![drawer respondsToSelector:panelSelector]) return;
-    UIView *panel = ((id (*)(id, SEL))objc_msgSend)(drawer, panelSelector);
-    if (![panel isKindOfClass:UIView.class]) return;
-    BOOL active = YTKACEOLEDActive(drawer.traitCollection) &&
-        YTKACEOLEDViewFlag(drawer, NSSelectorFromString(@"isMySubsAvatarRowV2Enabled"));
-    YTKACEApplyOLEDBackground(panel, active, YES);
+    // In the frosted style the header's own background is clear.
+    YTKACEBlackenFeedHeaderTint(header);
 }
 
 static char YTKACELiveChatCollectionKey;
-static char YTKACELiveChatRowColorsKey;
+static char YTKACEDarkStripLayerColorsKey;
 
-void YTKACERestoreLiveChatRow(UIView *row) {
-    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(row, &YTKACELiveChatRowColorsKey);
+static void YTKACERestoreDarkStripLayers(UIView *row) {
+    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(row, &YTKACEDarkStripLayerColorsKey);
     if (colors == nil) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -389,15 +372,14 @@ void YTKACERestoreLiveChatRow(UIView *row) {
         }
     }
     [CATransaction commit];
-    objc_setAssociatedObject(row, &YTKACELiveChatRowColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(row, &YTKACEDarkStripLayerColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void YTKACEApplyLiveChatRow(UICollectionViewCell *cell) {
-    // The message renderer can paint the row on a layer-backed Texture node.
-    // Match the wide background, keeping avatars, chips and colored messages.
+static void YTKACEApplyDarkStripLayers(UIView *cell) {
+    // Layer-backed renderers can paint the surface below the UIKit view.
     CGFloat minimumWidth = CGRectGetWidth(cell.bounds) * 0.9;
     if (minimumWidth <= 0.0) return;
-    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(cell, &YTKACELiveChatRowColorsKey);
+    NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(cell, &YTKACEDarkStripLayerColorsKey);
     NSMutableArray<CALayer *> *pending = [NSMutableArray arrayWithObject:cell.layer];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -416,12 +398,44 @@ static void YTKACEApplyLiveChatRow(UICollectionViewCell *cell) {
         if (lightest < 0.025 || lightest > 0.10 || lightest - darkest > 0.01) continue;
         if (colors == nil) {
             colors = [NSMapTable weakToStrongObjectsMapTable];
-            objc_setAssociatedObject(cell, &YTKACELiveChatRowColorsKey, colors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(cell, &YTKACEDarkStripLayerColorsKey, colors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         [colors setObject:original forKey:layer];
         layer.backgroundColor = UIColor.blackColor.CGColor;
     }
     [CATransaction commit];
+}
+
+void YTKACERestoreLiveChatRow(UIView *row) {
+    YTKACERestoreDarkStripLayers(row);
+}
+
+static void YTKACEApplySubscriptionsStrip(UIView *strip) {
+    if (strip == nil) return;
+    BOOL active = YTKACEOLEDActive(strip.traitCollection);
+    if (!active) YTKACERestoreDarkStripLayers(strip);
+    YTKACEApplyOLEDBackground(strip, active, YES);
+    if (active) YTKACEApplyDarkStripLayers(strip);
+}
+
+static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsHeaderDidLayout)(header, selector);
+    YTKACEApplySubscriptionsStrip(header);
+}
+
+static void YTKACESubscriptionsAvatarsDidLayout(UIView *row, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsAvatarsDidLayout)(row, selector);
+    // The legacy avatar list has a scroll view inside its outer row.
+    YTKACEApplyOLEDBackground(row, YTKACEOLEDActive(row.traitCollection), YES);
+    YTKACEApplySubscriptionsStrip(YTKACEOLEDViewIvar(row, "_scrollView"));
+}
+
+static void YTKACESubscriptionsDrawerDidLayout(UIView *drawer, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsDrawerDidLayout)(drawer, selector);
+    if (YTKACEOLEDViewFlag(drawer, @selector(isMySubsAvatarRowV2Enabled))) {
+        // The compact drawer embeds the avatar collection in this wrapper.
+        YTKACEApplySubscriptionsStrip(YTKACEOLEDViewIvar(drawer, "_panelWrapperView"));
+    }
 }
 
 void YTKACEApplyLiveChatRows(UICollectionView *collection) {
@@ -436,7 +450,7 @@ void YTKACEApplyLiveChatRows(UICollectionView *collection) {
 
     BOOL active = YTKACEOLEDActive(collection.traitCollection);
     for (UICollectionViewCell *cell in collection.visibleCells) {
-        if (active) YTKACEApplyLiveChatRow(cell);
+        if (active) YTKACEApplyDarkStripLayers(cell);
         else YTKACERestoreLiveChatRow(cell);
     }
 }
@@ -507,8 +521,8 @@ void YTKACEInstallOLEDHooks(void) {
         YTKACEInstallColorHook(@"YTCommonColorPalette", selector, YES);
     }
 
-    YTKACEInstallInstanceHook(@"YTHeaderContentComboView", @"layoutSubviews",
-                              (IMP)YTKACEFeedHeaderDidLayout, &OriginalFeedHeaderDidLayout);
+    YTKACEInstallInstanceHook(@"YTHeaderContentComboView", @"updateBackgroundColor",
+                              (IMP)YTKACEFeedBackdropUpdateBackground, &OriginalFeedBackdropUpdateBackground);
     YTKACEInstallInstanceHook(@"YTHeaderView", @"updateBackgroundColor",
                               (IMP)YTKACEFeedHeaderUpdateBackground, &OriginalFeedHeaderUpdateBackground);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"layoutSubviews",
