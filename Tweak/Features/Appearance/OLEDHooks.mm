@@ -2,6 +2,7 @@
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Preferences.h"
 #import "../Interface/NavigationVisibility.h"
+#import "../Downloads/DownloadLog.h"
 
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
@@ -356,6 +357,14 @@ static void YTKACEFeedHeaderUpdateBackground(UIView *header, SEL selector) {
     ((void (*)(id, SEL))OriginalFeedHeaderUpdateBackground)(header, selector);
     // In the frosted style the header's own background is clear.
     YTKACEBlackenFeedHeaderTint(header);
+    if (YTKACEDebugLogsEnabled() && header.window != nil) {
+        static char headerSeenKey;
+        if (objc_getAssociatedObject(header, &headerSeenKey) == nil) {
+            objc_setAssociatedObject(header, &headerSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEDebugLog(@"oled-home", @"native header class=%@ host=%@",
+                           NSStringFromClass(header.class), NSStringFromClass(header.superview.class));
+        }
+    }
 }
 
 // A short fade only blends the opaque top-of-feed background into the
@@ -373,6 +382,7 @@ static char YTKACEHomeHeaderBackdropKey;
     __weak UIView *_header;
     __weak UIScrollView *_scrollView;
     CALayer *_background;
+    NSInteger _loggedScrollPhase;
 }
 
 - (instancetype)initWithHeader:(UIView *)header scrollView:(UIScrollView *)scrollView {
@@ -403,6 +413,16 @@ static char YTKACEHomeHeaderBackdropKey;
     float opacity = YTKACEOLEDActive(header.traitCollection)
         ? (float)(1.0 - MIN(MAX(scrollDistance, 0.0) / fadeDistance, 1.0)) : 0.0f;
     CGRect frame = header.bounds;
+    if (YTKACEDebugLogsEnabled()) {
+        NSInteger phase = opacity >= 1.0f ? 1 : (opacity > 0.0f ? 2 : 3);
+        if (_loggedScrollPhase != phase) {
+            _loggedScrollPhase = phase;
+            YTKACEDebugLog(@"oled-home",
+                @"scroll offset=%.2f inset=%.2f backdrop=%.2f header=%@ headerAlpha=%.2f",
+                scrollView.contentOffset.y, scrollView.adjustedContentInset.top,
+                (double)opacity, NSStringFromCGRect(frame), header.alpha);
+        }
+    }
     if (_background.opacity == opacity && CGRectEqualToRect(_background.frame, frame)) return;
 
     [CATransaction begin];
@@ -428,33 +448,77 @@ static char YTKACEHomeHeaderBackdropKey;
 
 @end
 
-static BOOL YTKACEIsHomeHeader(UIView *combo) {
-    SEL parentSelector = @selector(parentResponder);
-    if (![combo respondsToSelector:parentSelector]) return NO;
-    id controller = ((id (*)(id, SEL))objc_msgSend)(combo, parentSelector);
-    SEL browseSelector = @selector(browseIdentifier);
-    if (![controller respondsToSelector:browseSelector]) return NO;
-    id identifier = ((id (*)(id, SEL))objc_msgSend)(controller, browseSelector);
-    return [identifier isKindOfClass:NSString.class] && [identifier isEqualToString:@"FEwhat_to_watch"];
+static id YTKACEHomeHeaderObject(id object, SEL selector) {
+    return [object respondsToSelector:selector]
+        ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
+}
+
+static id YTKACEHomeHeaderOwner(UIView *combo) {
+    id parent = YTKACEHomeHeaderObject(combo, @selector(parentResponder));
+    if ([YTKACEHomeHeaderObject(parent, @selector(browseIdentifier)) isKindOfClass:NSString.class]) {
+        return parent;
+    }
+    // The combo can already contain its header when the browse controller is
+    // installed. In that case the delegate still owns the current content.
+    id delegate = YTKACEHomeHeaderObject(combo, @selector(headerContentComboViewDelegate));
+    return YTKACEHomeHeaderObject(delegate, @selector(viewController)) ?: parent;
+}
+
+static NSString *YTKACEHomeHeaderColorDescription(UIView *view) {
+    UIColor *color = [view.backgroundColor resolvedColorWithTraitCollection:view.traitCollection];
+    CGFloat red, green, blue, alpha;
+    if (![color getRed:&red green:&green blue:&blue alpha:&alpha]) return @"none";
+    return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", red, green, blue, alpha];
+}
+
+static void YTKACELogHomeHeader(UIView *combo, id owner, BOOL isHome,
+                               UIView *header, UIScrollView *feed) {
+    if (!YTKACEDebugLogsEnabled() || combo.window == nil) return;
+
+    UIView *tint = YTKACEOLEDViewIvar(combo, "_blurOpacityView");
+    NSString *message = [NSString stringWithFormat:
+        @"layout owner=%@ home=%d active=%d header=%@ feed=%@ headerColor=%@ tintColor=%@ tintAlpha=%.2f",
+        owner ? NSStringFromClass([owner class]) : @"none", isHome,
+        YTKACEOLEDActive(combo.traitCollection),
+        header ? NSStringFromClass(header.class) : @"none",
+        feed ? NSStringFromClass(feed.class) : @"none",
+        YTKACEHomeHeaderColorDescription(header), YTKACEHomeHeaderColorDescription(tint),
+        tint.alpha];
+    static char lastLayoutKey;
+    if (![message isEqualToString:objc_getAssociatedObject(combo, &lastLayoutKey)]) {
+        objc_setAssociatedObject(combo, &lastLayoutKey, message, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEDebugLog(@"oled-home", @"%@", message);
+    }
 }
 
 static void YTKACEHomeHeaderLayout(UIView *combo, SEL selector) {
     ((void (*)(id, SEL))OriginalHomeHeaderLayout)(combo, selector);
     YTKACEHomeHeaderBackdrop *backdrop = objc_getAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey);
-    if (combo.window == nil || !YTKACEOLEDActive(combo.traitCollection) || !YTKACEIsHomeHeader(combo)) {
+    if (combo.window == nil) {
         if (backdrop != nil) {
             objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
 
+    id owner = YTKACEHomeHeaderOwner(combo);
+    id identifier = YTKACEHomeHeaderObject(owner, @selector(browseIdentifier));
+    BOOL isHome = [identifier isKindOfClass:NSString.class] && [identifier isEqualToString:@"FEwhat_to_watch"];
     UIView *header = YTKACEOLEDViewIvar(combo, "_headerView");
-    UIView *scrollView = YTKACEOLEDViewIvar(combo, "_collectionView");
-    if (header == nil || ![scrollView isKindOfClass:UIScrollView.class]) {
-        objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id feedView = YTKACEOLEDViewIvar(combo, "_collectionView");
+    if (isHome && feedView == nil) {
+        id response = YTKACEHomeHeaderObject(owner, @selector(responseViewController));
+        feedView = YTKACEHomeHeaderObject(response, @selector(collectionView));
+    }
+    UIScrollView *feed = [feedView isKindOfClass:UIScrollView.class] ? feedView : nil;
+    YTKACELogHomeHeader(combo, owner, isHome, header, feed);
+    if (!isHome || !YTKACEOLEDActive(combo.traitCollection) || header == nil || feed == nil) {
+        if (backdrop != nil) {
+            objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         return;
     }
-    UIScrollView *feed = (UIScrollView *)scrollView;
+
     if (![backdrop matchesHeader:header scrollView:feed]) {
         backdrop = [[YTKACEHomeHeaderBackdrop alloc] initWithHeader:header scrollView:feed];
         objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
