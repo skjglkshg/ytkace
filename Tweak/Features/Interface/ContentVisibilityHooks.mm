@@ -2176,7 +2176,7 @@ static BOOL YTKACEBytesContain(NSData *haystack, NSArray<NSString *> *needles) {
             ![needle containsString:@"_"]) {
             continue;  // class-name style marker, never present in the wire form
         }
-        NSData *pattern = [needle dataUsingEncoding:NSASCIIStringEncoding];
+        NSData *pattern = [needle dataUsingEncoding:NSUTF8StringEncoding];
         if (pattern.length == 0) continue;
         if ([haystack rangeOfData:pattern
                            options:0
@@ -2608,8 +2608,55 @@ static BOOL YTKACEDropShortsEntries(id section) {
     return YES;
 }
 
+static BOOL YTKACEIsWebSearchCard(id entry) {
+    NSData *bytes = YTKACESectionBytes(entry);
+    if (!YTKACEBytesContain(bytes, @[@"ウェブの検索結果", @"Web results", @"Web search results"])) {
+        return NO;
+    }
+    // Require the Google search action as well as the heading on the card.
+    return YTKACEBytesContain(bytes, @[@"google.com/search", @"google.co.jp/search",
+                                      @"Google で", @"Search on Google", @"Search Google for"]) &&
+        !YTKACEBytesContain(bytes, @[@"compact_video.eml", @"video_lockup.eml"]);
+}
+
+static NSArray *YTKACEFilterWebSearchCards(NSArray *sections) {
+    YTKACEFeedInitSels();
+    NSMutableIndexSet *emptySections = [NSMutableIndexSet indexSet];
+    for (NSUInteger index = 0; index < sections.count; index++) {
+        id section = sections[index];
+        id itemSection = YTKACEFastHasSel(section, @selector(hasItemSectionRenderer))
+            ? YTKACEFastChildSel(section, YTKACESelItemSectionRenderer) : section;
+        NSArray *contents = YTKACEFastContents(itemSection);
+        if (contents == nil && itemSection == section && YTKACEIsWebSearchCard(section)) {
+            [emptySections addIndex:index];
+            continue;
+        }
+        if (![contents isKindOfClass:NSMutableArray.class] || contents.count == 0) continue;
+
+        NSIndexSet *cards = [contents indexesOfObjectsPassingTest:
+            ^BOOL(id entry, __unused NSUInteger itemIndex, __unused BOOL *stop) {
+                return YTKACEIsWebSearchCard(entry);
+            }];
+        if (cards.count == 0) continue;
+
+        [(NSMutableArray *)contents removeObjectsAtIndexes:cards];
+        NSArray *continuations = YTKACEFastChildSel(itemSection, @selector(continuationsArray));
+        if (contents.count == 0 && continuations.count == 0) [emptySections addIndex:index];
+    }
+    if (emptySections.count == 0) return sections;
+    NSMutableArray *kept = [sections mutableCopy];
+    [kept removeObjectsAtIndexes:emptySections];
+    return kept;
+}
+
 static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
     YTKACEFeedEnsureFlagObserver();
+    // Both the initial list and subsequent pages can contain a web card.
+    if ([sections isKindOfClass:NSArray.class] &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.WebSearchResultsHidden") &&
+        YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceSearch) {
+        sections = YTKACEFilterWebSearchCards(sections);
+    }
     NSArray *adFiltered = YTKACEMixFilteredFeedSections(
         YTKACEFilterAdSections(sections));
     if ([adFiltered isKindOfClass:NSArray.class] && adFiltered.count != 0 &&

@@ -1192,5 +1192,7 @@ CC BY-NC-SA 4.0 でライセンスされています。";
 "Don't let the notch or Dynamic Island cover wide videos in fullscreen." = "全画面で横長の動画がノッチや Dynamic Island に隠れないようにします。";
 "Remove AI Summaries" = "AI 要約を削除";
 "Hide the AI summary under videos in Home, search and suggestions." = "ホーム、検索、おすすめで動画の下に出る AI 要約を非表示にします。";
+"Hide Web Search Results" = "ウェブの検索結果を非表示";
+"Hide Google web result cards in YouTube search." = "YouTubeの検索結果に表示されるGoogleのウェブ検索カードを非表示にします。";
 "In ⋯ Menu" = "⋯ メニュー内";
 "Drop a button here to put it in ⋯." = "ボタンをここにドロップすると ⋯ に入ります。";

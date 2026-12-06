@@ -10,6 +10,11 @@
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEOLEDOriginals;
 static IMP OriginalQualitySheetDidAppear;
 static IMP OriginalLiveChatDidLayout;
+static IMP OriginalFeedHeaderDidLayout;
+static IMP OriginalFeedHeaderUpdateBackground;
+static IMP OriginalSubscriptionsHeaderDidLayout;
+static IMP OriginalSubscriptionsAvatarsDidLayout;
+static IMP OriginalSubscriptionsDrawerDidLayout;
 static IMP OriginalAppTraitChanged;
 static IMP OriginalAppStatusBarStyle;
 static IMP OriginalWatchLayerLayout;
@@ -59,7 +64,7 @@ static UIColor *YTKACEOLEDColor(id receiver, SEL selector) {
     }];
 }
 
-static BOOL YTKACEOLEDWatchFlag(UIView *view, SEL selector) {
+static BOOL YTKACEOLEDViewFlag(UIView *view, SEL selector) {
     return [view respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(view, selector);
 }
 
@@ -74,7 +79,7 @@ static BOOL YTKACEOLEDLandscape(UIView *view) {
 
 static BOOL YTKACEOLEDUseBlackFullscreenBackdrop(UIView *watch) {
     return YTKACEOLEDActive(watch.traitCollection) && YTKACEOLEDLandscape(watch) &&
-        YTKACEOLEDWatchFlag(watch, NSSelectorFromString(@"isFullscreen"));
+        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen"));
 }
 
 static BOOL YTKACEOLEDFullscreenAmbient(UIView *watch, SEL selector) {
@@ -95,7 +100,7 @@ static void YTKACEOLEDWatchLayerLayout(UIView *watch, SEL selector) {
     SEL statusBarSelector = NSSelectorFromString(@"statusBarView");
     if (YTKACEOLEDActive(watch.traitCollection) && watch.window != nil &&
         !YTKACEOLEDLandscape(watch) &&
-        YTKACEOLEDWatchFlag(watch, NSSelectorFromString(@"isExpanded")) &&
+        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isExpanded")) &&
         [watch respondsToSelector:statusBarSelector]) {
         id view = ((id (*)(id, SEL))objc_msgSend)(watch, statusBarSelector);
         if ([view isKindOfClass:UIView.class]) statusBar = view;
@@ -292,7 +297,7 @@ static void YTKACEQualitySheetDidAppear(id receiver, SEL selector, BOOL animated
     });
 }
 
-static BOOL YTKACEIsLiveChatSurfaceColor(UIColor *color, UITraitCollection *traits) {
+static BOOL YTKACEIsDarkSurfaceColor(UIColor *color, UITraitCollection *traits) {
     CGFloat red, green, blue, alpha;
     UIColor *resolved = [color resolvedColorWithTraitCollection:traits];
     if (![resolved getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < 0.95) return NO;
@@ -301,12 +306,12 @@ static BOOL YTKACEIsLiveChatSurfaceColor(UIColor *color, UITraitCollection *trai
     return lightest <= 0.30 && lightest - darkest <= 0.02;
 }
 
-static void YTKACEApplyLiveChatBackground(UIView *view, BOOL active, BOOL surface) {
+static void YTKACEApplyOLEDBackground(UIView *view, BOOL active, BOOL surface) {
     static char baselineKey;
     UIColor *color = view.backgroundColor;
     id baseline = objc_getAssociatedObject(view, &baselineKey);
 
-    if (!active || (!surface && !YTKACEIsLiveChatSurfaceColor(color, view.traitCollection))) {
+    if (!active || (!surface && !YTKACEIsDarkSurfaceColor(color, view.traitCollection))) {
         if (baseline) {
             if ([color isEqual:UIColor.blackColor]) view.backgroundColor = baseline == NSNull.null ? nil : baseline;
             objc_setAssociatedObject(view, &baselineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -319,6 +324,54 @@ static void YTKACEApplyLiveChatBackground(UIView *view, BOOL active, BOOL surfac
         objc_setAssociatedObject(view, &baselineKey, color ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         view.backgroundColor = UIColor.blackColor;
     }
+}
+
+static void YTKACEFeedHeaderDidLayout(UIView *combo, SEL selector) {
+    ((void (*)(id, SEL))OriginalFeedHeaderDidLayout)(combo, selector);
+    SEL headerSelector = NSSelectorFromString(@"headerView");
+    if (![combo respondsToSelector:headerSelector]) return;
+    UIView *header = ((id (*)(id, SEL))objc_msgSend)(combo, headerSelector);
+    if ([header isKindOfClass:UIView.class]) {
+        // The header includes the status area and sits above the feed's blur.
+        YTKACEApplyOLEDBackground(header, YTKACEOLEDActive(header.traitCollection), YES);
+    }
+}
+
+static void YTKACEFeedHeaderUpdateBackground(UIView *header, SEL selector) {
+    ((void (*)(id, SEL))OriginalFeedHeaderUpdateBackground)(header, selector);
+    Class comboClass = NSClassFromString(@"YTHeaderContentComboView");
+    UIView *host = header.superview;
+    while (host && ![host isKindOfClass:comboClass]) host = host.superview;
+    YTKACEApplyOLEDBackground(header, host != nil && YTKACEOLEDActive(header.traitCollection), YES);
+}
+
+static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsHeaderDidLayout)(header, selector);
+    BOOL active = YTKACEOLEDActive(header.traitCollection);
+    YTKACEApplyOLEDBackground(header, active, YES);
+    // The avatar and filter rows can supply their own full-width backgrounds.
+    for (UIView *row in header.subviews) {
+        if (![row isKindOfClass:UIControl.class] &&
+            CGRectGetWidth(row.bounds) >= CGRectGetWidth(header.bounds) * 0.9) {
+            YTKACEApplyOLEDBackground(row, active, NO);
+        }
+    }
+}
+
+static void YTKACESubscriptionsAvatarsDidLayout(UIView *row, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsAvatarsDidLayout)(row, selector);
+    YTKACEApplyOLEDBackground(row, YTKACEOLEDActive(row.traitCollection), YES);
+}
+
+static void YTKACESubscriptionsDrawerDidLayout(UIView *drawer, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubscriptionsDrawerDidLayout)(drawer, selector);
+    SEL panelSelector = NSSelectorFromString(@"panelView");
+    if (![drawer respondsToSelector:panelSelector]) return;
+    UIView *panel = ((id (*)(id, SEL))objc_msgSend)(drawer, panelSelector);
+    if (![panel isKindOfClass:UIView.class]) return;
+    BOOL active = YTKACEOLEDActive(drawer.traitCollection) &&
+        YTKACEOLEDViewFlag(drawer, NSSelectorFromString(@"isMySubsAvatarRowV2Enabled"));
+    YTKACEApplyOLEDBackground(panel, active, YES);
 }
 
 static char YTKACELiveChatCollectionKey;
@@ -393,11 +446,11 @@ static void YTKACEApplyLiveChatSurfaces(UIView *view, BOOL active, BOOL root) {
         [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class]) return;
 
     BOOL isCollection = [view isKindOfClass:UICollectionView.class];
-    YTKACEApplyLiveChatBackground(view, active, root || isCollection);
+    YTKACEApplyOLEDBackground(view, active, root || isCollection);
     if (isCollection) {
         UICollectionView *collection = (UICollectionView *)view;
         UIView *background = collection.backgroundView;
-        if (background) YTKACEApplyLiveChatBackground(background, active, YES);
+        if (background) YTKACEApplyOLEDBackground(background, active, YES);
         objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         YTKACEApplyLiveChatRows(collection);
         return;
@@ -418,7 +471,7 @@ static void YTKACELiveChatDidLayout(UIViewController *receiver, SEL selector) {
         NSString *name = NSStringFromClass(host.class);
         if (![name hasPrefix:@"YCH"] || ![name containsString:@"Chat"] ||
             [name containsString:@"Overlay"]) break;
-        YTKACEApplyLiveChatBackground(host, active, NO);
+        YTKACEApplyOLEDBackground(host, active, NO);
     }
 }
 
@@ -453,6 +506,17 @@ void YTKACEInstallOLEDHooks(void) {
         YTKACEInstallColorHook(@"YTCommonColorPalette", selector, NO);
         YTKACEInstallColorHook(@"YTCommonColorPalette", selector, YES);
     }
+
+    YTKACEInstallInstanceHook(@"YTHeaderContentComboView", @"layoutSubviews",
+                              (IMP)YTKACEFeedHeaderDidLayout, &OriginalFeedHeaderDidLayout);
+    YTKACEInstallInstanceHook(@"YTHeaderView", @"updateBackgroundColor",
+                              (IMP)YTKACEFeedHeaderUpdateBackground, &OriginalFeedHeaderUpdateBackground);
+    YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"layoutSubviews",
+                              (IMP)YTKACESubscriptionsHeaderDidLayout, &OriginalSubscriptionsHeaderDidLayout);
+    YTKACEInstallInstanceHook(@"YTChannelListSubMenuView", @"layoutSubviews",
+                              (IMP)YTKACESubscriptionsAvatarsDidLayout, &OriginalSubscriptionsAvatarsDidLayout);
+    YTKACEInstallInstanceHook(@"YTSectionListDrawerView", @"layoutSubviews",
+                              (IMP)YTKACESubscriptionsDrawerDidLayout, &OriginalSubscriptionsDrawerDidLayout);
 
     // YouTube paints the fullscreen player backdrop pure black when these
     // ambient modes are inactive, including the padding outside the picture.
