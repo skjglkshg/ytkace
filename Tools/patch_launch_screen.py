@@ -14,16 +14,20 @@ def patch_launch_screen(app):
     if not (app / "LaunchImageStoryboardCairo.png").is_file():
         raise SystemExit("The bundled launch logo is missing")
 
+    compiled = app / (storyboard.stem + ".storyboardc")
     subprocess.run(
         [
             "xcrun", "--sdk", "iphoneos", "ibtool",
             "--target-device", "iphone", "--target-device", "ipad",
             "--minimum-deployment-target", info["MinimumOSVersion"],
-            "--compile", str(app / (storyboard.stem + ".storyboardc")),
+            "--compile", str(compiled),
             str(storyboard),
         ],
         check=True,
     )
+    if not (compiled / "Info.plist").is_file() or not any(compiled.glob("*.nib")):
+        raise SystemExit("The compiled launch storyboard is incomplete")
+
     info["UILaunchStoryboardName"] = storyboard.stem
     info["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
     info_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False))
