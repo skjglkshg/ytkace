@@ -12,6 +12,7 @@ static IMP OriginalQualitySheetDidAppear;
 static IMP OriginalLiveChatDidLayout;
 static IMP OriginalFeedBackdropUpdateBackground;
 static IMP OriginalFeedHeaderUpdateBackground;
+static IMP OriginalHomeHeaderLayout;
 static IMP OriginalSubscriptionsHeaderDidLayout;
 static IMP OriginalSubscriptionsAvatarsDidLayout;
 static IMP OriginalSubscriptionsDrawerDidLayout;
@@ -357,6 +358,110 @@ static void YTKACEFeedHeaderUpdateBackground(UIView *header, SEL selector) {
     YTKACEBlackenFeedHeaderTint(header);
 }
 
+// A short fade only blends the opaque top-of-feed background into the
+// native gradient. The blur and its scroll animation remain on their own views.
+static char YTKACEHomeHeaderOffsetContext;
+static char YTKACEHomeHeaderBackdropKey;
+
+@interface YTKACEHomeHeaderBackdrop : NSObject
+- (instancetype)initWithHeader:(UIView *)header scrollView:(UIScrollView *)scrollView;
+- (BOOL)matchesHeader:(UIView *)header scrollView:(UIScrollView *)scrollView;
+- (void)refresh;
+@end
+
+@implementation YTKACEHomeHeaderBackdrop {
+    __weak UIView *_header;
+    __weak UIScrollView *_scrollView;
+    CALayer *_background;
+}
+
+- (instancetype)initWithHeader:(UIView *)header scrollView:(UIScrollView *)scrollView {
+    self = [super init];
+    if (self == nil) return nil;
+    _header = header;
+    _scrollView = scrollView;
+    _background = [CALayer layer];
+    _background.backgroundColor = UIColor.blackColor.CGColor;
+    _background.opacity = 0.0f;
+    [header.layer insertSublayer:_background atIndex:0];
+    [scrollView addObserver:self forKeyPath:@"contentOffset" options:0
+                    context:&YTKACEHomeHeaderOffsetContext];
+    return self;
+}
+
+- (BOOL)matchesHeader:(UIView *)header scrollView:(UIScrollView *)scrollView {
+    return _header == header && _scrollView == scrollView;
+}
+
+- (void)refresh {
+    UIView *header = _header;
+    UIScrollView *scrollView = _scrollView;
+    if (header == nil || scrollView == nil) return;
+
+    const CGFloat fadeDistance = 12.0;
+    CGFloat scrollDistance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
+    float opacity = YTKACEOLEDActive(header.traitCollection)
+        ? (float)(1.0 - MIN(MAX(scrollDistance, 0.0) / fadeDistance, 1.0)) : 0.0f;
+    CGRect frame = header.bounds;
+    if (_background.opacity == opacity && CGRectEqualToRect(_background.frame, frame)) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _background.frame = frame;
+    _background.opacity = opacity;
+    [CATransaction commit];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (context == &YTKACEHomeHeaderOffsetContext) {
+        [self refresh];
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    }
+}
+
+- (void)dealloc {
+    [_scrollView removeObserver:self forKeyPath:@"contentOffset" context:&YTKACEHomeHeaderOffsetContext];
+    [_background removeFromSuperlayer];
+}
+
+@end
+
+static BOOL YTKACEIsHomeHeader(UIView *combo) {
+    SEL parentSelector = @selector(parentResponder);
+    if (![combo respondsToSelector:parentSelector]) return NO;
+    id controller = ((id (*)(id, SEL))objc_msgSend)(combo, parentSelector);
+    SEL browseSelector = @selector(browseIdentifier);
+    if (![controller respondsToSelector:browseSelector]) return NO;
+    id identifier = ((id (*)(id, SEL))objc_msgSend)(controller, browseSelector);
+    return [identifier isKindOfClass:NSString.class] && [identifier isEqualToString:@"FEwhat_to_watch"];
+}
+
+static void YTKACEHomeHeaderLayout(UIView *combo, SEL selector) {
+    ((void (*)(id, SEL))OriginalHomeHeaderLayout)(combo, selector);
+    YTKACEHomeHeaderBackdrop *backdrop = objc_getAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey);
+    if (combo.window == nil || !YTKACEOLEDActive(combo.traitCollection) || !YTKACEIsHomeHeader(combo)) {
+        if (backdrop != nil) {
+            objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    UIView *header = YTKACEOLEDViewIvar(combo, "_headerView");
+    UIView *scrollView = YTKACEOLEDViewIvar(combo, "_collectionView");
+    if (header == nil || ![scrollView isKindOfClass:UIScrollView.class]) {
+        objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    UIScrollView *feed = (UIScrollView *)scrollView;
+    if (![backdrop matchesHeader:header scrollView:feed]) {
+        backdrop = [[YTKACEHomeHeaderBackdrop alloc] initWithHeader:header scrollView:feed];
+        objc_setAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [backdrop refresh];
+}
+
 static char YTKACELiveChatCollectionKey;
 static char YTKACEDarkStripLayerColorsKey;
 
@@ -525,6 +630,8 @@ void YTKACEInstallOLEDHooks(void) {
                               (IMP)YTKACEFeedBackdropUpdateBackground, &OriginalFeedBackdropUpdateBackground);
     YTKACEInstallInstanceHook(@"YTHeaderView", @"updateBackgroundColor",
                               (IMP)YTKACEFeedHeaderUpdateBackground, &OriginalFeedHeaderUpdateBackground);
+    YTKACEInstallInstanceHook(@"YTHeaderContentComboView", @"layoutSubviews",
+                              (IMP)YTKACEHomeHeaderLayout, &OriginalHomeHeaderLayout);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"layoutSubviews",
                               (IMP)YTKACESubscriptionsHeaderDidLayout, &OriginalSubscriptionsHeaderDidLayout);
     YTKACEInstallInstanceHook(@"YTChannelListSubMenuView", @"layoutSubviews",
