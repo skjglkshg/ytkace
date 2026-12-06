@@ -39,6 +39,7 @@ def patch_launch_screen(app):
     info = plistlib.loads(info_path.read_bytes())
     storyboard = Path(__file__).resolve().parents[1] / "Resources" / "YTKACEOLEDLaunch.storyboard"
     prepare_launch_logo(app)
+    subprocess.run(["bash", str(storyboard.parents[1] / "Tools" / "probe_launch_catalog.sh"), str(app)], check=True)
 
     compiled = app / (storyboard.stem + ".storyboardc")
     subprocess.run(
