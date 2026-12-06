@@ -1196,3 +1196,6 @@ CC BY-NC-SA 4.0 でライセンスされています。";
 "Hide Google web result cards in YouTube search." = "YouTubeの検索結果に表示されるGoogleのウェブ検索カードを非表示にします。";
 "In ⋯ Menu" = "⋯ メニュー内";
 "Drop a button here to put it in ⋯." = "ボタンをここにドロップすると ⋯ に入ります。";
+
+"Hide Home Membership Promotions" = "ホームの加入案内を非表示";
+"Hide Premium and channel membership promotions in the Home feed." = "ホームに表示されるYouTube Premiumやチャンネルメンバーシップの加入案内を非表示にします。";

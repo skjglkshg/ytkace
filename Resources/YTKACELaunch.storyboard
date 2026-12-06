@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0"
+    targetRuntime="iOS.CocoaTouch" useAutolayout="YES" launchScreen="YES"
+    initialViewController="YTK-LA-VC1">
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="YTK-LA-SC1">
+            <objects>
+                <viewController id="YTK-LA-VC1" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="YTK-LA-VW1">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView contentMode="scaleAspectFit" image="LaunchImageStoryboardCairo.png"
+                                translatesAutoresizingMaskIntoConstraints="NO" id="YTK-LA-IMG">
+                                <rect key="frame" x="139" y="386" width="115" height="80"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="115" id="YTK-LA-WDT"/>
+                                    <constraint firstAttribute="height" constant="80" id="YTK-LA-HGT"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1.0"
+                            colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="YTK-LA-IMG" firstAttribute="centerX" secondItem="YTK-LA-VW1"
+                                secondAttribute="centerX" id="YTK-LA-CNX"/>
+                            <constraint firstItem="YTK-LA-IMG" firstAttribute="centerY" secondItem="YTK-LA-VW1"
+                                secondAttribute="centerY" id="YTK-LA-CNY"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="YTK-LA-RSP" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="LaunchImageStoryboardCairo.png" width="115" height="80"/>
+    </resources>
+</document>

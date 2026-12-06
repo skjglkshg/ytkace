@@ -2619,7 +2619,27 @@ static BOOL YTKACEIsWebSearchCard(id entry) {
         !YTKACEBytesContain(bytes, @[@"compact_video.eml", @"video_lockup.eml"]);
 }
 
-static NSArray *YTKACEFilterWebSearchCards(NSArray *sections) {
+static BOOL YTKACEIsHomeJoinPromo(id entry) {
+    if (YTKACEFastHasSel(entry, @selector(hasYpcPromotionRenderer)) ||
+        YTKACEFastHasSel(entry, @selector(hasSponsorshipsOfferListRenderer)) ||
+        YTKACEFastHasSel(entry, @selector(hasMembershipOfferRenderer))) return YES;
+
+    NSData *bytes = YTKACESectionBytes(entry) ?: YTKACEDescendantBytes(entry);
+    BOOL premium = YTKACEBytesContain(bytes, @[@"YouTube Premium に登録",
+        @"YouTube Premiumに登録", @"Join YouTube Premium", @"Get YouTube Premium"]);
+    BOOL membership = YTKACEBytesContain(bytes, @[@"メンバーになる",
+        @"Join this channel", @"Become a member"]) &&
+        YTKACEBytesContain(bytes, @[@"メンバーシップ", @"チャンネルのメンバー",
+                                   @"channel membership", @"members-only perks"]);
+    return premium || membership;
+}
+
+static BOOL YTKACESectionHasContinuation(id section) {
+    return YTKACEFastHasSel(section, @selector(hasContinuationEndpoint)) ||
+        [YTKACEFastChildSel(section, @selector(continuationsArray)) count] != 0;
+}
+
+static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id)) {
     YTKACEFeedInitSels();
     NSMutableIndexSet *emptySections = [NSMutableIndexSet indexSet];
     for (NSUInteger index = 0; index < sections.count; index++) {
@@ -2627,7 +2647,8 @@ static NSArray *YTKACEFilterWebSearchCards(NSArray *sections) {
         id itemSection = YTKACEFastHasSel(section, @selector(hasItemSectionRenderer))
             ? YTKACEFastChildSel(section, YTKACESelItemSectionRenderer) : section;
         NSArray *contents = YTKACEFastContents(itemSection);
-        if (contents == nil && itemSection == section && YTKACEIsWebSearchCard(section)) {
+        if (contents == nil && itemSection == section && isCard(section) &&
+            !YTKACESectionHasContinuation(section)) {
             [emptySections addIndex:index];
             continue;
         }
@@ -2635,13 +2656,13 @@ static NSArray *YTKACEFilterWebSearchCards(NSArray *sections) {
 
         NSIndexSet *cards = [contents indexesOfObjectsPassingTest:
             ^BOOL(id entry, __unused NSUInteger itemIndex, __unused BOOL *stop) {
-                return YTKACEIsWebSearchCard(entry);
+                return !YTKACESectionHasContinuation(entry) && isCard(entry);
             }];
         if (cards.count == 0) continue;
 
         [(NSMutableArray *)contents removeObjectsAtIndexes:cards];
-        NSArray *continuations = YTKACEFastChildSel(itemSection, @selector(continuationsArray));
-        if (contents.count == 0 && continuations.count == 0) [emptySections addIndex:index];
+        if (contents.count == 0 && !YTKACESectionHasContinuation(itemSection) &&
+            !YTKACESectionHasContinuation(section)) [emptySections addIndex:index];
     }
     if (emptySections.count == 0) return sections;
     NSMutableArray *kept = [sections mutableCopy];
@@ -2649,13 +2670,18 @@ static NSArray *YTKACEFilterWebSearchCards(NSArray *sections) {
     return kept;
 }
 
-static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
+static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
+    if (![sections isKindOfClass:NSArray.class]) return sections;
+    YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
     YTKACEFeedEnsureFlagObserver();
     // Both the initial list and subsequent pages can contain a web card.
-    if ([sections isKindOfClass:NSArray.class] &&
-        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.WebSearchResultsHidden") &&
-        YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceSearch) {
-        sections = YTKACEFilterWebSearchCards(sections);
+    if (surface == YTKACEFeedSurfaceSearch &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.WebSearchResultsHidden")) {
+        sections = YTKACEFilterFeedCards(sections, YTKACEIsWebSearchCard);
+    }
+    if (surface == YTKACEFeedSurfaceHome &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeJoinPromosHidden")) {
+        sections = YTKACEFilterFeedCards(sections, YTKACEIsHomeJoinPromo);
     }
     NSArray *adFiltered = YTKACEMixFilteredFeedSections(
         YTKACEFilterAdSections(sections));
@@ -2730,6 +2756,39 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
         [filtered addObject:section];
     }
     return filtered;
+}
+
+static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
+    NSArray *filtered = YTKACEFilteredFeedSectionsImpl(receiver, sections);
+    if (![sections isKindOfClass:NSArray.class] || filtered.count == sections.count ||
+        YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome) return filtered;
+
+    // A hidden shelf can carry the next Home page token. Keep its section so
+    // YouTube's normal pagination still runs when the user reaches the end.
+    NSHashTable *kept = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    for (id section in filtered) [kept addObject:section];
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:filtered.count];
+    for (id section in sections) {
+        id itemSection = YTKACEFastChildSel(section, YTKACESelItemSectionRenderer);
+        if ([kept containsObject:section] || YTKACESectionHasContinuation(section) ||
+            YTKACESectionHasContinuation(itemSection)) [result addObject:section];
+    }
+    return result;
+}
+
+static IMP OriginalFeedScrollViewDidScroll;
+
+static void YTKACEFeedScrollViewDidScroll(id receiver, SEL selector, UIScrollView *scrollView) {
+    ((void (*)(id, SEL, id))OriginalFeedScrollViewDidScroll)(receiver, selector, scrollView);
+    if (YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome ||
+        scrollView != YTKACEFastChildSel(receiver, @selector(collectionView))) return;
+
+    UIEdgeInsets insets = scrollView.verticalScrollIndicatorInsets;
+    CGFloat bottom = MAX(scrollView.adjustedContentInset.bottom, scrollView.safeAreaInsets.bottom);
+    if (insets.bottom > bottom) {
+        insets.bottom = bottom;
+        scrollView.verticalScrollIndicatorInsets = insets;
+    }
 }
 
 static id YTKACESectionControllers(id receiver, SEL selector,
@@ -3409,6 +3468,8 @@ static void YTKACESetupSectionList(id receiver, SEL selector, id model, BOOL loa
 }
 
 void YTKACEInstallContentVisibilityHooks(void) {
+    YTKACEInstallInstanceHook(@"YTInnerTubeCollectionViewController", @"scrollViewDidScroll:",
+        (IMP)YTKACEFeedScrollViewDidScroll, &OriginalFeedScrollViewDidScroll);
     YTKACEInstallInstanceHook(
         @"YTAppCollectionViewController",
         @"setupSectionListWithModel:isLoadingMore:isRefreshingFromContinuation:"
