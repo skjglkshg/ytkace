@@ -62,7 +62,8 @@ done
 cat > "$work/check.swift" <<'SWIFT'
 import AppKit
 let matched = CommandLine.arguments.dropFirst().contains { path in
-    guard let image = NSBitmapImageRep(contentsOfFile: path) else { return false }
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          let image = NSBitmapImageRep(data: data) else { return false }
     let w = image.pixelsWide, h = image.pixelsHigh
     var red = 0
     for y in stride(from: h * 45 / 100, to: h * 55 / 100, by: 6) {
