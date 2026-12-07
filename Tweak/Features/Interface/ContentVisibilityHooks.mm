@@ -2668,6 +2668,10 @@ static BOOL YTKACEIsHomeJoinPromo(id entry) {
     return premium || membership || family;
 }
 
+static BOOL YTKACEIsHomePromotion(id entry) {
+    return YTKACEIsFromYouTubePromo(entry) || YTKACEIsHomeJoinPromo(entry);
+}
+
 static BOOL YTKACESectionHasContinuation(id section) {
     return YTKACEFastHasSel(section, @selector(hasContinuationEndpoint)) ||
         [YTKACEFastChildSel(section, @selector(continuationsArray)) count] != 0;
@@ -2715,17 +2719,11 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.WebSearchResultsHidden")) {
         sections = YTKACEFilterFeedCards(sections, YTKACEIsWebSearchCard);
     }
-    if (surface == YTKACEFeedSurfaceHome) {
-        BOOL fromYouTube = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.FromYouTubePromosHidden");
-        BOOL join = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeJoinPromosHidden");
-        NSUInteger badgeCount = 0;
-        NSUInteger joinCount = 0;
-        if (fromYouTube) sections = YTKACEFilterFeedCards(sections, YTKACEIsFromYouTubePromo, &badgeCount);
-        if (join) sections = YTKACEFilterFeedCards(sections, YTKACEIsHomeJoinPromo, &joinCount);
-        if (fromYouTube || join) {
-            YTKACEDebugLog(@"home-promos", @"home=1 badgeEnabled=%d joinEnabled=%d badgeRemoved=%lu joinRemoved=%lu",
-                fromYouTube, join, (unsigned long)badgeCount, (unsigned long)joinCount);
-        }
+    if (surface == YTKACEFeedSurfaceHome &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeJoinPromosHidden")) {
+        NSUInteger removed = 0;
+        sections = YTKACEFilterFeedCards(sections, YTKACEIsHomePromotion, &removed);
+        YTKACEDebugLog(@"home-promos", @"home=1 enabled=1 removed=%lu", (unsigned long)removed);
     }
     NSArray *adFiltered = YTKACEMixFilteredFeedSections(
         YTKACEFilterAdSections(sections));
