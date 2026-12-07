@@ -2619,6 +2619,36 @@ static BOOL YTKACEIsWebSearchCard(id entry) {
         !YTKACEBytesContain(bytes, @[@"compact_video.eml", @"video_lockup.eml"]);
 }
 
+// A short protobuf string is prefixed with its byte length. Match the entire
+// badge string so words in a longer video title or description do not qualify.
+static BOOL YTKACEHasFromYouTubeBadge(NSData *bytes) {
+    static NSArray<NSData *> *markers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSData *> *values = [NSMutableArray array];
+        for (NSString *label in @[@"YouTube より", @"YouTubeより", @"From YouTube", @"FROM YOUTUBE",
+                                  @"YouTube より"]) {
+            NSData *value = [label dataUsingEncoding:NSUTF8StringEncoding];
+            uint8_t size = (uint8_t)value.length;
+            NSMutableData *marker = [NSMutableData dataWithBytes:&size length:1];
+            [marker appendData:value];
+            [values addObject:marker];
+        }
+        markers = [values copy];
+    });
+    for (NSData *marker in markers) {
+        if (bytes.length >= marker.length &&
+            [bytes rangeOfData:marker options:0 range:NSMakeRange(0, bytes.length)].location
+                != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACEIsFromYouTubePromo(id entry) {
+    return YTKACEHasFromYouTubeBadge(YTKACESectionBytes(entry)) ||
+        YTKACEHasFromYouTubeBadge(YTKACEDescendantBytes(entry));
+}
+
 static BOOL YTKACEIsHomeJoinPromo(id entry) {
     if (YTKACEFastHasSel(entry, @selector(hasYpcPromotionRenderer)) ||
         YTKACEFastHasSel(entry, @selector(hasSponsorshipsOfferListRenderer)) ||
@@ -2631,7 +2661,11 @@ static BOOL YTKACEIsHomeJoinPromo(id entry) {
         @"Join this channel", @"Become a member"]) &&
         YTKACEBytesContain(bytes, @[@"メンバーシップ", @"チャンネルのメンバー",
                                    @"channel membership", @"members-only perks"]);
-    return premium || membership;
+    BOOL family = YTKACEBytesContain(bytes, @[@"Premium を家族", @"Premiumを家族",
+        @"Premium with your family", @"Premium with the family"]) &&
+        YTKACEBytesContain(bytes, @[@"ファミリー プランを購入", @"ファミリープランを購入",
+            @"Get a family plan", @"Buy a family plan"]);
+    return premium || membership || family;
 }
 
 static BOOL YTKACESectionHasContinuation(id section) {
@@ -2639,7 +2673,7 @@ static BOOL YTKACESectionHasContinuation(id section) {
         [YTKACEFastChildSel(section, @selector(continuationsArray)) count] != 0;
 }
 
-static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id)) {
+static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id), NSUInteger *removed = NULL) {
     YTKACEFeedInitSels();
     NSMutableIndexSet *emptySections = [NSMutableIndexSet indexSet];
     for (NSUInteger index = 0; index < sections.count; index++) {
@@ -2650,6 +2684,7 @@ static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id)) {
         if (contents == nil && itemSection == section && isCard(section) &&
             !YTKACESectionHasContinuation(section)) {
             [emptySections addIndex:index];
+            if (removed != NULL) (*removed)++;
             continue;
         }
         if (![contents isKindOfClass:NSMutableArray.class] || contents.count == 0) continue;
@@ -2661,6 +2696,7 @@ static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id)) {
         if (cards.count == 0) continue;
 
         [(NSMutableArray *)contents removeObjectsAtIndexes:cards];
+        if (removed != NULL) *removed += cards.count;
         if (contents.count == 0 && !YTKACESectionHasContinuation(itemSection) &&
             !YTKACESectionHasContinuation(section)) [emptySections addIndex:index];
     }
@@ -2679,9 +2715,17 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.WebSearchResultsHidden")) {
         sections = YTKACEFilterFeedCards(sections, YTKACEIsWebSearchCard);
     }
-    if (surface == YTKACEFeedSurfaceHome &&
-        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeJoinPromosHidden")) {
-        sections = YTKACEFilterFeedCards(sections, YTKACEIsHomeJoinPromo);
+    if (surface == YTKACEFeedSurfaceHome) {
+        BOOL fromYouTube = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.FromYouTubePromosHidden");
+        BOOL join = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeJoinPromosHidden");
+        NSUInteger badgeCount = 0;
+        NSUInteger joinCount = 0;
+        if (fromYouTube) sections = YTKACEFilterFeedCards(sections, YTKACEIsFromYouTubePromo, &badgeCount);
+        if (join) sections = YTKACEFilterFeedCards(sections, YTKACEIsHomeJoinPromo, &joinCount);
+        if (fromYouTube || join) {
+            YTKACEDebugLog(@"home-promos", @"home=1 badgeEnabled=%d joinEnabled=%d badgeRemoved=%lu joinRemoved=%lu",
+                fromYouTube, join, (unsigned long)badgeCount, (unsigned long)joinCount);
+        }
     }
     NSArray *adFiltered = YTKACEMixFilteredFeedSections(
         YTKACEFilterAdSections(sections));

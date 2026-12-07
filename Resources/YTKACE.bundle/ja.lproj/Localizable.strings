@@ -1199,3 +1199,6 @@ CC BY-NC-SA 4.0 でライセンスされています。";
 
 "Hide Home Membership Promotions" = "ホームの加入案内を非表示";
 "Hide Premium and channel membership promotions in the Home feed." = "ホームに表示されるYouTube Premiumやチャンネルメンバーシップの加入案内を非表示にします。";
+
+"Hide From YouTube Promotions" = "「YouTube より」の案内を非表示";
+"Hide Home cards labeled From YouTube." = "ホームに表示される「YouTube より」の案内を枠ごと非表示にします。";
