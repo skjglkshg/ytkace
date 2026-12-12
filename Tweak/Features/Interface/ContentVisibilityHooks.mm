@@ -2471,7 +2471,8 @@ static BOOL YTKACEKeepsShortsForBrowseID(NSString *browseID) {
 }
 
 static BOOL YTKACEKeepsShortsInFeed(id receiver) {
-    if (YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(receiver))) return YES;
+    NSString *browseID = YTKACEBrowseID(receiver);
+    if (YTKACEKeepsShortsForBrowseID(browseID)) return YES;
     id browse = YTKACESurfaceAncestor(receiver, @"YTBrowseViewController");
     if (browse != receiver && YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(browse))) return YES;
     YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
