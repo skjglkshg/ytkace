@@ -280,11 +280,10 @@ static BOOL YTKACEBarUsesChips(void) {
     for (NSString *name in YTKACEBarDefaultOrder()) {
         if (![order containsObject:name]) [order addObject:name];
     }
-    // Clip, Remix, Thanks and Hype only show on some videos: offer them once
-    // YouTube has sent one (or if they were hidden before).
+    // Let users place Hype before they encounter a video that offers it.
     NSArray *seen = [NSUserDefaults.standardUserDefaults objectForKey:@"YTKACE.State.ActionBarSeen"];
     if (![seen isKindOfClass:NSArray.class]) seen = @[];
-    NSArray *occasional = @[@"Clip", @"Remix", @"Thanks", @"Hype"];
+    NSArray *occasional = @[@"Clip", @"Remix", @"Thanks"];
     NSMutableArray *bar = [NSMutableArray array];
     NSMutableArray *hidden = [NSMutableArray array];
     // The chip bar has no ⋯ button.

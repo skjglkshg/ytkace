@@ -16,8 +16,8 @@
 // own buttons in the user's order, drops hidden ones, and lets ⋯ items take
 // the free spots.
 
-// Buttons YouTube has sent this device, so the editor only offers ones that
-// exist here (Clip, Thanks and the like only show on some videos).
+// Buttons YouTube has sent this device, for the editor's optional Clip,
+// Remix and Thanks entries.
 extern "C" void YTKACENoteActionBarButtons(NSArray<NSString *> *names) {
     static NSMutableSet<NSString *> *seen;
     static dispatch_once_t once;
@@ -177,18 +177,19 @@ NSString *YTKACERendererName(const std::string &renderer) {
     if (kind == YTKACESaveRenderer) return @"Save";
     if (kind == YTKACEDownloadRenderer) return @"Download";
     if (kind == YTKACEOverflowField) return @"Overflow";
+    if (kind != YTKACEAskRenderer && kind != YTKACEButtonRenderer) return nil;
+    if (PBContains(renderer, "/hype_") || PBContains(renderer, "experimental_hype_") ||
+        PBContains(renderer, "id.video.hype.button")) return @"Hype";
     // Thanks comes in the same renderer as Ask in the fullscreen ⋯ menu.
     const bool thanks = PBContains(renderer, "/dollar_sign_heart") || PBContains(renderer, "/money_heart") ||
         PBContains(renderer, "/thanks");
     if (kind == YTKACEAskRenderer) return thanks ? @"Thanks" : @"Ask";
-    if (kind != YTKACEButtonRenderer) return nil;
     if (PBContains(renderer, "/share_24pt") || PBContains(renderer, "id.video.share.button")) return @"Share";
     if (PBContains(renderer, "/spark_24pt") || PBContains(renderer, "you-chat-entrypoint")) return @"Ask";
     if (PBContains(renderer, "/flag_24pt")) return @"Report";
     if (PBContains(renderer, "/scissors")) return @"Clip";
     if (PBContains(renderer, "/remix")) return @"Remix";
     if (thanks) return @"Thanks";
-    if (PBContains(renderer, "/hype")) return @"Hype";
     if (PBContains(renderer, "/text_bubble") || PBContains(renderer, "comment-item-section")) return @"Comments";
     if (PBContains(renderer, "/bookmark")) return @"Save";
     if (PBContains(renderer, "/download")) return @"Download";
@@ -570,6 +571,8 @@ bool YTKACERewriteBar(std::string &bar, NSArray<NSString *> *order, NSSet<NSStri
 
     // The bar's buttons and the ⋯ entry.
     std::vector<YTKACEBarItem> items;
+    NSMutableSet<NSString *> *watchActions = shape.menuFromOrder ? nil : [NSMutableSet set];
+    bool mergedActions = false;
     NSInteger overflowIndex = -1;
     size_t firstEntry = SIZE_MAX;
     std::vector<PBField> overflowEntry, overflowRenderer, overflow;
@@ -589,6 +592,13 @@ bool YTKACERewriteBar(std::string &bar, NSArray<NSString *> *order, NSSet<NSStri
             }
             overflowIndex = (NSInteger)index;
             continue;
+        }
+        if ([name isEqualToString:@"Ask"] || [name isEqualToString:@"Hype"]) {
+            if ([watchActions containsObject:name]) {
+                mergedActions = true;
+                continue;
+            }
+            [watchActions addObject:name];
         }
         items.push_back({name, renderer, renderer, items.size(), false});
     }
@@ -612,11 +622,15 @@ bool YTKACERewriteBar(std::string &bar, NSArray<NSString *> *order, NSSet<NSStri
                 auto existing = std::find_if(items.begin(), items.end(), [name](const YTKACEBarItem &item) {
                     return [item.name isEqualToString:name];
                 });
-                if (shape.menuFromOrder && existing != items.end()) {
+                if (existing != items.end() && (shape.menuFromOrder || [watchActions containsObject:name])) {
                     existing->menuRenderer = part.bytes;
                     existing->hasMenu = true;
+                    if (!shape.menuFromOrder) mergedActions = true;
                 } else {
                     items.push_back({name, YTKACEBarVersion(part.bytes), part.bytes, items.size(), true});
+                    if ([name isEqualToString:@"Ask"] || [name isEqualToString:@"Hype"]) {
+                        [watchActions addObject:name];
+                    }
                 }
             } else if (!(shape.menuFromOrder && name != nil && [hidden containsObject:name])) {
                 // ⋯'s own items (Report, Remix, Thanks) can be removed in fullscreen.
@@ -637,7 +651,7 @@ bool YTKACERewriteBar(std::string &bar, NSArray<NSString *> *order, NSSet<NSStri
         [natural insertObject:@"Overflow" atIndex:MIN((NSUInteger)overflowIndex, natural.count)];
         YTKACESetFullscreenBarNames(natural);
     }
-    if (order.count == 0 && hidden.count == 0 && shape.menuNames == nil) return false;
+    if (order.count == 0 && hidden.count == 0 && shape.menuNames == nil && !mergedActions) return false;
 
     // Hidden ones go; the rest follow the saved order, then YouTube's.
     std::vector<YTKACEBarItem> shown;

@@ -20,9 +20,17 @@ static IMP OriginalSubscriptionsDrawerDidLayout;
 static IMP OriginalAppTraitChanged;
 static IMP OriginalAppStatusBarStyle;
 static IMP OriginalWatchLayerLayout;
+static IMP OriginalWatchStatusBackground;
+static IMP OriginalWatchCinematicSnapshot;
+static IMP OriginalWatchCinematicColor;
+static IMP OriginalWatchNextBackground;
+static IMP OriginalWatchLayout;
+static IMP OriginalCinematicAllowed;
+static IMP OriginalCinematicAnimate;
 static IMP OriginalFullscreenAmbient;
 static IMP OriginalFullscreenRotationAmbient;
-static char YTKACEOLEDStatusBarLayerKey;
+static char YTKACEBlackWatchStatusKey;
+static char YTKACEBlackWatchNextKey;
 
 static NSValue *YTKACEOLEDValue(IMP implementation) {
     return [NSValue value:&implementation withObjCType:@encode(IMP)];
@@ -70,6 +78,10 @@ static BOOL YTKACEOLEDViewFlag(UIView *view, SEL selector) {
     return [view respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(view, selector);
 }
 
+static id YTKACEOLEDObject(id receiver, SEL selector) {
+    return [receiver respondsToSelector:selector] ? ((id (*)(id, SEL))objc_msgSend)(receiver, selector) : nil;
+}
+
 static BOOL YTKACEOLEDLandscape(UIView *view) {
     UIWindow *window = view.window;
     UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
@@ -94,43 +106,97 @@ static BOOL YTKACEOLEDFullscreenRotationAmbient(UIView *watch, SEL selector) {
         ((BOOL (*)(id, SEL))OriginalFullscreenRotationAmbient)(watch, selector);
 }
 
-static void YTKACEOLEDWatchLayerLayout(UIView *watch, SEL selector) {
-    ((void (*)(id, SEL))OriginalWatchLayerLayout)(watch, selector);
-    CALayer *backdrop = objc_getAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey);
+static BOOL YTKACEOLEDEmbeddedWatch(UIView *watch) {
+    if (![watch isKindOfClass:UIView.class] || watch.window == nil || !YTKACEOLEDActive(watch.traitCollection) ||
+        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen"))) return NO;
+    id setting = YTKACEPreferenceObject(@"YTKACE.Preference.App.LayoutIdiom");
+    NSInteger layout = [setting respondsToSelector:@selector(integerValue)] ? [setting integerValue] : 0;
+    BOOL tablet = layout == 2 || (layout == 0 &&
+        (watch.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad ||
+         YTKACEFeatureEnabled(@"YTKACE.Preference.App.iPadLayout")));
+    return tablet || !YTKACEOLEDLandscape(watch);
+}
 
-    UIView *statusBar = nil;
-    SEL statusBarSelector = NSSelectorFromString(@"statusBarView");
-    if (YTKACEOLEDActive(watch.traitCollection) && watch.window != nil &&
-        !YTKACEOLEDLandscape(watch) &&
-        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isExpanded")) &&
-        [watch respondsToSelector:statusBarSelector]) {
-        id view = ((id (*)(id, SEL))objc_msgSend)(watch, statusBarSelector);
-        if ([view isKindOfClass:UIView.class]) statusBar = view;
+static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
+    id controller = YTKACEOLEDObject(layerView, NSSelectorFromString(@"watchViewController"));
+    UIView *watch = YTKACEOLEDObject(controller, NSSelectorFromString(@"watchView"));
+    return YTKACEOLEDViewFlag(layerView, NSSelectorFromString(@"isExpanded")) &&
+        YTKACEOLEDEmbeddedWatch(watch);
+}
+
+static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
+    BOOL black = YTKACEOLEDEmbeddedStatus(layerView);
+    if (!black) {
+        ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
+    } else {
+        UIView *statusBar = YTKACEOLEDObject(layerView, NSSelectorFromString(@"statusBarView"));
+        if (![statusBar.backgroundColor isEqual:UIColor.blackColor]) statusBar.backgroundColor = UIColor.blackColor;
     }
+    objc_setAssociatedObject(layerView, &YTKACEBlackWatchStatusKey, black ? @YES : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
-    if (statusBar == nil || CGRectIsEmpty(statusBar.bounds)) {
-        if (backdrop != nil) {
-            [backdrop removeFromSuperlayer];
-            objc_setAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
+    ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
+    SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
+    if (OriginalWatchStatusBackground != NULL &&
+        (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey))) {
+        YTKACEOLEDWatchStatusBackground(layerView, update);
+    }
+}
+
+static void YTKACEOLEDWatchCinematicSnapshot(UIView *layerView, SEL selector) {
+    if (!YTKACEOLEDEmbeddedStatus(layerView)) {
+        ((void (*)(id, SEL))OriginalWatchCinematicSnapshot)(layerView, selector);
+    }
+}
+
+static UIColor *YTKACEOLEDWatchCinematicColor(UIView *watch, SEL selector) {
+    if (YTKACEOLEDEmbeddedWatch(watch)) return UIColor.blackColor;
+    return ((id (*)(id, SEL))OriginalWatchCinematicColor)(watch, selector);
+}
+
+static void YTKACEOLEDWatchNextBackground(UIView *watch, SEL selector) {
+    ((void (*)(id, SEL))OriginalWatchNextBackground)(watch, selector);
+    if (YTKACEOLEDEmbeddedWatch(watch)) {
+        UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
+        wrapper.backgroundColor = UIColor.blackColor;
+        objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) {
+        objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
+    ((void (*)(id, SEL))OriginalWatchLayout)(watch, selector);
+    if (OriginalWatchNextBackground == NULL) return;
+    if (YTKACEOLEDEmbeddedWatch(watch)) {
+        UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
+        if (wrapper != nil && ![wrapper.backgroundColor isEqual:UIColor.blackColor]) {
+            YTKACEOLEDWatchNextBackground(watch, NSSelectorFromString(@"updateIphoneWatchNextBackgroundColor"));
         }
-        return;
+    } else if (objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) {
+        YTKACEOLEDWatchNextBackground(watch, NSSelectorFromString(@"updateIphoneWatchNextBackgroundColor"));
     }
+}
 
-    // YouTube can place a cinematic snapshot inside this strip during rotation.
-    // The black layer sits above that snapshot, behind the system status items.
-    if (backdrop == nil) {
-        backdrop = [CALayer layer];
-        backdrop.backgroundColor = UIColor.blackColor.CGColor;
-        backdrop.zPosition = 1.0;
-        objc_setAssociatedObject(watch, &YTKACEOLEDStatusBarLayerKey, backdrop,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static BOOL YTKACEOLEDWatchCinematicDisabled(id controller) {
+    id responder = YTKACEOLEDObject(controller, NSSelectorFromString(@"parentResponder"));
+    UIView *watch = YTKACEOLEDObject(responder, NSSelectorFromString(@"watchView"));
+    return YTKACEOLEDEmbeddedWatch(watch);
+}
+
+static BOOL YTKACEOLEDCinematicAllowed(id controller, SEL selector) {
+    return !YTKACEOLEDWatchCinematicDisabled(controller) &&
+        ((BOOL (*)(id, SEL))OriginalCinematicAllowed)(controller, selector);
+}
+
+static void YTKACEOLEDCinematicAnimate(id controller, SEL selector, double alpha, double duration) {
+    if (YTKACEOLEDWatchCinematicDisabled(controller)) {
+        alpha = 0.0;
+        duration = 0.0;
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    backdrop.frame = statusBar.bounds;
-    if (backdrop.superlayer != statusBar.layer) [statusBar.layer addSublayer:backdrop];
-    [CATransaction commit];
+    ((void (*)(id, SEL, double, double))OriginalCinematicAnimate)(controller, selector, alpha, duration);
 }
 
 static void YTKACERefreshStatusBars(UIViewController *controller) {
@@ -711,6 +777,20 @@ void YTKACEInstallOLEDHooks(void) {
                               (IMP)YTKACEOLEDFullscreenRotationAmbient, &OriginalFullscreenRotationAmbient);
     YTKACEInstallInstanceHook(@"YTWatchLayerView", @"layoutSubviews",
                               (IMP)YTKACEOLEDWatchLayerLayout, &OriginalWatchLayerLayout);
+    YTKACEInstallInstanceHook(@"YTWatchLayerView", @"updateStatusBarBackgroundColor",
+                              (IMP)YTKACEOLEDWatchStatusBackground, &OriginalWatchStatusBackground);
+    YTKACEInstallInstanceHook(@"YTWatchLayerView", @"addCinematicSnapshotView",
+                              (IMP)YTKACEOLEDWatchCinematicSnapshot, &OriginalWatchCinematicSnapshot);
+    YTKACEInstallInstanceHook(@"YTWatchView", @"cinematicBackgroundColor",
+                              (IMP)YTKACEOLEDWatchCinematicColor, &OriginalWatchCinematicColor);
+    YTKACEInstallInstanceHook(@"YTWatchView", @"updateIphoneWatchNextBackgroundColor",
+                              (IMP)YTKACEOLEDWatchNextBackground, &OriginalWatchNextBackground);
+    YTKACEInstallInstanceHook(@"YTWatchView", @"layoutSubviews",
+                              (IMP)YTKACEOLEDWatchLayout, &OriginalWatchLayout);
+    YTKACEInstallInstanceHook(@"YTWatchCinematicContainerController", @"isCinematicLightingAllowed",
+                              (IMP)YTKACEOLEDCinematicAllowed, &OriginalCinematicAllowed);
+    YTKACEInstallInstanceHook(@"YTWatchCinematicContainerController", @"animateCinematicContainerAlphaValue:duration:",
+                              (IMP)YTKACEOLEDCinematicAnimate, &OriginalCinematicAnimate);
     YTKACEInstallInstanceHook(@"YCHAsyncLiveChatCollectionViewController",
                               @"viewDidLayoutSubviews",
                               (IMP)YTKACELiveChatDidLayout,

@@ -16,6 +16,8 @@ static IMP OriginalAddInteraction;
 static IMP OriginalSemanticContent;
 static IMP OriginalSetSemanticContent;
 static IMP OriginalCaptionControllerAlloc;
+static IMP OriginalFloatingMiniPlayerLayout;
+static IMP OriginalMiniPlayerCircleVisibility;
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEMiscOriginals;
 static const void *YTKACECaptionTracksAssociation =
     &YTKACECaptionTracksAssociation;
@@ -75,6 +77,29 @@ static IMP YTKACEMiscOriginal(id receiver, SEL selector) {
 
 static BOOL YTKACEMiniPlayerEnabled(void) {
     return YTKACEFeatureEnabled(@"YTKACE.Preference.Playback.KidsMiniPlayer");
+}
+
+static void YTKACEHideMiniPlayerButtonCircles(UIView *view) {
+    static Ivar actionBackground;
+    static Ivar closeBackground;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = NSClassFromString(@"YTWatchFloatingMiniplayerWithPersistentControlsView");
+        actionBackground = class_getInstanceVariable(cls, "_actionButtonCircularBackgroundView");
+        closeBackground = class_getInstanceVariable(cls, "_closeButtonCircularBackgroundView");
+    });
+    if (actionBackground != NULL) ((UIView *)object_getIvar(view, actionBackground)).hidden = YES;
+    if (closeBackground != NULL) ((UIView *)object_getIvar(view, closeBackground)).hidden = YES;
+}
+
+static void YTKACEFloatingMiniPlayerLayout(UIView *view, SEL selector) {
+    ((void (*)(id, SEL))OriginalFloatingMiniPlayerLayout)(view, selector);
+    if (YTKACEMasterEnabled()) YTKACEHideMiniPlayerButtonCircles(view);
+}
+
+static void YTKACEMiniPlayerCircleVisibility(UIView *view, SEL selector, BOOL hidden) {
+    ((void (*)(id, SEL, BOOL))OriginalMiniPlayerCircleVisibility)(view, selector, hidden);
+    if (YTKACEMasterEnabled()) YTKACEHideMiniPlayerButtonCircles(view);
 }
 
 static NSString *const YTKACELayoutIdiomKey = @"YTKACE.Preference.App.LayoutIdiom";
@@ -738,6 +763,11 @@ static void YTKACEDiscoverMiscHooks(void) {
 }
 
 void YTKACEInstallMiscellaneousHooks(void) {
+    NSString *miniPlayerView = @"YTWatchFloatingMiniplayerWithPersistentControlsView";
+    YTKACEInstallInstanceHook(miniPlayerView, @"layoutSubviews",
+                              (IMP)YTKACEFloatingMiniPlayerLayout, &OriginalFloatingMiniPlayerLayout);
+    YTKACEInstallInstanceHook(miniPlayerView, @"togglePlayerControlsShouldHideCircularBackground:",
+                              (IMP)YTKACEMiniPlayerCircleVisibility, &OriginalMiniPlayerCircleVisibility);
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults objectForKey:@"YTKACE.Preference.Playback.CaptionsMode"] == nil) {
         NSInteger legacy = [defaults boolForKey:@"YTKACE.Preference.Playback.CaptionsDisabled"] ? 2

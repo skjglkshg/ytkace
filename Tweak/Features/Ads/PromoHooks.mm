@@ -4,6 +4,7 @@
 #import "../../Runtime/Preferences.h"
 
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 
 static IMP OriginalMealbarPromo;
 static IMP OriginalPromosheet;
@@ -13,6 +14,8 @@ static IMP OriginalShouldShowUpgrade;
 static IMP OriginalShouldShowUpgradeDialog;
 static IMP OriginalYouTherePrompt;
 static IMP OriginalThrottleInterstitial;
+static IMP OriginalFilterFullscreenInterstitial;
+static IMP OriginalShowInterstitialPromo;
 
 static BOOL YTKACEHidePromos(void) {
     return YTKACEFeatureEnabled(@"YTKACE.Preference.Ads.PremiumPromosHidden");
@@ -96,19 +99,41 @@ static BOOL YTKACEYouThereCommands(id receiver, SEL selector) {
          ((BOOL (*)(id, SEL))OriginalYouThereCommands)(receiver, selector));
 }
 
-static BOOL YTKACEInterstitialIsPromo(id command, NSString **outMatch) {
+static BOOL YTKACEIsPremiumRenewal(id renderer) {
+    if (renderer == nil) return NO;
+    NSString *description = [[renderer description] lowercaseString];
+    SEL dataSelector = NSSelectorFromString(@"data");
+    NSData *data = [renderer respondsToSelector:dataSelector]
+        ? ((id (*)(id, SEL))objc_msgSend)(renderer, dataSelector) : nil;
+    if (![data isKindOfClass:NSData.class]) data = nil;
+    BOOL (^contains)(NSString *) = ^BOOL(NSString *marker) {
+        if ([description containsString:marker.lowercaseString]) return YES;
+        if (data.length == 0) return NO;
+        NSData *bytes = [marker dataUsingEncoding:NSUTF8StringEncoding];
+        return [data rangeOfData:bytes options:0 range:NSMakeRange(0, data.length)].location != NSNotFound;
+    };
+    if (!contains(@"YouTube Premium") && !contains(@"youtube_premium")) return NO;
+    if (contains(@"再開しませんか") || (contains(@"今すぐ更新する") && contains(@"更新しない"))) return YES;
+    for (NSString *marker in @[@"resume your youtube premium", @"renew your youtube premium",
+                               @"restart your youtube premium", @"rejoin youtube premium",
+                               @"resume your membership", @"renew your membership",
+                               @"renew now", @"premium_winback", @"premium_renewal"]) {
+        if (contains(marker)) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACEInterstitialIsPromo(id command) {
     if (command == nil) return NO;
     NSString *text = [[command description] lowercaseString];
     if (text.length == 0) return NO;
     if ([text containsString:@"post"] || [text containsString:@"image"] ||
         [text containsString:@"lightbox"] || [text containsString:@"attachment"]) {
-        if (outMatch != NULL) *outMatch = @"post content";
         return NO;
     }
     for (NSString *marker in @[@"premium", @"upsell", @"mealbar",
                                @"promo_sheet", @"promosheet"]) {
         if ([text containsString:marker]) {
-            if (outMatch != NULL) *outMatch = marker;
             return YES;
         }
     }
@@ -116,15 +141,25 @@ static BOOL YTKACEInterstitialIsPromo(id command, NSString **outMatch) {
 }
 
 static BOOL YTKACEShouldThrottleInterstitial(id receiver, SEL selector) {
-    if (YTKACEHidePromos()) {
-        NSString *match = nil;
-        BOOL promo = YTKACEInterstitialIsPromo(receiver, &match);
-        if (promo) {
-            return YES;
-        }
-    }
+    if (YTKACEHidePromos() && (YTKACEInterstitialIsPromo(receiver) || YTKACEIsPremiumRenewal(receiver))) return YES;
     return OriginalThrottleInterstitial != NULL &&
         ((BOOL (*)(id, SEL))OriginalThrottleInterstitial)(receiver, selector);
+}
+
+static BOOL YTKACEFilterFullscreenInterstitial(id receiver, SEL selector, id command) {
+    if (YTKACEHidePromos() && YTKACEIsPremiumRenewal(command)) {
+        YTKACEDebugLog(@"promo", @"blocked fullscreen Premium renewal prompt");
+        return YES;
+    }
+    return ((BOOL (*)(id, SEL, id))OriginalFilterFullscreenInterstitial)(receiver, selector, command);
+}
+
+static void YTKACEShowInterstitialPromo(id receiver, SEL selector, id renderer, BOOL throttle, id parent) {
+    if (YTKACEHidePromos() && YTKACEIsPremiumRenewal(renderer)) {
+        YTKACEDebugLog(@"promo", @"blocked Premium renewal promo renderer");
+        return;
+    }
+    ((void (*)(id, SEL, id, BOOL, id))OriginalShowInterstitialPromo)(receiver, selector, renderer, throttle, parent);
 }
 
 void YTKACEInstallPromoHooks(void) {
@@ -164,4 +199,10 @@ void YTKACEInstallPromoHooks(void) {
                               @"shouldThrottleInterstitial",
                               (IMP)YTKACEShouldThrottleInterstitial,
                               &OriginalThrottleInterstitial);
+    YTKACEInstallInstanceHook(@"YTBrowseResponseViewController",
+                              @"shouldFilterShowFullscreenInterstitialCommand:",
+                              (IMP)YTKACEFilterFullscreenInterstitial, &OriginalFilterFullscreenInterstitial);
+    YTKACEInstallInstanceHook(@"YTInterstitialPromoViewControllerImpl",
+                              @"showInterstitialPromo:enableClientImpressionThrottling:interstitialParentResponder:",
+                              (IMP)YTKACEShowInterstitialPromo, &OriginalShowInterstitialPromo);
 }

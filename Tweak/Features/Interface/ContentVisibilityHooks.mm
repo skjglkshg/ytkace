@@ -2463,14 +2463,17 @@ static YTKACEFeedSurface YTKACEShortsSurface(id receiver) {
     return surface;
 }
 
+static BOOL YTKACEKeepsShortsForBrowseID(NSString *browseID) {
+    // Opened playlists use a VL browse ID, including Saved Shorts. Their
+    // contents may be delivered by a child collection or a continuation.
+    return [browseID hasPrefix:@"VL"] || [browseID isEqualToString:@"FEhistory"] ||
+        [browseID isEqualToString:@"FElibrary"] || [browseID isEqualToString:@"FEplaylist_aggregation"];
+}
+
 static BOOL YTKACEKeepsShortsInFeed(id receiver) {
-    NSString *browseID = YTKACEBrowseID(receiver);
-    static NSSet<NSString *> *personal;
-    if (personal == nil) {
-        personal = [NSSet setWithArray:@[@"FEhistory", @"FElibrary",
-            @"FEplaylist_aggregation"]];
-    }
-    if ([personal containsObject:browseID]) return YES;
+    if (YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(receiver))) return YES;
+    id browse = YTKACESurfaceAncestor(receiver, @"YTBrowseViewController");
+    if (browse != receiver && YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(browse))) return YES;
     YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
     BOOL keep = NO;
     switch (surface) {
@@ -2774,7 +2777,13 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
     if (wanted == 0 && !hideAIBlock && !hideAIWarn) return adFiltered;
     NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:adFiltered.count];
     for (id section in adFiltered) {
-        YTKACEFeedKind kind = wanted != 0 ? YTKACEFeedKindForSection(section, wanted) : 0;
+        // The playlist's actual list can arrive before the controller has
+        // its browse ID. Treat it like the rest of an opened playlist.
+        YTKACEFeedKind sectionWanted = wanted;
+        if (hideShorts && YTKACEFastHasSel(section, @selector(hasPlaylistVideoListRenderer))) {
+            sectionWanted = (YTKACEFeedKind)(sectionWanted & ~YTKACEFeedKindShorts);
+        }
+        YTKACEFeedKind kind = sectionWanted != 0 ? YTKACEFeedKindForSection(section, sectionWanted) : 0;
         NSString *cut = nil;
         if ((hideAIBlock || hideAIWarn) && YTKACESectionIsAIChannel(receiver, section, hideAIBlock, hideAIWarn)) {
             continue;
