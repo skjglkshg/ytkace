@@ -26,6 +26,8 @@ BOOL YTKACEQueueOwnsCurrentVideo(void);
 NSString * _Nullable YTKACELastVideoID(void);
 void YTKACEInstallGlobalDownloadMiniPlayer(void);
 void YTKACEInstallOLEDHooks(void);
+void YTKACETraceMiniTransition(UIView *mini);
+void YTKACERefreshSubscriptionStrips(UICollectionView *feed);
 void YTKACEApplyLiveChatRows(UICollectionView *collection);
 void YTKACERestoreLiveChatRow(UIView *row);
 void YTKACEInstallStartupHooks(void);

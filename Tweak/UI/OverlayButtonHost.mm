@@ -930,6 +930,56 @@ static void YTKACEMoveNativeTopItem(UIView *item, UIView *container, NSArray<UIV
     [UIView performWithoutAnimation:^{ item.frame = frame; }];
 }
 
+// Some builds draw a separate circular material behind Cast. Identify it
+// before reordering, while the native coordinates still match.
+static BOOL YTKACETopDisc(UIView *view) {
+    CGFloat w = CGRectGetWidth(view.bounds), h = CGRectGetHeight(view.bounds);
+    if (w < 22 || w > 56 || fabs(w - h) > 2 || [view isKindOfClass:UIControl.class]) return NO;
+    return [view isKindOfClass:UIVisualEffectView.class] ||
+           (view.layer.cornerRadius >= w * 0.42 && ![view isKindOfClass:UIImageView.class]);
+}
+
+static void YTKACEAlignTopControl(UIView *control, UIView *item, NSArray<UIView *> *items) {
+    if (!control || !item.superview) return;
+    static char discKey;
+    UIView *container = item.superview;
+    NSHashTable<UIView *> *discs = objc_getAssociatedObject(item, &discKey);
+    if (!discs) {
+        discs = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(item, &discKey, discs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGPoint center = CGPointMake(CGRectGetMidX(control.bounds), CGRectGetMidY(control.bounds));
+    CGPoint anchor = [control convertPoint:center toView:container];
+    if (!objc_getAssociatedObject(item, YTKACETopPinAssociation)) {
+        for (UIView *candidate in container.subviews) {
+            if ([items containsObject:candidate] || !YTKACETopDisc(candidate)) continue;
+            if (fabs(candidate.center.x - anchor.x) <= 6 && fabs(candidate.center.y - anchor.y) <= 6)
+                [discs addObject:candidate];
+        }
+    }
+    [UIView performWithoutAnimation:^{
+        for (UIView *disc in discs.allObjects) {
+            if (disc.superview == container && !CGPointEqualToPoint(disc.center, anchor)) disc.center = anchor;
+        }
+        if (item != control && control.superview == item) {
+            CGPoint local = [control convertPoint:center toView:item];
+            for (UIView *sibling in item.subviews) {
+                if (sibling != control && YTKACETopDisc(sibling) && !CGPointEqualToPoint(sibling.center, local))
+                    sibling.center = local;
+            }
+        }
+        for (UIView *child in control.subviews) {
+            if (YTKACETopDisc(child) && !CGPointEqualToPoint(child.center, center)) child.center = center;
+        }
+        if ([control isKindOfClass:UIButton.class]) {
+            UIButton *button = (UIButton *)control;
+            UIImageView *icon = button.imageView;
+            if (icon && !button.currentTitle.length && icon.superview == control &&
+                !CGPointEqualToPoint(icon.center, center)) icon.center = center;
+        }
+    }];
+}
+
 static void YTKACESizeNativeTopIcon(UIButton *button, BOOL fullSize) {
     UIImage *icon = [button imageForState:UIControlStateNormal];
     const CGFloat edge = MAX(icon.size.width, icon.size.height);
@@ -973,6 +1023,7 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
     if (!mixed) objc_setAssociatedObject(top, YTKACETopSlotsAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     NSDictionary *identifiers = YTKACENativeTopIdentifiers();
+    NSMapTable<UIView *, UIView *> *controls = [NSMapTable strongToStrongObjectsMapTable];
     UIView *container = nil;
     NSMutableDictionary<NSString *, UIView *> *items = [NSMutableDictionary dictionary];
     for (NSString *name in order) {
@@ -993,6 +1044,8 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
         if ([view isKindOfClass:UIButton.class]) {
             YTKACESizeNativeTopIcon((UIButton *)view, ![name isEqualToString:@"autoplay"]);
         }
+        if ([name isEqualToString:@"cast"] || [name isEqualToString:@"captions"])
+            [controls setObject:view forKey:item];
         items[name] = item;
     }
     NSMutableArray<UIView *> *visible = [NSMutableArray array];
@@ -1030,10 +1083,31 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
     }
     CGFloat right = MIN(CGRectGetWidth(container.bounds), CGRectGetMaxX([overlay convertRect:overlay.safeAreaLayoutGuide.layoutFrame toView:container])) - 2.0;
     const CGFloat gap = MIN(4.0, metrics.CGPointValue.y);
+    // Keep the existing right edge and custom slots. Reserve a 44pt pitch
+    // for native controls when space permits, including the autoplay switch.
+    CGFloat needed = 0;
+    for (UIView *v in visible) needed += CGRectGetWidth(v.frame);
+    for (NSNumber *w in widths) needed += w.doubleValue;
+    CGFloat room = right - CGRectGetMinX([overlay convertRect:overlay.safeAreaLayoutGuide.layoutFrame toView:container]) - 48 - needed;
+    CGFloat spacing = MAX(gap, MIN(16.0, room / MAX(1.0, (CGFloat)visible.count - 1)));
+    NSArray *allItems = items.allValues;
+    for (UIView *v in controls) YTKACEAlignTopControl([controls objectForKey:v], v, allItems);
+    void (^place)(UIView *, CGFloat) = ^(UIView *v, CGFloat x) {
+        YTKACEMoveNativeTopItem(v, container, allItems, x);
+        YTKACEAlignTopControl([controls objectForKey:v], v, allItems);
+    };
+    CGFloat (^rowGap)(UIView *, UIView *) = ^CGFloat(UIView *left, UIView *next) {
+        if (!left || !next) return gap;
+        CGFloat half = (CGRectGetWidth(left.frame) + CGRectGetWidth(next.frame)) * 0.5;
+        return MAX(gap, MIN(spacing, MAX(8.0, 44.0 - half)));
+    };
     if (!mixed) {
+        UIView *previous = nil;
         for (UIView *item in visible.reverseObjectEnumerator) {
-            YTKACEMoveNativeTopItem(item, container, items.allValues, right - CGRectGetWidth(item.frame));
-            right = CGRectGetMinX(item.frame) - gap;
+            if (previous) right -= rowGap(item, previous);
+            place(item, right - CGRectGetWidth(item.frame));
+            right = CGRectGetMinX(item.frame);
+            previous = item;
         }
         return;
     }
@@ -1052,13 +1126,17 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
     }
     const CGFloat midY = CGRectGetMidY(visible.firstObject.frame);
     NSMutableDictionary<NSString *, NSValue *> *slotByName = [NSMutableDictionary dictionary];
+    UIView *previousNative = nil;
     for (NSString *name in sequence.reverseObjectEnumerator) {
         UIView *item = items[name];
         if (item != nil) {
-            YTKACEMoveNativeTopItem(item, container, items.allValues, right - CGRectGetWidth(item.frame));
+            if (previousNative) right -= rowGap(item, previousNative) - gap;
+            place(item, right - CGRectGetWidth(item.frame));
             right = CGRectGetMinX(item.frame) - gap;
+            previousNative = item;
             continue;
         }
+        previousNative = nil;
         // YouTube spaces its icons, not its tap areas: our buttons pad their
         // icon by 8pt a side, so that padding sits in YouTube's gap.
         const CGFloat width = widths[[names indexOfObject:name]].doubleValue;

@@ -62,6 +62,12 @@ static IMP OriginalActionCellControllerInit;
 static IMP OriginalActionCellSize;
 static IMP OriginalActionCellSizeWithInsets;
 static IMP OriginalASCollectionViewLayout;
+static char feedNameKey, feedProbeKey;
+static NSHashTable<UICollectionView *> *observedFeeds;
+static void YTKACERecordFeedReuse(UIView *cell);
+static IMP OriginalFeedReload;
+static void YTKACEObserveFeed(UICollectionView *feed, BOOL reload);
+static void YTKACEFeedReload(UICollectionView *feed, SEL selector);
 static IMP OriginalContentHostCellLayout;
 static const void *YTKACEContentHiddenAssociation = &YTKACEContentHiddenAssociation;
 static const void *YTKACEHostCellAssociation = &YTKACEHostCellAssociation;
@@ -855,6 +861,8 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     }
     if (receiver.window == nil) return;
     YTKACEApplyLiveChatRows(receiver);
+    if (YTKACEDebugLogsEnabled() && CGRectGetHeight(receiver.bounds) > 160)
+        YTKACEObserveFeed(receiver, NO);
     CGFloat height = CGRectGetHeight(receiver.bounds);
     if (height < 36.0 || height > 68.0) return;
     // Do not let a previous watch page opt every short collection into bar layout.
@@ -988,7 +996,10 @@ static BOOL YTKACEEnsureActionCollectionLayoutHook(void) {
         @"ASCollectionView", @"layoutSubviews",
         (IMP)YTKACEASCollectionViewLayout,
         &OriginalASCollectionViewLayout);
-    if (installed && OriginalASCollectionViewLayout != NULL) return YES;
+    if (installed && OriginalASCollectionViewLayout != NULL) {
+        YTKACEInstallInstanceHook(@"ASCollectionView", @"reloadData", (IMP)YTKACEFeedReload, &OriginalFeedReload);
+        return YES;
+    }
     return NO;
 }
 
@@ -1066,25 +1077,24 @@ static void YTKACEHostCellCollapse(UIView *cell, BOOL firstCollapse) {
     cell.frame = frame;
     cell.hidden = YES;
     cell.userInteractionEnabled = NO;
-    // Reapplying a hidden cell's frame during layout must not invalidate the
-    // entire collection again. Schedule just one invalidation per batch.
+    // The section filter already drops posts. For a late-rendered fallback
+    // update just its own item; full-list invalidation can blank unrelated rows.
     if (!firstCollapse) return;
-    for (UIView *ancestor = cell.superview; ancestor != nil;
-         ancestor = ancestor.superview) {
-        if ([ancestor isKindOfClass:UICollectionView.class]) {
-            static char pendingKey;
-            if (objc_getAssociatedObject(ancestor, &pendingKey)) break;
-            objc_setAssociatedObject(ancestor, &pendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            __weak UICollectionView *weakCollection = (UICollectionView *)ancestor;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                UICollectionView *collection = weakCollection;
-                if (collection == nil) return;
-                objc_setAssociatedObject(collection, &pendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                if (collection.window != nil) [collection.collectionViewLayout invalidateLayout];
-            });
-            break;
-        }
-    }
+    YTKACEDebugLog(@"feed-cell", @"collapse %@", NSStringFromClass(cell.class));
+    __weak UIView *weakCell = cell;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *current = weakCell;
+        if (!current.window || !objc_getAssociatedObject(current, YTKACEHostCellAssociation) ||
+            ![current isKindOfClass:UICollectionViewCell.class]) return;
+        UICollectionView *feed = YTKACEActionCollectionView(current);
+        NSIndexPath *path = [feed indexPathForCell:(UICollectionViewCell *)current];
+        UICollectionViewLayout *layout = feed.collectionViewLayout;
+        if (!path || !layout || feed.hasUncommittedUpdates) return;
+        UICollectionViewLayoutInvalidationContext *context = [[[[layout class] invalidationContextClass] alloc] init];
+        [context invalidateItemsAtIndexPaths:@[path]];
+        [layout invalidateLayoutWithContext:context];
+        YTKACEDebugLog(@"feed-cell", @"invalidate section=%ld item=%ld", (long)path.section, (long)path.item);
+    });
 }
 
 static void YTKACECollapseHostCell(UIView *view) {
@@ -1096,12 +1106,9 @@ static void YTKACECollapseHostCell(UIView *view) {
         cell = cell.superview;
     }
     view.hidden = YES;
-    if (cell == nil) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [view removeFromSuperview];
-        });
-        return;
-    }
+    // No host yet. Do not asynchronously remove a view that may already
+    // have been rebound by the time the next main-queue block runs.
+    if (cell == nil) return;
     BOOL associated = [objc_getAssociatedObject(
         cell, YTKACEHostCellAssociation) boolValue];
     objc_setAssociatedObject(cell, YTKACEHostCellAssociation, @YES,
@@ -1145,11 +1152,13 @@ static NSUInteger YTKACESizableChildCount(UIView *view) {
 }
 
 static void YTKACEActionCellPrepareForReuse(UIView *receiver, SEL selector) {
+    if (YTKACEDebugLogsEnabled()) YTKACERecordFeedReuse(receiver);
     YTKACERestoreLiveChatRow(receiver);
     if ([objc_getAssociatedObject(receiver, YTKACEHostCellAssociation) boolValue]) {
         objc_setAssociatedObject(receiver, YTKACEHostCellAssociation, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         atomic_fetch_sub(&YTKACEHostCellCount, 1);
+        YTKACEDebugLog(@"feed-cell", @"reuse collapsed cell");
         receiver.hidden = NO;
         receiver.userInteractionEnabled = YES;
     }
@@ -2817,7 +2826,13 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
 
 static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
     NSArray *filtered = YTKACEFilteredFeedSectionsImpl(receiver, sections);
-    if (![sections isKindOfClass:NSArray.class] || filtered.count == sections.count) return filtered;
+    if (![sections isKindOfClass:NSArray.class] || ![filtered isKindOfClass:NSArray.class]) return filtered;
+    // Keep the original batch identity for an unchanged renderer sequence.
+    if (filtered.count == sections.count) {
+        for (NSUInteger i = 0; i < sections.count; ++i)
+            if (sections[i] != filtered[i]) return filtered;
+        return sections;
+    }
     YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
     if (surface != YTKACEFeedSurfaceHome && surface != YTKACEFeedSurfaceSubscriptions) return filtered;
     YTKACEFeedInitSels();
@@ -2832,6 +2847,129 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
             YTKACESectionHasContinuation(itemSection)) [result addObject:section];
     }
     return result;
+}
+
+
+
+static NSString *YTKACEFeedName(id owner) {
+    NSString *key = YTKACEBrowseID(owner);
+    if ([key isEqualToString:@"FEsubscriptions"]) return @"subs";
+    if ([key isEqualToString:@"FElibrary"] || [key isEqualToString:@"FEyou"] ||
+        [key isEqualToString:@"FEaccount"] || [key isEqualToString:@"FEhistory"]) return @"library";
+    return nil;
+}
+
+static NSString *YTKACEVisibleFeedName(UICollectionView *feed) {
+    NSString *name = objc_getAssociatedObject(feed, &feedNameKey);
+    if (name) return name;
+    UIResponder *owner = feed.nextResponder;
+    for (int i = 0; owner && i < 18; ++i, owner = owner.nextResponder) {
+        if (![owner isKindOfClass:UIViewController.class]) continue;
+        name = YTKACEFeedName(owner);
+        if (name) {
+            objc_setAssociatedObject(feed, &feedNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            break;
+        }
+    }
+    return name;
+}
+
+// Bounded sampling of rendered content. No images, titles or URLs are saved.
+static int YTKACEFeedImages(CALayer *layer, int *budget) {
+    if (*budget <= 0 || layer.hidden || layer.opacity < 0.05f) return 0;
+    --*budget;
+    int count = layer.contents && CGRectGetWidth(layer.bounds) >= 72 && CGRectGetHeight(layer.bounds) >= 40 ? 1 : 0;
+    for (CALayer *child in layer.sublayers) {
+        if (*budget <= 0) break;
+        count += YTKACEFeedImages(child, budget);
+    }
+    return count;
+}
+
+@interface YTKACEFeedProbe : NSObject
+@property(nonatomic, weak) UICollectionView *feed;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) CFTimeInterval until;
+@property(nonatomic) CFTimeInterval last;
+@property(nonatomic) NSInteger cells, images, hidden;
+@property(nonatomic) NSUInteger layouts, reused;
+@end
+
+@implementation YTKACEFeedProbe
+- (void)tick:(CADisplayLink *)link {
+    UICollectionView *feed = self.feed;
+    if (!feed.window || link.timestamp > self.until || !YTKACEDebugLogsEnabled()) {
+        [link invalidate];
+        self.link = nil;
+        self.last = 0;
+        return;
+    }
+    NSArray *cells = feed.visibleCells;
+    NSInteger images = 0, hidden = 0;
+    for (UICollectionViewCell *cell in cells) {
+        if (cell.hidden || cell.alpha < 0.05) { ++hidden; continue; }
+        int budget = 36;
+        images += YTKACEFeedImages(cell.layer, &budget);
+    }
+    double dt = self.last ? (link.timestamp - self.last) * 1000.0 : 0;
+    if (!self.last || dt > 40 || self.cells != (NSInteger)cells.count ||
+        self.images != images || self.hidden != hidden || self.reused) {
+        YTKACEDebugLog(@"feed-frame", @"%@ y=%.0f cells=%lu hidden=%ld imageLayers=%ld layouts=%lu reuse=%lu dt=%.1fms refreshing=%d",
+            objc_getAssociatedObject(feed, &feedNameKey), feed.contentOffset.y, (unsigned long)cells.count,
+            (long)hidden, (long)images, (unsigned long)self.layouts, (unsigned long)self.reused, dt, feed.refreshControl.refreshing);
+        self.layouts = self.reused = 0;
+    }
+    self.last = link.timestamp;
+    self.cells = cells.count;
+    self.images = images;
+    self.hidden = hidden;
+}
+@end
+
+static void YTKACERecordFeedReuse(UIView *cell) {
+    YTKACEFeedProbe *probe = objc_getAssociatedObject(YTKACEActionCollectionView(cell), &feedProbeKey);
+    if (probe.link) probe.reused++;
+}
+
+static void YTKACEObserveFeed(UICollectionView *feed, BOOL reload) {
+    if (!feed.window || !YTKACEDebugLogsEnabled() || !YTKACEVisibleFeedName(feed)) return;
+    YTKACEFeedProbe *probe = objc_getAssociatedObject(feed, &feedProbeKey);
+    if (!probe) {
+        probe = [YTKACEFeedProbe new];
+        probe.feed = feed;
+        if (!observedFeeds) observedFeeds = [NSHashTable weakObjectsHashTable];
+        [observedFeeds addObject:feed];
+        objc_setAssociatedObject(feed, &feedProbeKey, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!reload) probe.layouts++;
+    probe.until = MAX(probe.until, CACurrentMediaTime() + (reload ? 2.0 : 0.6));
+    if (!probe.link) {
+        probe.link = [CADisplayLink displayLinkWithTarget:probe selector:@selector(tick:)];
+        [probe.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
+void YTKACETraceMiniTransition(UIView *mini) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    YTKACEDebugLog(@"feed-player", @"mini attached=%d", mini.window != nil);
+    for (UICollectionView *feed in observedFeeds.allObjects) {
+        if (feed.window && (!mini.window || mini.window == feed.window)) YTKACEObserveFeed(feed, YES);
+    }
+}
+
+static void YTKACEFeedReload(UICollectionView *feed, SEL selector) {
+    NSString *name = NSThread.isMainThread && feed.window && CGRectGetHeight(feed.bounds) > 160
+        ? YTKACEVisibleFeedName(feed) : nil;
+    if (!name || !YTKACEMasterEnabled()) {
+        ((void (*)(id, SEL))OriginalFeedReload)(feed, selector);
+        return;
+    }
+    YTKACEDebugLog(@"feed-reload", @"%@ y=%.0f", name, feed.contentOffset.y);
+    [UIView performWithoutAnimation:^{
+        ((void (*)(id, SEL))OriginalFeedReload)(feed, selector);
+    }];
+    if ([name isEqualToString:@"subs"]) YTKACERefreshSubscriptionStrips(feed);
+    YTKACEObserveFeed(feed, YES);
 }
 
 static IMP OriginalFeedScrollViewDidScroll;
@@ -2867,6 +3005,20 @@ static id YTKACESectionControllers(id receiver, SEL selector,
     if (OriginalSectionControllers == NULL) return nil;
     YTKACEEnsureStructuralActionHook();
     NSArray *filtered = YTKACEFilteredFeedSections(receiver, sections);
+    if (NSThread.isMainThread && (YTKACEMasterEnabled() || YTKACEDebugLogsEnabled())) {
+        NSString *name = YTKACEFeedName(receiver) ?: YTKACEFeedName(YTKACESurfaceAncestor(receiver, @"YTBrowseViewController"));
+        BOOL loaded = ![receiver isKindOfClass:UIViewController.class] || [(UIViewController *)receiver isViewLoaded];
+        id feed = loaded && name ? YTKACEFastChildSel(receiver, @selector(collectionView)) : nil;
+        if ([feed isKindOfClass:UICollectionView.class]) {
+            objc_setAssociatedObject(feed, &feedNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            if ([name isEqualToString:@"subs"]) YTKACERefreshSubscriptionStrips(feed);
+            YTKACEObserveFeed(feed, YES);
+        }
+        if (name)
+            YTKACEDebugLog(@"feed-sections", @"%@ %@ before=%lu after=%lu reloadMap=%d",
+                name ?: @"other", NSStringFromClass([receiver class]), (unsigned long)sections.count,
+                (unsigned long)filtered.count, reloadMap != nil);
+    }
     return ((id (*)(id, SEL, id, id))OriginalSectionControllers)(
         receiver, selector, filtered, reloadMap);
 }
@@ -3106,6 +3258,9 @@ static void YTKACEDisplayViewDidMove(UIView *receiver, SEL selector) {
     if (OriginalDisplayViewDidMove != NULL) {
         ((void (*)(id, SEL))OriginalDisplayViewDidMove)(receiver, selector);
     }
+    // A cell leaving the window is about to be recycled. Do not hide or
+    // invalidate its former section again from didMoveToWindow.
+    if (!receiver.window) return;
     YTKACEApplyContentVisibility(receiver);
     YTKACEConsiderProductDisplayView(receiver, receiver.accessibilityIdentifier);
     YTKACEReturnDislikeConsiderView(receiver);

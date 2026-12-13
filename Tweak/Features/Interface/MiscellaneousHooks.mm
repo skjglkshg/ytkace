@@ -92,6 +92,12 @@ static void YTKACEHideMiniPlayerButtonCircles(UIView *view) {
     if (closeBackground != NULL) ((UIView *)object_getIvar(view, closeBackground)).hidden = YES;
 }
 
+static IMP OriginalMiniWindow;
+static void YTKACEMiniWindow(UIView *view, SEL selector) {
+    ((void (*)(id, SEL))OriginalMiniWindow)(view, selector);
+    YTKACETraceMiniTransition(view);
+}
+
 static void YTKACEFloatingMiniPlayerLayout(UIView *view, SEL selector) {
     ((void (*)(id, SEL))OriginalFloatingMiniPlayerLayout)(view, selector);
     if (YTKACEMasterEnabled()) YTKACEHideMiniPlayerButtonCircles(view);
@@ -764,6 +770,8 @@ static void YTKACEDiscoverMiscHooks(void) {
 
 void YTKACEInstallMiscellaneousHooks(void) {
     NSString *miniPlayerView = @"YTWatchFloatingMiniplayerWithPersistentControlsView";
+    YTKACEInstallInstanceHook(miniPlayerView, @"didMoveToWindow",
+                              (IMP)YTKACEMiniWindow, &OriginalMiniWindow);
     YTKACEInstallInstanceHook(miniPlayerView, @"layoutSubviews",
                               (IMP)YTKACEFloatingMiniPlayerLayout, &OriginalFloatingMiniPlayerLayout);
     YTKACEInstallInstanceHook(miniPlayerView, @"togglePlayerControlsShouldHideCircularBackground:",

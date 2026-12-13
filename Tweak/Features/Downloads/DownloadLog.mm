@@ -107,7 +107,7 @@ static NSString *YTKACELogStamp(CFAbsoluteTime time) {
         formatter = [NSDateFormatter new];
         formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
         formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
-        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss '+0000'";
+        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS '+0000'";
     }
     return [formatter stringFromDate:[NSDate dateWithTimeIntervalSinceReferenceDate:time]];
 }

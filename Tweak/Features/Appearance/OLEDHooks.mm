@@ -170,7 +170,17 @@ static void YTKACEOLEDWatchNextBackground(UIView *watch, SEL selector) {
 static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayout)(watch, selector);
     if (OriginalWatchNextBackground == NULL) return;
-    if (YTKACEOLEDEmbeddedWatch(watch)) {
+    BOOL embedded = YTKACEOLEDEmbeddedWatch(watch);
+    if (YTKACEDebugLogsEnabled()) {
+        static char watchStateKey;
+        NSNumber *last = objc_getAssociatedObject(watch, &watchStateKey);
+        if (!last || last.boolValue != embedded) {
+            YTKACEDebugLog(@"feed-player", @"embeddedOLED=%d watch=%.0fx%.0f", embedded,
+                           CGRectGetWidth(watch.bounds), CGRectGetHeight(watch.bounds));
+            objc_setAssociatedObject(watch, &watchStateKey, @(embedded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (embedded) {
         UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
         if (wrapper != nil && ![wrapper.backgroundColor isEqual:UIColor.blackColor]) {
             YTKACEOLEDWatchNextBackground(watch, NSSelectorFromString(@"updateIphoneWatchNextBackgroundColor"));
@@ -655,7 +665,11 @@ void YTKACERestoreLiveChatRow(UIView *row) {
     YTKACERestoreDarkStripLayers(row);
 }
 
-static void YTKACEApplySubscriptionsStrip(UIView *strip, BOOL includeLayers = YES) {
+// Track only compact subscription surfaces, never a whole feed or window.
+static NSHashTable<UIView *> *subscriptionStrips;
+static char stripLayersKey, stripStateKey, stripRetryKey;
+
+static void YTKACEPaintStrip(UIView *strip, BOOL includeLayers) {
     if (strip == nil) return;
     // A drawer wrapper may briefly fill the viewport as the header collapses.
     // Never turn such a wrapper into an opaque sheet above the video list.
@@ -663,11 +677,54 @@ static void YTKACEApplySubscriptionsStrip(UIView *strip, BOOL includeLayers = YE
     BOOL compact = strip.window != nil && height > 0.0 &&
         height <= MIN(240.0, CGRectGetHeight(strip.window.bounds) * 0.55);
     BOOL active = compact && YTKACEOLEDActive(strip.traitCollection);
+    if (YTKACEDebugLogsEnabled()) {
+        NSNumber *last = objc_getAssociatedObject(strip, &stripStateKey);
+        if (!last || last.boolValue != active || (active && ![strip.backgroundColor isEqual:UIColor.blackColor])) {
+            YTKACEDebugLog(@"feed-oled", @"%@ height=%.0f active=%d wasBlack=%d",
+                           NSStringFromClass(strip.class), height, active, [strip.backgroundColor isEqual:UIColor.blackColor]);
+            objc_setAssociatedObject(strip, &stripStateKey, @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     [UIView performWithoutAnimation:^{
         if (!active) YTKACERestoreDarkStripLayers(strip);
         YTKACEApplyOLEDBackground(strip, active, YES);
         if (active && includeLayers) YTKACEApplyDarkStripLayers(strip, YES);
     }];
+}
+
+// Async renderers can replace the background after layout. Coalesce callbacks
+// and read the current bounds/theme again, including when a view was recycled.
+static void YTKACERecheckStrip(UIView *strip) {
+    if (!strip || objc_getAssociatedObject(strip, &stripRetryKey)) return;
+    objc_setAssociatedObject(strip, &stripRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakStrip = strip;
+    const int delays[] = {0, 60, 240, 600};
+    for (int delay : delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *current = weakStrip;
+            if (!current) return;
+            if (delay == 600) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (current.window) YTKACEPaintStrip(current, [objc_getAssociatedObject(current, &stripLayersKey) boolValue]);
+        });
+    }
+}
+
+void YTKACERefreshSubscriptionStrips(UICollectionView *feed) {
+    if (!feed.window) return;
+    for (UIView *strip in subscriptionStrips.allObjects) {
+        if (strip.window == feed.window) YTKACERecheckStrip(strip);
+    }
+}
+
+static void YTKACEApplySubscriptionsStrip(UIView *strip, BOOL includeLayers = YES) {
+    if (!strip) return;
+    if (!subscriptionStrips) subscriptionStrips = [NSHashTable weakObjectsHashTable];
+    BOOL first = ![subscriptionStrips containsObject:strip];
+    if (first) [subscriptionStrips addObject:strip];
+    objc_setAssociatedObject(strip, &stripLayersKey, @(includeLayers), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL reset = ![strip.backgroundColor isEqual:UIColor.blackColor] && YTKACEOLEDActive(strip.traitCollection);
+    YTKACEPaintStrip(strip, includeLayers);
+    if (first || reset) YTKACERecheckStrip(strip);
 }
 
 static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
@@ -679,7 +736,7 @@ static void YTKACESubscriptionsAvatarsDidLayout(UIView *row, SEL selector) {
     ((void (*)(id, SEL))OriginalSubscriptionsAvatarsDidLayout)(row, selector);
     // The legacy avatar list has a scroll view inside its outer row.
     UIView *scroll = YTKACEOLEDViewIvar(row, "_scrollView");
-    YTKACEApplySubscriptionsStrip(row, scroll == nil);
+    YTKACEApplySubscriptionsStrip(row);
     YTKACEApplySubscriptionsStrip(scroll);
 }
 
