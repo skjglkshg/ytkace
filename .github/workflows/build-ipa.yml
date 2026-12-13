@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: YouTube IPA URL (iOS 16 base, 21.33.6), or armconverter-secret for the private iOS 17+ build
+        description: iOS 16 IPA URL, ios17-only to use just the second URL, or armconverter-secret
         required: true
         default: "https://www.dropbox.com/scl/fi/1m7rq3lpkg3mfsone2299/com.google.ios.youtube-21.33.6-eeveedecrypter.ipa?rlkey=b2nsvre89881puprynwkfau8q&st=4fkh7ry8&dl=1"
         type: string
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.ipa_url == 'armconverter-secret' && '["ios17"]' || (inputs.ipa_url_ios17 != '' && '["ios16","ios17"]' || '["ios16"]')) }}
+        target: ${{ fromJSON((inputs.ipa_url == 'armconverter-secret' || inputs.ipa_url == 'ios17-only') && '["ios17"]' || (inputs.ipa_url_ios17 != '' && '["ios16","ios17"]' || '["ios16"]')) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -57,7 +57,7 @@ jobs:
             fi
             IPA_URL="$PRIVATE_IPA_URL"
           elif [[ "$IPA_TARGET" == "ios17" ]]; then
-            IPA_URL="$SECONDARY_IPA_URL"
+            IPA_URL="${SECONDARY_IPA_URL:?Set the iOS 17+ IPA URL}"
           fi
           if [[ "$IPA_URL" == "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/"* ]]; then
             curl --fail --location \
