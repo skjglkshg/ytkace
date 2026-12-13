@@ -930,15 +930,14 @@ static void YTKACEMoveNativeTopItem(UIView *item, UIView *container, NSArray<UIV
     [UIView performWithoutAnimation:^{ item.frame = frame; }];
 }
 
-static void YTKACESizeNativeTopIcon(UIButton *button, BOOL isGear) {
+static void YTKACESizeNativeTopIcon(UIButton *button, BOOL fullSize) {
     UIImage *icon = [button imageForState:UIControlStateNormal];
     const CGFloat edge = MAX(icon.size.width, icon.size.height);
     if (edge <= 0.0) return;
 
-    // Leave the button frame and hit target alone. The settings gear needs a
-    // larger canvas than the generic small-icon treatment to match PiP.
-    const CGFloat target = isGear ? 24.0 : 16.0;
-    if (isGear ? fabs(edge - target) < 0.5 : edge <= 17.0) return;
+    // Cast, captions and the gear share a canvas. Never resize the hit area.
+    const CGFloat target = fullSize ? 24.0 : 16.0;
+    if (fullSize ? fabs(edge - target) < 0.5 : edge <= 17.0) return;
 
     static char sourceKey, resultKey;
     UIImage *resized = objc_getAssociatedObject(button, &resultKey);
@@ -992,7 +991,7 @@ static void YTKACEOrderNativeTopRow(UIView *overlay, NSArray<UIView *> *skip, UI
             return;
         }
         if ([view isKindOfClass:UIButton.class]) {
-            YTKACESizeNativeTopIcon((UIButton *)view, [name isEqualToString:@"gear"]);
+            YTKACESizeNativeTopIcon((UIButton *)view, ![name isEqualToString:@"autoplay"]);
         }
         items[name] = item;
     }
@@ -1230,11 +1229,19 @@ static BOOL YTKACELayoutBottomStack(UIView *overlay, NSDictionary<NSString *, UI
     if (fullscreen == nil) {
         // the bar may still be loading; look again shortly
         NSUInteger tries = [objc_getAssociatedObject(stack, YTKACEOverlayRetryAssociation) unsignedIntegerValue];
-        if (tries < 6) {
+        static char pendingKey;
+        if (tries < 6 && !objc_getAssociatedObject(stack, &pendingKey)) {
+            objc_setAssociatedObject(stack, &pendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(stack, YTKACEOverlayRetryAssociation, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             __weak UIView *weakOverlay = overlay;
+            __weak UIStackView *weakStack = stack;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [weakOverlay setNeedsLayout];
+                UIStackView *pending = weakStack;
+                if (pending == nil) return;
+                objc_setAssociatedObject(pending, &pendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (weakOverlay.window && objc_getAssociatedObject(pending, YTKACEOverlayRetryAssociation)) {
+                    [weakOverlay setNeedsLayout];
+                }
             });
         }
         return YTKACEZoneStackWasPlaced(stack, overlay);

@@ -91,11 +91,12 @@ static BOOL YTKACEViewIsInsideWatchActionBar(UIView *view) {
             [className containsString:@"SlimVideoScrollableActionBarCell"]) {
             return YES;
         }
-        if ([candidate isKindOfClass:UICollectionView.class] &&
-            CGRectGetHeight(candidate.bounds) <= 64.0 &&
-            CGRectGetHeight(candidate.bounds) > 0.0) {
-            return YES;
-        }
+        // Small collections also host the swipeable Hype/comment preview.
+        // Only match a watch action row, never the preview's buttons.
+        if ([className containsString:@"SlimVideoDetailsActionView"]) return YES;
+        if ([className containsString:@"Comment"] || [className containsString:@"Carousel"] ||
+            [identifier containsString:@"comments_entry_point"] ||
+            [identifier containsString:@"comments_composite"]) return NO;
     }
     return NO;
 }
@@ -104,20 +105,24 @@ static NSString *YTKACEActionPreference(id item) {
     NSString *token = [[[NSString stringWithFormat:@"%@ %@",
         NSStringFromClass([item class]), YTKACENormalizedDescription(item)] lowercaseString]
         stringByReplacingOccurrencesOfString:@"." withString:@"_"];
-    NSArray<NSArray<NSString *> *> *rules = @[
-        @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"dislike"],
-        @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
-        @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"offline", @"download"],
-        @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save", @"add_to"],
-        @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
-        @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
-        @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
-        @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
-        @[@"YTKACE.Preference.ActionBar.ReportHidden", @"id_player_watch_flag_button", @"report"],
-        @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask", @"gemini"],
-        @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"],
-        @[@"YTKACE.Preference.ActionBar.LikeHidden", @"like"]
-    ];
+    static NSArray<NSArray<NSString *> *> *rules;
+    static dispatch_once_t rulesOnce;
+    dispatch_once(&rulesOnce, ^{
+        rules = @[
+            @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"dislike"],
+            @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
+            @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"offline", @"download"],
+            @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save", @"add_to"],
+            @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
+            @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
+            @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
+            @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
+            @[@"YTKACE.Preference.ActionBar.ReportHidden", @"id_player_watch_flag_button", @"report"],
+            @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask", @"gemini"],
+            @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"],
+            @[@"YTKACE.Preference.ActionBar.LikeHidden", @"like"]
+        ];
+    });
     for (NSArray<NSString *> *rule in rules) {
         for (NSUInteger index = 1; index < rule.count; index++) {
             if ([token containsString:rule[index]]) return rule.firstObject;
@@ -167,19 +172,23 @@ static NSString *YTKACEActionPreferenceForView(UIView *view) {
         stringByReplacingOccurrencesOfString:@"." withString:@"_"];
     NSString *wide = [[NSString stringWithFormat:@"%@ %@", token,
         view.accessibilityLabel ?: @""] lowercaseString];
-    NSArray<NSArray<NSString *> *> *rules = @[
-        @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"id_video_dislike_button", @"dislike"],
-        @[@"YTKACE.Preference.ActionBar.ShareHidden", @"id_video_share_button", @"share"],
-        @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"offline", @"download"],
-        @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save", @"add_to"],
-        @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
-        @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
-        @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
-        @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
-        @[@"YTKACE.Preference.ActionBar.ReportHidden", @"id_player_watch_flag_button", @"report"],
-        @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask", @"gemini"],
-        @[@"YTKACE.Preference.ActionBar.LikeHidden", @"id_video_like_button", @"like"]
-    ];
+    static NSArray<NSArray<NSString *> *> *rules;
+    static dispatch_once_t rulesOnce;
+    dispatch_once(&rulesOnce, ^{
+        rules = @[
+            @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"id_video_dislike_button", @"dislike"],
+            @[@"YTKACE.Preference.ActionBar.ShareHidden", @"id_video_share_button", @"share"],
+            @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"offline", @"download"],
+            @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save", @"add_to"],
+            @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
+            @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
+            @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
+            @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
+            @[@"YTKACE.Preference.ActionBar.ReportHidden", @"id_player_watch_flag_button", @"report"],
+            @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask", @"gemini"],
+            @[@"YTKACE.Preference.ActionBar.LikeHidden", @"id_video_like_button", @"like"]
+        ];
+    });
     BOOL dislikeToken = [token containsString:@"dislike"] ||
         [wide containsString:@"dislike"];
     for (NSArray<NSString *> *rule in rules) {
@@ -204,28 +213,6 @@ static NSString *YTKACEActionPreferenceForView(UIView *view) {
         }
         for (NSUInteger index = 1; index < rule.count; index++) {
             if ([wide containsString:rule[index]]) {
-                NSMutableArray<NSString *> *shape = [NSMutableArray array];
-                NSMutableArray<UIView *> *pending =
-                    [NSMutableArray arrayWithObject:view];
-                NSUInteger seen = 0;
-                while (pending.count != 0 && seen < 40) {
-                    UIView *node = pending.firstObject;
-                    [pending removeObjectAtIndex:0];
-                    seen++;
-                    NSMutableString *entry = [NSMutableString stringWithString:
-                        NSStringFromClass([node class])];
-                    if (node.accessibilityIdentifier.length != 0) {
-                        [entry appendFormat:@"#%@", node.accessibilityIdentifier];
-                    }
-                    for (NSString *probe in @[@"iconType", @"icon", @"image",
-                                              @"renderer", @"entry", @"model"]) {
-                        SEL selector = NSSelectorFromString(probe);
-                        if (![node respondsToSelector:selector]) continue;
-                        [entry appendFormat:@" %@?", probe];
-                    }
-                    [shape addObject:entry];
-                    [pending addObjectsFromArray:node.subviews];
-                }
                 return rule.firstObject;
             }
         }
@@ -236,32 +223,6 @@ static NSString *YTKACEActionPreferenceForView(UIView *view) {
 static void YTKACECreateActionViews(id receiver, SEL selector,
                                     NSArray *renderers) {
     NSArray *filtered = renderers;
-    if ([renderers isKindOfClass:NSArray.class]) {
-        static NSUInteger rendererLogged = 0;
-        if (rendererLogged < 3) {
-            rendererLogged++;
-            NSMutableArray<NSString *> *shape = [NSMutableArray array];
-            for (id renderer in renderers) {
-                NSString *match = YTKACEActionPreference(renderer);
-                NSMutableString *entry = [NSMutableString stringWithString:
-                    NSStringFromClass([renderer class])];
-                for (NSString *probe in @[@"likeButton", @"dislikeButton",
-                                          @"segmentedLikeDislikeButton",
-                                          @"buttonRenderer", @"targetId",
-                                          @"trackingParams"]) {
-                    SEL selector = NSSelectorFromString(probe);
-                    if ([renderer respondsToSelector:selector]) {
-                        [entry appendFormat:@" %@?", probe];
-                    }
-                }
-                if (match.length != 0) {
-                    [entry appendFormat:@" ->%@",
-                        [match componentsSeparatedByString:@"."].lastObject];
-                }
-                [shape addObject:entry];
-            }
-        }
-    }
     if ([renderers isKindOfClass:NSArray.class] &&
         renderers.count != 0 && YTKACEAnyActionPreferenceEnabled()) {
         NSMutableArray *kept = [NSMutableArray arrayWithCapacity:renderers.count];
@@ -419,20 +380,24 @@ static void YTKACEEnsureIconNameHooks(void) {
 static NSString *YTKACEPreferenceForIconName(NSString *name) {
     NSString *icon = name.lastPathComponent.lowercaseString;
     if (icon.length == 0) return nil;
-    NSArray<NSArray<NSString *> *> *rules = @[
-        @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"thumb_down", @"dislike"],
-        @[@"YTKACE.Preference.ActionBar.LikeHidden", @"thumb_up", @"like"],
-        @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
-        @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"download", @"offline"],
-        @[@"YTKACE.Preference.ActionBar.SaveHidden", @"bookmark", @"playlist_add", @"library_add", @"save"],
-        @[@"YTKACE.Preference.ActionBar.ClipHidden", @"scissors", @"clip"],
-        @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
-        @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks", @"money_heart"],
-        @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
-        @[@"YTKACE.Preference.ActionBar.ReportHidden", @"flag", @"report"],
-        @[@"YTKACE.Preference.ActionBar.AskHidden", @"spark", @"gemini"],
-        @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"]
-    ];
+    static NSArray<NSArray<NSString *> *> *rules;
+    static dispatch_once_t rulesOnce;
+    dispatch_once(&rulesOnce, ^{
+        rules = @[
+            @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"thumb_down", @"dislike"],
+            @[@"YTKACE.Preference.ActionBar.LikeHidden", @"thumb_up", @"like"],
+            @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
+            @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"download", @"offline"],
+            @[@"YTKACE.Preference.ActionBar.SaveHidden", @"bookmark", @"playlist_add", @"library_add", @"save"],
+            @[@"YTKACE.Preference.ActionBar.ClipHidden", @"scissors", @"clip"],
+            @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
+            @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks", @"money_heart"],
+            @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
+            @[@"YTKACE.Preference.ActionBar.ReportHidden", @"flag", @"report"],
+            @[@"YTKACE.Preference.ActionBar.AskHidden", @"spark", @"gemini"],
+            @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"]
+        ];
+    });
     for (NSArray<NSString *> *rule in rules) {
         for (NSUInteger index = 1; index < rule.count; index++) {
             if ([icon hasPrefix:rule[index]]) return rule.firstObject;
@@ -892,29 +857,39 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     YTKACEApplyLiveChatRows(receiver);
     CGFloat height = CGRectGetHeight(receiver.bounds);
     if (height < 36.0 || height > 68.0) return;
-    static BOOL notedChips;
-    if (!notedChips) {
-        for (UICollectionViewCell *cell in receiver.visibleCells) {
+    // Do not let a previous watch page opt every short collection into bar layout.
+    NSArray<UICollectionViewCell *> *cells = receiver.visibleCells;
+    if (cells.count == 0) return;
+    BOOL isActionRow = YTKACEViewIsInsideWatchActionBar(receiver);
+    if (!isActionRow) {
+        for (UICollectionViewCell *cell in cells) {
             for (NSString *identifier in YTKACEActionButtonIdentifiers(cell)) {
-                if ([identifier containsString:@"like.button"]) notedChips = YES;
+                if ([identifier isEqualToString:@"id.video.like.button"] ||
+                    [identifier isEqualToString:@"id.video.dislike.button"]) {
+                    isActionRow = YES;
+                    break;
+                }
             }
+            if (isActionRow) break;
         }
-        if (notedChips) YTKACENoteActionBarLayout(@"chips");
     }
-    if (notedChips) {
-        NSMutableArray<NSString *> *names = [NSMutableArray array];
-        for (UICollectionViewCell *cell in receiver.visibleCells) {
-            for (NSString *preference in YTKACEActionPreferencesInCell(cell)) {
-                NSString *name = [[preference componentsSeparatedByString:@"."].lastObject
-                    stringByReplacingOccurrencesOfString:@"Hidden" withString:@""];
-                if (name.length != 0) [names addObject:name];
-            }
+    if (!isActionRow) return;
+    YTKACENoteActionBarLayout(@"chips");
+    NSMapTable *cellPreferences = [NSMapTable strongToStrongObjectsMapTable];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (UICollectionViewCell *cell in cells) {
+        NSSet *keys = YTKACEActionPreferencesInCell(cell);
+        [cellPreferences setObject:keys forKey:cell];
+        for (NSString *preference in keys) {
+            NSString *name = [[preference componentsSeparatedByString:@"."].lastObject
+                stringByReplacingOccurrencesOfString:@"Hidden" withString:@""];
+            if (name.length != 0) [names addObject:name];
         }
-        YTKACENoteActionBarButtons(names);
     }
+    YTKACENoteActionBarButtons(names);
     if (!YTKACEAnyActionPreferenceEnabled()) return;
 
-    NSArray<UICollectionViewCell *> *visible = [receiver.visibleCells
+    NSArray<UICollectionViewCell *> *visible = [cells
         sortedArrayUsingComparator:^NSComparisonResult(UICollectionViewCell *left,
                                                        UICollectionViewCell *right) {
             NSIndexPath *leftPath = [receiver indexPathForCell:left];
@@ -930,7 +905,6 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
         }];
     if (visible.count == 0) return;
 
-    static NSUInteger layoutLogged = 0;
     CGFloat removedWidth = 0.0;
     NSUInteger matchedCells = 0;
     CGFloat leadingInset = 0.0;
@@ -938,14 +912,10 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     NSUInteger cellIndex = 0;
     for (UICollectionViewCell *cell in visible) {
         CGRect frame = cell.frame;
-        NSArray<NSString *> *cellButtons = YTKACEActionButtonIdentifiers(cell);
-        if (layoutLogged < 80 && cellButtons.count != 0) {
-            layoutLogged++;
-        }
         frame.origin.x -= removedWidth;
         BOOL pillBothHidden = NO;
         BOOL pill = YTKACEApplyPillHiding(cell, &pillBothHidden);
-        NSSet<NSString *> *preferences = YTKACEActionPreferencesInCell(cell);
+        NSSet<NSString *> *preferences = [cellPreferences objectForKey:cell];
         if (pill && !pillBothHidden) {
             // Yoga already resized the pill; undo any old frame changes.
             preferences = [NSSet set];
@@ -976,9 +946,6 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
                     newWidth = 0.0;
                 } else if (trailingOnly) {
                     newWidth = floor(MAX(0.0, oldWidth - measuredTotal));
-                }
-                if (layoutLogged < 80) {
-                    layoutLogged++;
                 }
                 removedWidth += oldWidth - newWidth;
                 frame.size.width = newWidth;
@@ -1025,21 +992,18 @@ static BOOL YTKACEEnsureActionCollectionLayoutHook(void) {
     return NO;
 }
 
-static void YTKACEScheduleStructuralActionHook(void) {
-    NSArray<NSNumber *> *delays =
-        @[@0.0, @0.5, @1.5, @3.0, @6.0, @9.0, @12.0, @18.0];
-    for (NSNumber *delay in delays) {
-        dispatch_after(
-            dispatch_time(DISPATCH_TIME_NOW,
-                          (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-            dispatch_get_main_queue(),
-            ^{
-                YTKACEEnsureStructuralActionHook();
-                YTKACEEnsureActionCellControllerHooks();
-                YTKACEEnsureActionCollectionLayoutHook();
-            }
-        );
-    }
+static void YTKACERetryMissingActionHooks(NSUInteger attempt) {
+    static const double delays[] = {0.5, 1.0, 1.5, 3.0, 3.0, 3.0, 6.0};
+    if (OriginalCreateActionViews != NULL && OriginalASCollectionViewLayout != NULL &&
+        (OriginalActionCellSize != NULL || OriginalActionCellSizeWithInsets != NULL)) return;
+    if (attempt >= sizeof(delays) / sizeof(delays[0])) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[attempt] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        YTKACEEnsureStructuralActionHook();
+        YTKACEEnsureActionCellControllerHooks();
+        YTKACEEnsureActionCollectionLayoutHook();
+        YTKACERetryMissingActionHooks(attempt + 1);
+    });
 }
 
 static UICollectionView *YTKACEActionCollectionView(UIView *view) {
@@ -1054,8 +1018,10 @@ static UICollectionView *YTKACEActionCollectionView(UIView *view) {
 static void YTKACERefreshActionCollection(UIView *view) {
     if (!YTKACEEnsureActionCellControllerHooks()) return;
     UICollectionView *collectionView = YTKACEActionCollectionView(view);
-    if (collectionView == nil || objc_getAssociatedObject(
-            collectionView, YTKACEActionLayoutRefreshAssociation) != nil) {
+    if (collectionView == nil || CGRectGetHeight(collectionView.bounds) < 36.0 ||
+        CGRectGetHeight(collectionView.bounds) > 68.0 ||
+        !YTKACEViewIsInsideWatchActionBar(collectionView) ||
+        objc_getAssociatedObject(collectionView, YTKACEActionLayoutRefreshAssociation) != nil) {
         return;
     }
     objc_setAssociatedObject(collectionView,
@@ -1063,9 +1029,10 @@ static void YTKACERefreshActionCollection(UIView *view) {
                              @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (collectionView.window == nil || CGRectGetHeight(collectionView.bounds) > 68.0 ||
+            !YTKACEViewIsInsideWatchActionBar(collectionView)) return;
         [collectionView.collectionViewLayout invalidateLayout];
-        [collectionView reloadData];
-        [collectionView layoutIfNeeded];
+        [collectionView setNeedsLayout];
     });
 }
 
@@ -1092,17 +1059,29 @@ static NSArray<NSString *> *YTKACEActionButtonIdentifiers(UIView *view) {
     return found.array;
 }
 
-static void YTKACEHostCellCollapse(UIView *cell) {
+static void YTKACEHostCellCollapse(UIView *cell, BOOL firstCollapse) {
     CGRect frame = cell.frame;
     if (frame.size.height == 0.0 && cell.hidden) return;
     frame.size.height = 0.0;
     cell.frame = frame;
     cell.hidden = YES;
     cell.userInteractionEnabled = NO;
+    // Reapplying a hidden cell's frame during layout must not invalidate the
+    // entire collection again. Schedule just one invalidation per batch.
+    if (!firstCollapse) return;
     for (UIView *ancestor = cell.superview; ancestor != nil;
          ancestor = ancestor.superview) {
         if ([ancestor isKindOfClass:UICollectionView.class]) {
-            [((UICollectionView *)ancestor).collectionViewLayout invalidateLayout];
+            static char pendingKey;
+            if (objc_getAssociatedObject(ancestor, &pendingKey)) break;
+            objc_setAssociatedObject(ancestor, &pendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UICollectionView *weakCollection = (UICollectionView *)ancestor;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UICollectionView *collection = weakCollection;
+                if (collection == nil) return;
+                objc_setAssociatedObject(collection, &pendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (collection.window != nil) [collection.collectionViewLayout invalidateLayout];
+            });
             break;
         }
     }
@@ -1128,7 +1107,7 @@ static void YTKACECollapseHostCell(UIView *view) {
     objc_setAssociatedObject(cell, YTKACEHostCellAssociation, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!associated) atomic_fetch_add(&YTKACEHostCellCount, 1);
-    YTKACEHostCellCollapse(cell);
+    YTKACEHostCellCollapse(cell, !associated);
 }
 
 static void YTKACEHostCellLayout(UIView *receiver, SEL selector) {
@@ -1137,7 +1116,7 @@ static void YTKACEHostCellLayout(UIView *receiver, SEL selector) {
     }
     if (atomic_load(&YTKACEHostCellCount) == 0) return;
     if ([objc_getAssociatedObject(receiver, YTKACEHostCellAssociation) boolValue]) {
-        YTKACEHostCellCollapse(receiver);
+        YTKACEHostCellCollapse(receiver, NO);
     }
 }
 
@@ -1212,20 +1191,24 @@ static NSString *YTKACEBarSlotPreference(UIView *slot) {
     if (icon.length != 0) return icon;
     NSString *joined = [labels componentsJoinedByString:@" "];
     if (joined.length == 0) return nil;
-    NSArray<NSArray<NSString *> *> *rules = @[
-        @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"dislike"],
-        @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
-        @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"download"],
-        @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save"],
-        @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
-        @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
-        @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
-        @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
-        @[@"YTKACE.Preference.ActionBar.ReportHidden", @"report"],
-        @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask"],
-        @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"],
-        @[@"YTKACE.Preference.ActionBar.LikeHidden", @"like"]
-    ];
+    static NSArray<NSArray<NSString *> *> *rules;
+    static dispatch_once_t rulesOnce;
+    dispatch_once(&rulesOnce, ^{
+        rules = @[
+            @[@"YTKACE.Preference.ActionBar.DislikeHidden", @"dislike"],
+            @[@"YTKACE.Preference.ActionBar.ShareHidden", @"share"],
+            @[@"YTKACE.Preference.ActionBar.DownloadHidden", @"download"],
+            @[@"YTKACE.Preference.ActionBar.SaveHidden", @"save"],
+            @[@"YTKACE.Preference.ActionBar.ClipHidden", @"clip"],
+            @[@"YTKACE.Preference.ActionBar.RemixHidden", @"remix"],
+            @[@"YTKACE.Preference.ActionBar.ThanksHidden", @"thanks"],
+            @[@"YTKACE.Preference.ActionBar.HypeHidden", @"hype"],
+            @[@"YTKACE.Preference.ActionBar.ReportHidden", @"report"],
+            @[@"YTKACE.Preference.ActionBar.AskHidden", @"ask"],
+            @[@"YTKACE.Preference.ActionBar.OverflowHidden", @"overflow"],
+            @[@"YTKACE.Preference.ActionBar.LikeHidden", @"like"]
+        ];
+    });
     for (NSArray<NSString *> *rule in rules) {
         for (NSUInteger index = 1; index < rule.count; index++) {
             if ([joined containsString:rule[index]]) return rule.firstObject;
@@ -1282,7 +1265,7 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
     YTKACENoteActionBarLayout(@"fixed");
     NSArray *order = YTKACEPreferenceObject(@"YTKACE.Preference.ActionBar.Order");
     if (![order isKindOfClass:NSArray.class]) order = nil;
-    if (!YTKACEAnyActionPreferenceEnabled() && order.count == 0) return;
+    if (order.count == 0 && !YTKACEAnyActionPreferenceEnabled()) return;
 
     CGFloat barWidth = CGRectGetWidth(receiver.bounds);
     if (barWidth <= 0.0) return;
@@ -1323,12 +1306,12 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
     }
     NSMutableArray<UIView *> *keep = [NSMutableArray array];
     NSMapTable<UIView *, NSString *> *names = [NSMapTable strongToStrongObjectsMapTable];
-    NSMutableArray<NSString *> *trace = [NSMutableArray array];
+    NSMutableArray<NSString *> *trace = YTKACEDebugLogsEnabled() ? [NSMutableArray array] : nil;
     for (UIView *slot in slots) {
         NSString *preference = YTKACEBarSlotPreference(slot);
         BOOL hidden = preference.length != 0 &&
             YTKACEFeatureEnabled(preference);
-        [trace addObject:[NSString stringWithFormat:@"%@%@",
+        if (trace != nil) [trace addObject:[NSString stringWithFormat:@"%@%@",
             preference.length == 0 ? @"-"
                 : [preference componentsSeparatedByString:@"."].lastObject,
             hidden ? @"!" : @""]];
@@ -1382,6 +1365,7 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
         }
     }
 
+    if (trace == nil) return;
     static NSTimeInterval lastLog = 0.0;
     NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
     static NSString *lastTrace = nil;
@@ -2352,6 +2336,8 @@ static YTKACEFeedKind YTKACEFeedKindForSection(id section,
             }
         }
     }
+    // Calls asking for just Shorts or Live must not erase previously matched kinds.
+    structural |= (cached & ~wanted);
     objc_setAssociatedObject(section, YTKACEFeedKindKey, @(structural),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     const YTKACEFeedKind settled =
@@ -2470,12 +2456,11 @@ static BOOL YTKACEKeepsShortsForBrowseID(NSString *browseID) {
         [browseID isEqualToString:@"FElibrary"] || [browseID isEqualToString:@"FEplaylist_aggregation"];
 }
 
-static BOOL YTKACEKeepsShortsInFeed(id receiver) {
+static BOOL YTKACEKeepsShortsInFeed(id receiver, YTKACEFeedSurface surface) {
     NSString *browseID = YTKACEBrowseID(receiver);
     if (YTKACEKeepsShortsForBrowseID(browseID)) return YES;
     id browse = YTKACESurfaceAncestor(receiver, @"YTBrowseViewController");
     if (browse != receiver && YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(browse))) return YES;
-    YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
     BOOL keep = NO;
     switch (surface) {
         case YTKACEFeedSurfaceHome:
@@ -2491,6 +2476,9 @@ static BOOL YTKACEKeepsShortsInFeed(id receiver) {
             keep = atomic_load(&YTKACEFeedKeepChannelShorts);
             break;
         case YTKACEFeedSurfaceUnknown:
+            // Initial playlist batches can precede both the browse ID and the
+            // parent controller. Don't destructively filter an unidentified page.
+            keep = YES;
             break;
     }
     static NSString *const names[] = { @"unknown", @"home", @"subscriptions",
@@ -2502,9 +2490,8 @@ static BOOL YTKACEKeepsShortsInFeed(id receiver) {
 }
 
 static BOOL YTKACEKeepsShelvesInFeed(id receiver) {
-    static NSSet<NSString *> *personal;
-    if (personal == nil) personal = [NSSet setWithArray:@[@"FEhistory", @"FElibrary"]];
-    return [personal containsObject:YTKACEBrowseID(receiver)];
+    return YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(receiver)) ||
+        YTKACEKeepsShortsForBrowseID(YTKACEBrowseID(YTKACESurfaceAncestor(receiver, @"YTBrowseViewController")));
 }
 
 static const void *YTKACEAIChannelKey = &YTKACEAIChannelKey;
@@ -2607,6 +2594,10 @@ static BOOL YTKACEDropShortsEntries(id section) {
     if (drop.count == [contents count]) return NO;
     if (drop.count == 0) return YES;
     [(NSMutableArray *)contents removeObjectsAtIndexes:drop];
+    // The next section-controller pass must not see the removed Shorts again.
+    objc_setAssociatedObject(section, YTKACESectionBytesAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(section, YTKACEFeedKindKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(section, YTKACEFeedSearchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEDebugLog(@"feed", @"removed %lu shorts of %lu in one section", (unsigned long)drop.count,
                    (unsigned long)([contents count] + drop.count));
     return YES;
@@ -2714,6 +2705,18 @@ static NSArray *YTKACEFilterFeedCards(NSArray *sections, BOOL (*isCard)(id), NSU
     return kept;
 }
 
+static BOOL YTKACEPlaylistRows(id section) {
+    YTKACEFeedInitSels();
+    id item = YTKACEFastHasSel(section, @selector(hasItemSectionRenderer))
+        ? YTKACEFastChildSel(section, YTKACESelItemSectionRenderer) : section;
+    if (YTKACEFastHasSel(section, @selector(hasPlaylistVideoListRenderer)) ||
+        YTKACEFastHasSel(item, @selector(hasPlaylistVideoListRenderer)) ||
+        [NSStringFromClass([item class]) containsString:@"PlaylistVideoList"]) return YES;
+    id first = YTKACEFastContents(item).firstObject;
+    return YTKACEFastHasSel(first, @selector(hasPlaylistVideoListRenderer)) ||
+           YTKACEFastHasSel(first, @selector(hasPlaylistVideoRenderer));
+}
+
 static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
     if (![sections isKindOfClass:NSArray.class]) return sections;
     YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
@@ -2747,14 +2750,13 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         ![adFiltered isKindOfClass:NSArray.class]) {
         return adFiltered;
     }
-    BOOL hideShorts = atomic_load(&YTKACEFeedHideShorts) && !YTKACEKeepsShortsInFeed(receiver);
+    BOOL hideShorts = atomic_load(&YTKACEFeedHideShorts) && !YTKACEKeepsShortsInFeed(receiver, surface);
     BOOL hideProducts = atomic_load(&YTKACEFeedHideProducts);
     BOOL hideCommunity = atomic_load(&YTKACEFeedHideCommunity);
     BOOL hideHorizontalShelves = atomic_load(&YTKACEFeedHideHorizontalShelves) &&
         !YTKACEKeepsShelvesInFeed(receiver);
     BOOL hidePlayables = atomic_load(&YTKACEFeedHidePlayables);
-    BOOL hideLive = atomic_load(&YTKACEFeedHideHomeLive) &&
-        YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceHome;
+    BOOL hideLive = atomic_load(&YTKACEFeedHideHomeLive) && surface == YTKACEFeedSurfaceHome;
     if (hideLive) {
         // Home's "Live" chip loads a page of live streams under Home's browse
         // ID, which the user opened on purpose. Its batches are half live
@@ -2781,8 +2783,11 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         // The playlist's actual list can arrive before the controller has
         // its browse ID. Treat it like the rest of an opened playlist.
         YTKACEFeedKind sectionWanted = wanted;
-        if (hideShorts && YTKACEFastHasSel(section, @selector(hasPlaylistVideoListRenderer))) {
-            sectionWanted = (YTKACEFeedKind)(sectionWanted & ~YTKACEFeedKindShorts);
+        if ((hideShorts || hideHorizontalShelves) &&
+            (surface == YTKACEFeedSurfaceUnknown || surface == YTKACEFeedSurfaceChannel) &&
+            (YTKACEPlaylistRows(section) ||
+             (surface == YTKACEFeedSurfaceUnknown && YTKACEFastAllChildrenReel(section)))) {
+            sectionWanted &= ~(YTKACEFeedKindShorts | YTKACEFeedKindHorizontalShelves);
         }
         YTKACEFeedKind kind = sectionWanted != 0 ? YTKACEFeedKindForSection(section, sectionWanted) : 0;
         NSString *cut = nil;
@@ -2812,11 +2817,12 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
 
 static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
     NSArray *filtered = YTKACEFilteredFeedSectionsImpl(receiver, sections);
-    if (![sections isKindOfClass:NSArray.class] || filtered.count == sections.count ||
-        YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome) return filtered;
+    if (![sections isKindOfClass:NSArray.class] || filtered.count == sections.count) return filtered;
+    YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
+    if (surface != YTKACEFeedSurfaceHome && surface != YTKACEFeedSurfaceSubscriptions) return filtered;
+    YTKACEFeedInitSels();
 
-    // A hidden shelf can carry the next Home page token. Keep its section so
-    // YouTube's normal pagination still runs when the user reaches the end.
+    // Keep pagination alive on both feeds when a filtered page carries the next token.
     NSHashTable *kept = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     for (id section in filtered) [kept addObject:section];
     NSMutableArray *result = [NSMutableArray arrayWithCapacity:filtered.count];
@@ -2830,17 +2836,30 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
 
 static IMP OriginalFeedScrollViewDidScroll;
 
+// The loading footer contributes to adjustedContentInset but is not chrome.
+// Keep native contentOffset, scroll range, pagination and thumb dragging intact.
+void YTKACEUpdateHomeIndicator(UIScrollView *feed) {
+    UIWindow *window = feed.window;
+    if (window == nil || CGRectGetHeight(feed.bounds) < 160.0) return;
+    UIEdgeInsets insets = feed.verticalScrollIndicatorInsets;
+    if (insets.bottom <= 0.0) return;
+    CGFloat limit = 0.0;
+    if (!feed.automaticallyAdjustsScrollIndicatorInsets) {
+        CGRect frame = [feed convertRect:feed.bounds toView:window];
+        CGFloat safeEdge = CGRectGetMaxY(window.bounds) - window.safeAreaInsets.bottom;
+        limit = MAX(0.0, MIN(window.safeAreaInsets.bottom, CGRectGetMaxY(frame) - safeEdge));
+    }
+    if (insets.bottom <= limit + 0.5 || !YTKACEMasterEnabled()) return;
+    insets.bottom = limit;
+    feed.verticalScrollIndicatorInsets = insets;
+}
+
 static void YTKACEFeedScrollViewDidScroll(id receiver, SEL selector, UIScrollView *scrollView) {
     ((void (*)(id, SEL, id))OriginalFeedScrollViewDidScroll)(receiver, selector, scrollView);
-    if (YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome ||
-        scrollView != YTKACEFastChildSel(receiver, @selector(collectionView))) return;
-
-    UIEdgeInsets insets = scrollView.verticalScrollIndicatorInsets;
-    CGFloat bottom = MAX(scrollView.adjustedContentInset.bottom, scrollView.safeAreaInsets.bottom);
-    if (insets.bottom > bottom) {
-        insets.bottom = bottom;
-        scrollView.verticalScrollIndicatorInsets = insets;
-    }
+    if (scrollView.verticalScrollIndicatorInsets.bottom <= 0.0 ||
+        scrollView != YTKACEFastChildSel(receiver, @selector(collectionView)) ||
+        YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome) return;
+    YTKACEUpdateHomeIndicator(scrollView);
 }
 
 static id YTKACESectionControllers(id receiver, SEL selector,
@@ -2994,13 +3013,8 @@ static void YTKACEScheduleFixedBarLayout(UIView *view) {
         walk = walk.superview;
     }
     if (bar == nil) return;
-    __weak UIView *weakBar = bar;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *strongBar = weakBar;
-        if (strongBar == nil) return;
-        [strongBar setNeedsLayout];
-        [strongBar layoutIfNeeded];
-    });
+    // UIKit coalesces requests from all sibling buttons before the next draw.
+    [bar setNeedsLayout];
 }
 
 static void YTKACEApplyContentVisibility(UIView *view) {
@@ -3512,6 +3526,9 @@ static void YTKACEStripGuidelinesSections(id model) {
 
 static void YTKACESetupSectionList(id receiver, SEL selector, id model, BOOL loadingMore,
                                    BOOL refreshing, BOOL preserveHeader) {
+    if (!loadingMore) {
+        objc_setAssociatedObject(receiver, YTKACEFeedSurfaceAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     YTKACEStripGuidelinesSections(model);
     if (OriginalSetupSectionList != NULL) {
         ((void (*)(id, SEL, id, BOOL, BOOL, BOOL))OriginalSetupSectionList)(
@@ -3568,7 +3585,7 @@ void YTKACEInstallContentVisibilityHooks(void) {
     YTKACEEnsureStructuralActionHook();
     YTKACEEnsureActionCellControllerHooks();
     YTKACEEnsureActionCollectionLayoutHook();
-    YTKACEScheduleStructuralActionHook();
+    YTKACERetryMissingActionHooks(0);
     YTKACEInstallInstanceHook(@"YTSlimVideoScrollableDetailsActionsView",
                               @"didMoveToWindow",
                               (IMP)YTKACEActionsViewDidMove,

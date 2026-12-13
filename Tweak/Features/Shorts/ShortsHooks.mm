@@ -10,7 +10,9 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-static NSHashTable<UIView *> *YTKACEReelViews;
+// Only one visible reel container (or its legacy overlay) can own a fallback.
+// Prefer the native scrubber and leave all of its gestures intact.
+static __weak UIView *YTKACEShortsProgressHost;
 static NSMutableDictionary<NSString *, NSValue *> *YTKACEShortsOriginals;
 static NSMutableSet<NSString *> *YTKACEShortsInstalledHooks;
 static const void *YTKACEShortsTrackAssociation = &YTKACEShortsTrackAssociation;
@@ -629,28 +631,84 @@ static BOOL YTKACEAdvanceShort(id controller, id sender) {
     return NO;
 }
 
-static void YTKACEUpdateShortsProgress(void) {
-    BOOL enabled = YTKACEFeatureEnabled(@"shortsProgress");
-    CGFloat ratio = YTKACELastShortsDuration > 0.0
-        ? (CGFloat)MIN(1.0, MAX(0.0, YTKACELastShortsTime / YTKACELastShortsDuration))
-        : 0.0;
-    for (UIView *view in YTKACEReelViews.allObjects) {
-        CALayer *track = objc_getAssociatedObject(view, YTKACEShortsTrackAssociation);
-        CALayer *fill = objc_getAssociatedObject(view, YTKACEShortsFillAssociation);
-        track.hidden = !enabled;
-        fill.hidden = !enabled;
-        if (enabled) {
-            CGFloat height = 3.0;
-            track.frame = CGRectMake(0.0,
-                                     MAX(0.0, CGRectGetHeight(view.bounds) - height),
-                                     CGRectGetWidth(view.bounds),
-                                     height);
-            fill.frame = CGRectMake(0.0, 0.0,
-                                    CGRectGetWidth(track.bounds) * ratio,
-                                    height);
-            YTKACEStyleProgressLayer(fill, CGRectGetWidth(track.bounds));
+static BOOL YTKACEHasNativeReelTrack(UIView *overlay) {
+    UIView *root = [overlay isKindOfClass:NSClassFromString(@"YTReelContainerView")]
+        ? overlay : (overlay.superview ?: overlay);
+    CGRect area = [overlay convertRect:overlay.bounds toView:root];
+    CGFloat minWidth = CGRectGetWidth(area) * 0.65;
+    // Native controls can be siblings of the overlay or layer-backed.
+    NSMutableArray<CALayer *> *stack = [NSMutableArray arrayWithObject:root.layer];
+    CALayer *ours = objc_getAssociatedObject(overlay, YTKACEShortsTrackAssociation);
+    for (NSUInteger n = 0; stack.count != 0 && n < 180; n++) {
+        CALayer *layer = stack.lastObject;
+        [stack removeLastObject];
+        if (layer == ours || layer.hidden || layer.opacity < 0.01f) continue;
+        if (CGRectGetWidth(layer.bounds) >= minWidth && CGRectGetHeight(layer.bounds) <= 70.0) {
+            CGRect rect = [layer convertRect:layer.bounds toLayer:root.layer];
+            if (CGRectGetHeight(rect) > 0.0 && CGRectIntersectsRect(rect, CGRectInset(area, 0, -6.0)) &&
+                CGRectGetMaxY(rect) >= CGRectGetMaxY(area) - 52.0) {
+                NSString *name = NSStringFromClass([layer.delegate class]).lowercaseString;
+                if (CGRectGetHeight(rect) <= 6.0 || [name containsString:@"progress"] ||
+                    [name containsString:@"scrub"] || [name containsString:@"seekbar"] ||
+                    [name containsString:@"playerbar"]) return YES;
+            }
         }
+        if (layer.sublayers.count) [stack addObjectsFromArray:layer.sublayers];
     }
+    return NO;
+}
+
+static void YTKACEUpdateShortsProgress(void) {
+    UIView *view = YTKACEShortsProgressHost;
+    if (view == nil) return;
+    CALayer *track = objc_getAssociatedObject(view, YTKACEShortsTrackAssociation);
+    CALayer *fill = objc_getAssociatedObject(view, YTKACEShortsFillAssociation);
+    CGFloat width = CGRectGetWidth(view.bounds);
+    CGFloat ratio = YTKACELastShortsDuration > 0.0
+        ? (CGFloat)MIN(1.0, MAX(0.0, YTKACELastShortsTime / YTKACELastShortsDuration)) : 0.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    track.hidden = view.window == nil || !YTKACEFeatureEnabled(@"shortsProgress");
+    if (!track.hidden) {
+        track.frame = CGRectMake(CGRectGetMinX(view.bounds), CGRectGetMaxY(view.bounds) - 3.0, width, 3.0);
+        fill.frame = CGRectMake(0.0, 0.0, width * ratio, 3.0);
+        YTKACEStyleProgressLayer(fill, width);
+    }
+    [CATransaction commit];
+}
+
+static void YTKACEConfigureReelProgress(UIView *overlay) {
+    UIWindow *window = overlay.window;
+    CALayer *track = objc_getAssociatedObject(overlay, YTKACEShortsTrackAssociation);
+    track.hidden = YES;
+    if (overlay == YTKACEShortsProgressHost) YTKACEShortsProgressHost = nil;
+    if (!window || overlay.hidden || overlay.alpha < 0.05 || !YTKACEFeatureEnabled(@"shortsProgress")) return;
+    CGRect rect = [overlay convertRect:overlay.bounds toView:window];
+    // Exclude preloaded pages and fullscreen hosts ending behind the tab bar.
+    if (!CGRectContainsPoint(rect, CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds))) ||
+        CGRectGetMaxY(rect) > CGRectGetMaxY(window.bounds) - MAX(24.0, window.safeAreaInsets.bottom)) return;
+    for (UIView *parent = overlay.superview; parent; parent = parent.superview) {
+        if (parent.hidden || parent.alpha < 0.05 ||
+            [parent isKindOfClass:NSClassFromString(@"YTReelContainerView")]) return;
+    }
+    if (YTKACEHasNativeReelTrack(overlay)) return;
+    if (track == nil) {
+        track = [CALayer layer];
+        track.backgroundColor = [UIColor colorWithWhite:0.45 alpha:0.55].CGColor;
+        CALayer *fill = [CALayer layer];
+        fill.backgroundColor = UIColor.redColor.CGColor;
+        [track addSublayer:fill];
+        [overlay.layer addSublayer:track];
+        objc_setAssociatedObject(overlay, YTKACEShortsTrackAssociation, track, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(overlay, YTKACEShortsFillAssociation, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *previousHost = YTKACEShortsProgressHost;
+    if (previousHost != nil) {
+        CALayer *previous = objc_getAssociatedObject(previousHost, YTKACEShortsTrackAssociation);
+        previous.hidden = YES;
+    }
+    YTKACEShortsProgressHost = overlay;
+    YTKACEUpdateShortsProgress();
 }
 
 @interface YTKACEShortsPinchTarget : NSObject <UIGestureRecognizerDelegate>
@@ -740,24 +798,9 @@ static void YTKACEPrepareNewShortsContainer(UIView *receiver) {
 }
 
 static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
-    [YTKACEReelViews addObject:receiver];
     YTKACEPrepareNewShortsContainer(receiver);
-    CALayer *track = objc_getAssociatedObject(receiver, YTKACEShortsTrackAssociation);
-    CALayer *fill = objc_getAssociatedObject(receiver, YTKACEShortsFillAssociation);
-    if (track == nil) {
-        track = [CALayer layer];
-        track.backgroundColor = [UIColor colorWithWhite:0.45 alpha:0.55].CGColor;
-        track.zPosition = 10000.0;
-        fill = [CALayer layer];
-        fill.backgroundColor = UIColor.redColor.CGColor;
-        objc_setAssociatedObject(receiver, YTKACEShortsFillAssociation,
-                                 fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [track addSublayer:fill];
-        [receiver.layer addSublayer:track];
-        objc_setAssociatedObject(receiver, YTKACEShortsTrackAssociation,
-                                 track, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(receiver, YTKACEShortsFillAssociation,
-                                 fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([receiver isKindOfClass:NSClassFromString(@"YTReelContainerView")]) {
+        YTKACEConfigureReelProgress(receiver);
     }
     if (showDownload) {
         YTKACEApplyShortsActionVisibility(receiver);
@@ -873,7 +916,6 @@ static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
             YTKACELatestShortsPlayerResponse = response;
         }
     }
-    YTKACEUpdateShortsProgress();
 }
 
 static void YTKACEReelLayout(UIView *receiver, SEL selector) {
@@ -884,6 +926,7 @@ static void YTKACEReelLayout(UIView *receiver, SEL selector) {
 static void YTKACEReelOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEInvokeShortsOriginal(receiver, selector);
     YTKACEConfigureReelView(receiver, YES);
+    YTKACEConfigureReelProgress(receiver);
 }
 
 static void YTKACEShortsControllerLayout(UIViewController *receiver,
@@ -1105,8 +1148,7 @@ static void YTKACEShortsTimeChanged(NSNotification *notification) {
 }
 
 void YTKACEInstallShortsHooks(void) {
-    if (YTKACEReelViews == nil) {
-        YTKACEReelViews = [NSHashTable weakObjectsHashTable];
+    if (YTKACEShortsOriginals == nil) {
         YTKACEShortsOriginals = [NSMutableDictionary dictionary];
         YTKACEShortsInstalledHooks = [NSMutableSet set];
         [NSNotificationCenter.defaultCenter

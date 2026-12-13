@@ -476,6 +476,7 @@ static char YTKACEHomeHeaderBackdropKey;
 
     const CGFloat fadeDistance = 12.0;
     CGFloat scrollDistance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
+    if (scrollDistance >= fadeDistance && _background.opacity == 0.0f) return;
     float opacity = YTKACEOLEDActive(header.traitCollection)
         ? (float)(1.0 - MIN(MAX(scrollDistance, 0.0) / fadeDistance, 1.0)) : 0.0f;
     CGRect frame = header.bounds;
@@ -557,6 +558,8 @@ static void YTKACELogHomeHeader(UIView *combo, id owner, BOOL isHome,
     }
 }
 
+void YTKACEUpdateHomeIndicator(UIScrollView *feed);
+
 static void YTKACEHomeHeaderLayout(UIView *combo, SEL selector) {
     ((void (*)(id, SEL))OriginalHomeHeaderLayout)(combo, selector);
     YTKACEHomeHeaderBackdrop *backdrop = objc_getAssociatedObject(combo, &YTKACEHomeHeaderBackdropKey);
@@ -577,6 +580,8 @@ static void YTKACEHomeHeaderLayout(UIView *combo, SEL selector) {
         feedView = YTKACEHomeHeaderObject(response, @selector(collectionView));
     }
     UIScrollView *feed = [feedView isKindOfClass:UIScrollView.class] ? feedView : nil;
+    // Footer changes can relayout the feed without another didScroll callback.
+    if (isHome && feed != nil) YTKACEUpdateHomeIndicator(feed);
     YTKACELogHomeHeader(combo, owner, isHome, header, feed);
     if (!isHome || !YTKACEOLEDActive(combo.traitCollection) || header == nil || feed == nil) {
         if (backdrop != nil) {
@@ -610,7 +615,7 @@ static void YTKACERestoreDarkStripLayers(UIView *row) {
     objc_setAssociatedObject(row, &YTKACEDarkStripLayerColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void YTKACEApplyDarkStripLayers(UIView *cell) {
+static void YTKACEApplyDarkStripLayers(UIView *cell, BOOL headerOnly = NO) {
     // Layer-backed renderers can paint the surface below the UIKit view.
     CGFloat minimumWidth = CGRectGetWidth(cell.bounds) * 0.9;
     if (minimumWidth <= 0.0) return;
@@ -621,10 +626,15 @@ static void YTKACEApplyDarkStripLayers(UIView *cell) {
     for (NSUInteger i = 0; i < pending.count; i++) {
         CALayer *layer = pending[i];
         if (layer.hidden || CGRectGetWidth(layer.bounds) < minimumWidth) continue;
+        if (headerOnly && layer != cell.layer) {
+            // The subscriptions drawer also hosts the scrolling list mid-transition.
+            if (CGRectGetHeight(layer.bounds) > CGRectGetHeight(cell.bounds) + 1.0 ||
+                [layer.delegate isKindOfClass:UICollectionViewCell.class]) continue;
+        }
         if (layer.sublayers.count != 0) [pending addObjectsFromArray:layer.sublayers];
 
         CGColorRef background = layer.backgroundColor;
-        if (background == NULL) continue;
+        if (background == NULL || CGColorEqualToColor(background, UIColor.blackColor.CGColor)) continue;
         UIColor *original = [UIColor colorWithCGColor:background];
         CGFloat red, green, blue, alpha;
         if (![original getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < 0.95) continue;
@@ -645,12 +655,19 @@ void YTKACERestoreLiveChatRow(UIView *row) {
     YTKACERestoreDarkStripLayers(row);
 }
 
-static void YTKACEApplySubscriptionsStrip(UIView *strip) {
+static void YTKACEApplySubscriptionsStrip(UIView *strip, BOOL includeLayers = YES) {
     if (strip == nil) return;
-    BOOL active = YTKACEOLEDActive(strip.traitCollection);
-    if (!active) YTKACERestoreDarkStripLayers(strip);
-    YTKACEApplyOLEDBackground(strip, active, YES);
-    if (active) YTKACEApplyDarkStripLayers(strip);
+    // A drawer wrapper may briefly fill the viewport as the header collapses.
+    // Never turn such a wrapper into an opaque sheet above the video list.
+    CGFloat height = CGRectGetHeight(strip.bounds);
+    BOOL compact = strip.window != nil && height > 0.0 &&
+        height <= MIN(240.0, CGRectGetHeight(strip.window.bounds) * 0.55);
+    BOOL active = compact && YTKACEOLEDActive(strip.traitCollection);
+    [UIView performWithoutAnimation:^{
+        if (!active) YTKACERestoreDarkStripLayers(strip);
+        YTKACEApplyOLEDBackground(strip, active, YES);
+        if (active && includeLayers) YTKACEApplyDarkStripLayers(strip, YES);
+    }];
 }
 
 static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
@@ -661,8 +678,9 @@ static void YTKACESubscriptionsHeaderDidLayout(UIView *header, SEL selector) {
 static void YTKACESubscriptionsAvatarsDidLayout(UIView *row, SEL selector) {
     ((void (*)(id, SEL))OriginalSubscriptionsAvatarsDidLayout)(row, selector);
     // The legacy avatar list has a scroll view inside its outer row.
-    YTKACEApplyOLEDBackground(row, YTKACEOLEDActive(row.traitCollection), YES);
-    YTKACEApplySubscriptionsStrip(YTKACEOLEDViewIvar(row, "_scrollView"));
+    UIView *scroll = YTKACEOLEDViewIvar(row, "_scrollView");
+    YTKACEApplySubscriptionsStrip(row, scroll == nil);
+    YTKACEApplySubscriptionsStrip(scroll);
 }
 
 static void YTKACESubscriptionsDrawerDidLayout(UIView *drawer, SEL selector) {
