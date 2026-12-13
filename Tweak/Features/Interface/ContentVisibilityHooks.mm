@@ -68,6 +68,7 @@ static void YTKACERecordFeedReuse(UIView *cell);
 static IMP OriginalFeedReload;
 static void YTKACEObserveFeed(UICollectionView *feed, BOOL reload);
 static void YTKACEFeedReload(UICollectionView *feed, SEL selector);
+static void YTKACEFeedDidLayout(UICollectionView *feed);
 static IMP OriginalContentHostCellLayout;
 static const void *YTKACEContentHiddenAssociation = &YTKACEContentHiddenAssociation;
 static const void *YTKACEHostCellAssociation = &YTKACEHostCellAssociation;
@@ -860,6 +861,7 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
         ((void (*)(id, SEL))OriginalASCollectionViewLayout)(receiver, selector);
     }
     if (receiver.window == nil) return;
+    if (CGRectGetHeight(receiver.bounds) > 160) YTKACEFeedDidLayout(receiver);
     YTKACEApplyLiveChatRows(receiver);
     if (YTKACEDebugLogsEnabled() && CGRectGetHeight(receiver.bounds) > 160)
         YTKACEObserveFeed(receiver, NO);
@@ -2787,8 +2789,12 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
     BOOL hideAIBlock = atomic_load(&YTKACEFeedHideAIBlock);
     BOOL hideAIWarn = atomic_load(&YTKACEFeedHideAIWarn);
     if (wanted == 0 && !hideAIBlock && !hideAIWarn) return adFiltered;
-    NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:adFiltered.count];
+    // Most pagination batches are unchanged. Keep their native array without
+    // building a replacement and comparing every object again.
+    NSMutableIndexSet *removed = nil;
+    NSUInteger index = 0;
     for (id section in adFiltered) {
+        NSUInteger current = index++;
         // The playlist's actual list can arrive before the controller has
         // its browse ID. Treat it like the rest of an opened playlist.
         YTKACEFeedKind sectionWanted = wanted;
@@ -2801,11 +2807,12 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         YTKACEFeedKind kind = sectionWanted != 0 ? YTKACEFeedKindForSection(section, sectionWanted) : 0;
         NSString *cut = nil;
         if ((hideAIBlock || hideAIWarn) && YTKACESectionIsAIChannel(receiver, section, hideAIBlock, hideAIWarn)) {
+            if (!removed) removed = [NSMutableIndexSet indexSet];
+            [removed addIndex:current];
             continue;
         }
         if (hideShorts && (kind & YTKACEFeedKindShorts) && YTKACEDropShortsEntries(section)) {
             // Search puts every result in one section; only its Shorts were removed.
-            [filtered addObject:section];
             continue;
         }
         if (hideShorts && (kind & YTKACEFeedKindShorts)) cut = @"shorts";
@@ -2817,15 +2824,19 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
             (kind & YTKACEFeedKindHorizontalShelves)) cut = @"shelves";
         if (cut != nil) {
             YTKACEDebugLog(@"feed", @"removed %@ from %@", cut, YTKACEBrowseID(receiver) ?: @"-");
-            continue;
+            if (!removed) removed = [NSMutableIndexSet indexSet];
+            [removed addIndex:current];
         }
-        [filtered addObject:section];
     }
+    if (!removed) return adFiltered;
+    NSMutableArray *filtered = [adFiltered mutableCopy];
+    [filtered removeObjectsAtIndexes:removed];
     return filtered;
 }
 
 static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
     NSArray *filtered = YTKACEFilteredFeedSectionsImpl(receiver, sections);
+    if (filtered == sections) return sections;
     if (![sections isKindOfClass:NSArray.class] || ![filtered isKindOfClass:NSArray.class]) return filtered;
     // Keep the original batch identity for an unchanged renderer sequence.
     if (filtered.count == sections.count) {
@@ -2886,6 +2897,143 @@ static int YTKACEFeedImages(CALayer *layer, int *budget) {
     return count;
 }
 
+// Texture can recycle every visible cell between two layout passes, even
+// without a reloadData call. Preserve only the last committed viewport for
+// that gap. Never retain cells, delay data-source callbacks or stop scrolling.
+static char feedContinuityKey, feedLookupKey;
+@interface YTKACEFeedContinuity : NSObject
+@property(nonatomic, weak) UICollectionView *feed;
+@property(nonatomic, weak) UIWindow *window;
+@property(nonatomic, strong) UIView *previous;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) CGRect lastBounds;
+@property(nonatomic) CFTimeInterval captured, shown;
+@property(nonatomic) BOOL populated, busy;
+- (void)stage:(NSString *)reason;
+- (void)check;
+- (void)finish:(NSString *)reason;
+@end
+
+@implementation YTKACEFeedContinuity
+- (void)finish:(NSString *)reason {
+    if (self.shown) {
+        YTKACEDebugLog(@"feed-gap", @"%@ id=%p end=%@ duration=%.1fms",
+            objc_getAssociatedObject(self.feed, &feedNameKey), self.feed, reason,
+            (CACurrentMediaTime() - self.shown) * 1000);
+    }
+    [self.link invalidate];
+    self.link = nil;
+    self.shown = 0;
+    UIView *old = self.previous;
+    self.previous = nil;
+    [old removeFromSuperview];
+}
+- (void)tick:(CADisplayLink *)sender {
+    if (sender == self.link) [self check];
+}
+- (void)stage:(NSString *)reason {
+    UICollectionView *feed = self.feed;
+    if (self.previous || self.busy || !feed.window || !self.populated ||
+        feed.hidden || feed.alpha < 0.05 || !YTKACEMasterEnabled() ||
+        !CGSizeEqualToSize(self.lastBounds.size, feed.bounds.size)) return;
+    self.busy = YES;
+    UIView *view = [feed snapshotViewAfterScreenUpdates:NO];
+    self.busy = NO;
+    if (!view) return;
+    view.userInteractionEnabled = NO;
+    view.accessibilityElementsHidden = YES;
+    view.frame = self.lastBounds;
+    self.previous = view;
+    self.captured = CACurrentMediaTime();
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    YTKACEDebugLog(@"feed-gap", @"%@ id=%p staged=%@ y=%.0f",
+        objc_getAssociatedObject(feed, &feedNameKey), feed, reason, self.lastBounds.origin.y);
+}
+- (void)check {
+    if (self.busy) return;
+    UICollectionView *feed = self.feed;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!feed.window || feed.window != self.window || feed.hidden || feed.alpha < 0.05 ||
+        !CGSizeEqualToSize(self.lastBounds.size, feed.bounds.size) ||
+        (self.previous && (!YTKACEMasterEnabled() ||
+            fabs(feed.contentOffset.y - self.previous.frame.origin.y) > CGRectGetHeight(feed.bounds) * 0.35))) {
+        self.populated = NO;
+        [self finish:@"transition"];
+        return;
+    }
+    if (self.previous && (self.shown ? now - self.shown > 0.15 : now - self.captured > 0.18))
+        [self finish:@"timeout"];
+    NSArray<UICollectionViewCell *> *cells = feed.visibleCells;
+    if (cells.count) {
+        self.populated = YES;
+        self.lastBounds = feed.bounds;
+        if (self.shown) {
+            // A replacement cell may still be waiting for its first render.
+            BOOL ready = NO;
+            for (UICollectionViewCell *cell in cells) {
+                int budget = 36;
+                if (!cell.hidden && cell.alpha > 0.05 && YTKACEFeedImages(cell.layer, &budget)) {
+                    ready = YES;
+                    break;
+                }
+            }
+            if (ready || now - self.shown > 0.08) [self finish:ready ? @"ready" : @"rows"];
+        }
+        return;
+    }
+    if (!self.populated || self.shown) return;
+    // On the library tab the first notification can be the empty layout
+    // itself. NO reads the prior screen before this transaction commits.
+    if (!self.previous && fabs(feed.contentOffset.y - self.lastBounds.origin.y) <= CGRectGetHeight(feed.bounds) * 0.35)
+        [self stage:@"layout"];
+    self.populated = NO;
+    if (!self.previous) return;
+    self.shown = now;
+    // Content coordinates keep the old rows moving with the gesture.
+    [UIView performWithoutAnimation:^{ [feed addSubview:self.previous]; }];
+    YTKACEDebugLog(@"feed-gap", @"%@ id=%p begin y=%.0f age=%.1fms",
+        objc_getAssociatedObject(feed, &feedNameKey), feed, feed.contentOffset.y,
+        (now - self.captured) * 1000);
+}
+@end
+
+static void YTKACEFeedDidLayout(UICollectionView *feed) {
+    YTKACEFeedContinuity *state = objc_getAssociatedObject(feed, &feedContinuityKey);
+    if (!state) {
+        if (CGRectGetHeight(feed.bounds) < CGRectGetHeight(feed.window.bounds) * 0.45) return;
+        // Avoid walking the responder chain on every scroll of unrelated tabs.
+        if (!objc_getAssociatedObject(feed, &feedNameKey)) {
+            NSNumber *retry = objc_getAssociatedObject(feed, &feedLookupKey);
+            if (retry && CACurrentMediaTime() < retry.doubleValue) return;
+            if (!YTKACEVisibleFeedName(feed)) {
+                objc_setAssociatedObject(feed, &feedLookupKey, @(CACurrentMediaTime() + 0.5),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+        }
+        if (!YTKACEMasterEnabled()) return;
+        // Exclude the horizontal rows embedded in the feed.
+        for (UIView *v = feed.superview; v; v = v.superview)
+            if ([v isKindOfClass:UICollectionViewCell.class]) return;
+        state = [YTKACEFeedContinuity new];
+        state.feed = feed;
+        objc_setAssociatedObject(feed, &feedContinuityKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (state.window != feed.window || !CGSizeEqualToSize(state.lastBounds.size, feed.bounds.size)) {
+        [state finish:@"resize"];
+        state.window = feed.window;
+        state.populated = NO;
+        state.lastBounds = feed.bounds;
+    }
+    [state check];
+}
+
+static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
+    YTKACEFeedContinuity *state = objc_getAssociatedObject(feed, &feedContinuityKey);
+    [state stage:reason];
+}
+
 @interface YTKACEFeedProbe : NSObject
 @property(nonatomic, weak) UICollectionView *feed;
 @property(nonatomic, strong) CADisplayLink *link;
@@ -2914,9 +3062,10 @@ static int YTKACEFeedImages(CALayer *layer, int *budget) {
     double dt = self.last ? (link.timestamp - self.last) * 1000.0 : 0;
     if (!self.last || dt > 40 || self.cells != (NSInteger)cells.count ||
         self.images != images || self.hidden != hidden || self.reused) {
-        YTKACEDebugLog(@"feed-frame", @"%@ y=%.0f cells=%lu hidden=%ld imageLayers=%ld layouts=%lu reuse=%lu dt=%.1fms refreshing=%d",
+        YTKACEDebugLog(@"feed-frame", @"%@ y=%.0f cells=%lu hidden=%ld imageLayers=%ld layouts=%lu reuse=%lu dt=%.1fms refreshing=%d id=%p h=%.0f",
             objc_getAssociatedObject(feed, &feedNameKey), feed.contentOffset.y, (unsigned long)cells.count,
-            (long)hidden, (long)images, (unsigned long)self.layouts, (unsigned long)self.reused, dt, feed.refreshControl.refreshing);
+            (long)hidden, (long)images, (unsigned long)self.layouts, (unsigned long)self.reused, dt, feed.refreshControl.refreshing,
+            feed, CGRectGetHeight(feed.bounds));
         self.layouts = self.reused = 0;
     }
     self.last = link.timestamp;
@@ -2964,7 +3113,8 @@ static void YTKACEFeedReload(UICollectionView *feed, SEL selector) {
         ((void (*)(id, SEL))OriginalFeedReload)(feed, selector);
         return;
     }
-    YTKACEDebugLog(@"feed-reload", @"%@ y=%.0f", name, feed.contentOffset.y);
+    YTKACEStageFeed(feed, @"reload");
+    YTKACEDebugLog(@"feed-reload", @"%@ y=%.0f id=%p", name, feed.contentOffset.y, feed);
     [UIView performWithoutAnimation:^{
         ((void (*)(id, SEL))OriginalFeedReload)(feed, selector);
     }];
@@ -3011,6 +3161,7 @@ static id YTKACESectionControllers(id receiver, SEL selector,
         id feed = loaded && name ? YTKACEFastChildSel(receiver, @selector(collectionView)) : nil;
         if ([feed isKindOfClass:UICollectionView.class]) {
             objc_setAssociatedObject(feed, &feedNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            YTKACEStageFeed(feed, @"sections");
             if ([name isEqualToString:@"subs"]) YTKACERefreshSubscriptionStrips(feed);
             YTKACEObserveFeed(feed, YES);
         }
