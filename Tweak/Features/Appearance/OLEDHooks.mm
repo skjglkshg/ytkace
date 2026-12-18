@@ -117,6 +117,71 @@ static BOOL YTKACEOLEDEmbeddedWatch(UIView *watch) {
     return tablet || !YTKACEOLEDLandscape(watch);
 }
 
+static void YTKACEApplyOLEDBackground(UIView *view, BOOL active, BOOL surface);
+static NSHashTable<UIView *> *watchSurfaces;
+static char watchWindowKey, watchEffectsKey;
+static NSUInteger watchRefreshGeneration;
+
+// Do not paint over controls. Only suppress the native lighting layers owned
+// by the watch surfaces, restoring their original visibility on exit.
+static void YTKACEWatchEffects(UIView *owner, UIView *surface, BOOL active) {
+    NSHashTable<CALayer *> *hidden = objc_getAssociatedObject(owner, &watchEffectsKey);
+    if (!active || !surface) {
+        for (CALayer *layer in hidden.allObjects) layer.hidden = NO;
+        objc_setAssociatedObject(owner, &watchEffectsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    for (UIView *host in (owner == surface ? @[owner] : @[owner, surface])) {
+        for (CALayer *layer in host.layer.sublayers) {
+            if (layer.hidden) continue;
+            NSString *name = NSStringFromClass([layer.delegate class]).lowercaseString;
+            BOOL lighting = [name containsString:@"cinematic"] || [name containsString:@"ambient"];
+            BOOL gradient = host == surface && [layer isKindOfClass:CAGradientLayer.class] &&
+                CGRectGetWidth(layer.frame) >= CGRectGetWidth(host.bounds) * 0.75;
+            if ((!lighting && !gradient) || layer == surface.layer) continue;
+            if (lighting && [layer.delegate isKindOfClass:UIView.class] &&
+                [surface isDescendantOfView:(UIView *)layer.delegate]) continue;
+            if (!hidden) {
+                hidden = [NSHashTable weakObjectsHashTable];
+                objc_setAssociatedObject(owner, &watchEffectsKey, hidden, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [hidden addObject:layer];
+            layer.hidden = YES;
+        }
+    }
+}
+
+// Layout can finish before YouTube attaches the lighting controller. Give
+// newly attached players and foreground transitions a bounded second pass.
+static void YTKACETrackWatch(UIView *view) {
+    if (!view.window) return;
+    if (!watchSurfaces) watchSurfaces = [NSHashTable weakObjectsHashTable];
+    if (objc_getAssociatedObject(view, &watchWindowKey)) return;
+    [watchSurfaces addObject:view];
+    objc_setAssociatedObject(view, &watchWindowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakView = view;
+    for (NSNumber *delay in @[@0.15, @0.7, @2.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *current = weakView;
+            if (current.window && YTKACEOLEDActive(current.traitCollection)) [current setNeedsLayout];
+        });
+    }
+}
+
+static void YTKACERefreshWatchSurfaces(void) {
+    NSUInteger generation = ++watchRefreshGeneration;
+    for (NSNumber *delay in @[@0, @0.2, @0.85]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (generation != watchRefreshGeneration) return;
+            for (UIView *view in watchSurfaces.allObjects) {
+                if (view.window) [view setNeedsLayout];
+            }
+        });
+    }
+}
+
 static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
     id controller = YTKACEOLEDObject(layerView, NSSelectorFromString(@"watchViewController"));
     UIView *watch = YTKACEOLEDObject(controller, NSSelectorFromString(@"watchView"));
@@ -126,18 +191,17 @@ static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
 
 static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
     BOOL black = YTKACEOLEDEmbeddedStatus(layerView);
-    if (!black) {
-        ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
-    } else {
-        UIView *statusBar = YTKACEOLEDObject(layerView, NSSelectorFromString(@"statusBarView"));
-        if (![statusBar.backgroundColor isEqual:UIColor.blackColor]) statusBar.backgroundColor = UIColor.blackColor;
-    }
+    UIView *statusBar = YTKACEOLEDObject(layerView, NSSelectorFromString(@"statusBarView"));
+    YTKACEApplyOLEDBackground(statusBar, black, YES);
+    YTKACEWatchEffects(layerView, statusBar, black);
+    if (!black) ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
     objc_setAssociatedObject(layerView, &YTKACEBlackWatchStatusKey, black ? @YES : nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
+    YTKACETrackWatch(layerView);
     SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
     if (OriginalWatchStatusBackground != NULL &&
         (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey))) {
@@ -156,20 +220,23 @@ static UIColor *YTKACEOLEDWatchCinematicColor(UIView *watch, SEL selector) {
     return ((id (*)(id, SEL))OriginalWatchCinematicColor)(watch, selector);
 }
 
+static void YTKACEApplyWatchNext(UIView *watch, BOOL embedded) {
+    if (!embedded && !objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) return;
+    UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
+    YTKACEApplyOLEDBackground(wrapper, embedded, YES);
+    YTKACEWatchEffects(watch, wrapper, embedded);
+    objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, embedded ? @YES : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void YTKACEOLEDWatchNextBackground(UIView *watch, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchNextBackground)(watch, selector);
-    if (YTKACEOLEDEmbeddedWatch(watch)) {
-        UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
-        wrapper.backgroundColor = UIColor.blackColor;
-        objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) {
-        objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    YTKACEApplyWatchNext(watch, YTKACEOLEDEmbeddedWatch(watch));
 }
 
 static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayout)(watch, selector);
-    if (OriginalWatchNextBackground == NULL) return;
+    YTKACETrackWatch(watch);
     BOOL embedded = YTKACEOLEDEmbeddedWatch(watch);
     if (YTKACEDebugLogsEnabled()) {
         static char watchStateKey;
@@ -180,19 +247,18 @@ static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
             objc_setAssociatedObject(watch, &watchStateKey, @(embedded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    if (embedded) {
-        UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
-        if (wrapper != nil && ![wrapper.backgroundColor isEqual:UIColor.blackColor]) {
-            YTKACEOLEDWatchNextBackground(watch, NSSelectorFromString(@"updateIphoneWatchNextBackgroundColor"));
-        }
-    } else if (objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) {
-        YTKACEOLEDWatchNextBackground(watch, NSSelectorFromString(@"updateIphoneWatchNextBackgroundColor"));
-    }
+    YTKACEApplyWatchNext(watch, embedded);
 }
 
 static BOOL YTKACEOLEDWatchCinematicDisabled(id controller) {
     id responder = YTKACEOLEDObject(controller, NSSelectorFromString(@"parentResponder"));
     UIView *watch = YTKACEOLEDObject(responder, NSSelectorFromString(@"watchView"));
+    if (![watch isKindOfClass:UIView.class]) {
+        UIView *view = YTKACEOLEDObject(controller, @selector(viewIfLoaded));
+        Class watchClass = NSClassFromString(@"YTWatchView");
+        while (view && ![view isKindOfClass:watchClass]) view = view.superview;
+        watch = view;
+    }
     return YTKACEOLEDEmbeddedWatch(watch);
 }
 
@@ -386,6 +452,7 @@ static BOOL YTKACEIsDarkSurfaceColor(UIColor *color, UITraitCollection *traits) 
 
 static void YTKACEApplyOLEDBackground(UIView *view, BOOL active, BOOL surface) {
     static char baselineKey;
+    if (!view) return;
     UIColor *color = view.backgroundColor;
     id baseline = objc_getAssociatedObject(view, &baselineKey);
 
@@ -803,6 +870,13 @@ void YTKACEInstallOLEDHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         YTKACEOLEDOriginals = [NSMutableDictionary dictionary];
+        for (NSString *event in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification,
+                                   YTKACEPreferencesDidChangeNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:event object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                    YTKACERefreshWatchSurfaces();
+                }];
+        }
     });
 
     for (NSString *selector in @[@"black0", @"black1", @"black2", @"black3", @"black4"]) {

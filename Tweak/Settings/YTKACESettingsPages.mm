@@ -1785,7 +1785,10 @@ static NSDictionary *YTKACEPlayerDefinition(void) {
                                 0.25, 5.0, 0.25, 2.0, @"speed"),
             YTKACEToggleDetail(@"Swipe to Change Speed",
                                @"While holding, swipe up or down to change the speed.",
-                               @"YTKACE.Preference.Player.HoldSpeedSwipe")
+                               @"YTKACE.Preference.Player.HoldSpeedSwipe"),
+            YTKACEToggleDetail(@"Hide Hold Speed Indicator",
+                @"Hide the speed badge while holding the video. Playback speed is unchanged.",
+                @"YTKACE.Preference.Player.HoldIndicatorHidden")
         ],
         @[
             YTKACEToggleDetail(@"Background Audio",
@@ -2013,6 +2016,9 @@ static NSDictionary *YTKACEFeedDefinition(void) {
             YTKACEToggleDetail(@"Keep Shorts in Search",
                 @"Still show Shorts in search results when shelves are removed.",
                 @"YTKACE.Preference.Shorts.SearchKept"),
+            YTKACEToggleDetail(@"Shorts Button in Search",
+                @"Replace the microphone in search results with a button to toggle Keep Shorts in Search.",
+                @"YTKACE.Preference.Shorts.SearchButton"),
             YTKACEToggleDetail(@"Keep Shorts on Channels",
                 @"Still show Shorts on channel pages when shelves are removed.",
                 @"YTKACE.Preference.Shorts.ChannelsKept"),

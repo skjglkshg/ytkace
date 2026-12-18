@@ -1,5 +1,6 @@
 #import "../../YTKACE.h"
 #import "../../Runtime/Hooking.h"
+#import "../../Runtime/Localization.h"
 #import "../../Runtime/Preferences.h"
 #import "../Downloads/DownloadLog.h"
 #import "AiSList.h"
@@ -2757,11 +2758,13 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
             adFiltered = kept;
         }
     }
-    if (!atomic_load(&YTKACEFeedHideAny) ||
+    BOOL searchToggle = surface == YTKACEFeedSurfaceSearch &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.SearchButton");
+    if ((!searchToggle && !atomic_load(&YTKACEFeedHideAny)) ||
         ![adFiltered isKindOfClass:NSArray.class]) {
         return adFiltered;
     }
-    BOOL hideShorts = atomic_load(&YTKACEFeedHideShorts) && !YTKACEKeepsShortsInFeed(receiver, surface);
+    BOOL hideShorts = (searchToggle || atomic_load(&YTKACEFeedHideShorts)) && !YTKACEKeepsShortsInFeed(receiver, surface);
     BOOL hideProducts = atomic_load(&YTKACEFeedHideProducts);
     BOOL hideCommunity = atomic_load(&YTKACEFeedHideCommunity);
     BOOL hideHorizontalShelves = atomic_load(&YTKACEFeedHideHorizontalShelves) &&
@@ -2862,7 +2865,10 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
 
 
 
+#include "SearchControls.inc"
+
 static NSString *YTKACEFeedName(id owner) {
+    if ([owner isKindOfClass:NSClassFromString(@"YTSearchResultsViewController")]) return @"search";
     NSString *key = YTKACEBrowseID(owner);
     if ([key isEqualToString:@"FEsubscriptions"]) return @"subs";
     if ([key isEqualToString:@"FElibrary"] || [key isEqualToString:@"FEyou"] ||
@@ -2909,6 +2915,10 @@ static char feedContinuityKey, feedLookupKey;
 @property(nonatomic) CGRect lastBounds;
 @property(nonatomic) CFTimeInterval captured, shown;
 @property(nonatomic) BOOL populated, busy;
+@property(nonatomic, weak) YTKACESearchControls *search;
+@property(nonatomic, copy) NSString *lastQuery;
+@property(nonatomic) BOOL results;
+- (BOOL)sameSearch;
 - (void)stage:(NSString *)reason;
 - (void)check;
 - (void)finish:(NSString *)reason;
@@ -2931,7 +2941,18 @@ static char feedContinuityKey, feedLookupKey;
 - (void)tick:(CADisplayLink *)sender {
     if (sender == self.link) [self check];
 }
+- (BOOL)sameSearch {
+    if (!self.results) return YES;
+    NSString *query = self.search.query;
+    if (self.search.visible && query.length && [query isEqualToString:self.lastQuery]) return YES;
+    if (self.populated) YTKACEDebugLog(@"feed-search", @"reset id=%p hasQuery=%d", self.feed, query.length > 0);
+    self.populated = NO;
+    self.lastQuery = nil;
+    if (self.previous) [self finish:@"query-change"];
+    return NO;
+}
 - (void)stage:(NSString *)reason {
+    if (![self sameSearch]) return;
     UICollectionView *feed = self.feed;
     if (self.previous || self.busy || !feed.window || !self.populated ||
         feed.hidden || feed.alpha < 0.05 || !YTKACEMasterEnabled() ||
@@ -2965,7 +2986,24 @@ static char feedContinuityKey, feedLookupKey;
     if (self.previous && (self.shown ? now - self.shown > 0.15 : now - self.captured > 0.18))
         [self finish:@"timeout"];
     NSArray<UICollectionViewCell *> *cells = feed.visibleCells;
-    if (cells.count) {
+    BOOL populated = cells.count != 0;
+    if (self.results) {
+        if (![self sameSearch]) {
+            if (!self.search.visible || !cells.count) return;
+            self.lastQuery = self.search.query;
+            if (!self.lastQuery.length) return;
+        }
+        // Search can leave just a loading cell (or hidden cells) on screen
+        // when replacing the initial batch. Avoid scanning offscreen content.
+        populated = NO;
+        for (UICollectionViewCell *cell in cells) {
+            if (!cell.hidden && cell.alpha > 0.05 && CGRectGetHeight(cell.bounds) > 60) {
+                populated = YES;
+                break;
+            }
+        }
+    }
+    if (populated) {
         self.populated = YES;
         self.lastBounds = feed.bounds;
         if (self.shown) {
@@ -3018,6 +3056,14 @@ static void YTKACEFeedDidLayout(UICollectionView *feed) {
             if ([v isKindOfClass:UICollectionViewCell.class]) return;
         state = [YTKACEFeedContinuity new];
         state.feed = feed;
+        state.results = [objc_getAssociatedObject(feed, &feedNameKey) isEqualToString:@"search"];
+        if (state.results) {
+            UIViewController *controller = YTKACESurfaceAncestor(feed, @"YTSearchResultsViewController");
+            if (!controller) return;
+            state.search = YTKACESearchState(controller);
+            state.search.feed = feed;
+            YTKACEDebugLog(@"feed-search", @"attached id=%p hasQuery=%d", feed, state.search.query.length > 0);
+        }
         objc_setAssociatedObject(feed, &feedContinuityKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (state.window != feed.window || !CGSizeEqualToSize(state.lastBounds.size, feed.bounds.size)) {
@@ -3025,6 +3071,7 @@ static void YTKACEFeedDidLayout(UICollectionView *feed) {
         state.window = feed.window;
         state.populated = NO;
         state.lastBounds = feed.bounds;
+        state.lastQuery = nil;
     }
     [state check];
 }
@@ -3156,7 +3203,8 @@ static id YTKACESectionControllers(id receiver, SEL selector,
     YTKACEEnsureStructuralActionHook();
     NSArray *filtered = YTKACEFilteredFeedSections(receiver, sections);
     if (NSThread.isMainThread && (YTKACEMasterEnabled() || YTKACEDebugLogsEnabled())) {
-        NSString *name = YTKACEFeedName(receiver) ?: YTKACEFeedName(YTKACESurfaceAncestor(receiver, @"YTBrowseViewController"));
+        NSString *name = YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceSearch ? @"search" :
+            (YTKACEFeedName(receiver) ?: YTKACEFeedName(YTKACESurfaceAncestor(receiver, @"YTBrowseViewController")));
         BOOL loaded = ![receiver isKindOfClass:UIViewController.class] || [(UIViewController *)receiver isViewLoaded];
         id feed = loaded && name ? YTKACEFastChildSel(receiver, @selector(collectionView)) : nil;
         if ([feed isKindOfClass:UICollectionView.class]) {
@@ -3843,6 +3891,7 @@ static void YTKACESetupSectionList(id receiver, SEL selector, id model, BOOL loa
 }
 
 void YTKACEInstallContentVisibilityHooks(void) {
+    YTKACEInstallSearchControls();
     YTKACEInstallInstanceHook(@"YTInnerTubeCollectionViewController", @"scrollViewDidScroll:",
         (IMP)YTKACEFeedScrollViewDidScroll, &OriginalFeedScrollViewDidScroll);
     YTKACEInstallInstanceHook(

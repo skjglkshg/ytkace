@@ -1182,6 +1182,27 @@ static CGFloat YTKACENativeTopGap(UIView *overlay, NSArray<UIView *> *skip) {
     return gaps[gaps.count / 2].doubleValue;
 }
 
+// A layer mask clips the title visually but leaves its transparent tail
+// interactive. Resolve only a real, visible top-row quality button here.
+static IMP OriginalControlsOverlayHitTest;
+static UIView *YTKACEControlsOverlayHitTest(UIView *overlay, SEL selector, CGPoint point, UIEvent *event) {
+    UIView *hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))OriginalControlsOverlayHitTest)(
+        overlay, selector, point, event);
+    if (!hit || CGRectGetWidth(overlay.bounds) <= CGRectGetHeight(overlay.bounds)) return hit;
+    NSDictionary *stacks = objc_getAssociatedObject(overlay, YTKACEOverlayZoneStacksAssociation);
+    UIStackView *top = stacks[YTKACEOverlayZoneTop];
+    if (!top || !top.userInteractionEnabled || !YTKACEViewShown(top) ||
+        [hit isDescendantOfView:top] || ([hit isKindOfClass:UIControl.class] && CGRectGetWidth(hit.bounds) < 100)) return hit;
+    for (UIView *button in top.arrangedSubviews) {
+        if (![button.accessibilityIdentifier isEqualToString:@"YTKACE Quality"] ||
+            ![button isKindOfClass:UIButton.class] || ![(UIButton *)button isEnabled] ||
+            !YTKACEViewShown(button)) continue;
+        CGPoint local = [overlay convertPoint:point toView:button];
+        if (CGRectContainsPoint(button.bounds, local) && [button hitTest:local withEvent:event]) return button;
+    }
+    return hit;
+}
+
 // YouTube sizes the video title to stop at its own top buttons. With
 // buttons moved or ours added it runs under them; a mask ends it short of
 // the leftmost button in the row.
@@ -1191,6 +1212,11 @@ static void YTKACEClipTitle(UIView *overlay, BOOL changed) {
     const CGFloat rowY = CGRectGetMidY([gear convertRect:gear.bounds toView:overlay]);
     CGFloat edge = CGRectGetMinX([gear convertRect:gear.bounds toView:overlay]);
     YTKACEFindTopRowEdge(overlay, overlay, @[], rowY, &edge);
+    NSDictionary *stacks = objc_getAssociatedObject(overlay, YTKACEOverlayZoneStacksAssociation);
+    UIStackView *top = stacks[YTKACEOverlayZoneTop];
+    if (top && YTKACEViewShown(top)) {
+        edge = MIN(edge, CGRectGetMinX([top convertRect:top.bounds toView:overlay]));
+    }
     Class controls = NSClassFromString(@"YTMainAppControlsOverlayView");
     UIView *host = gear.superview;
     while (host != nil && controls != Nil && ![host isKindOfClass:controls]) host = host.superview;
@@ -1753,6 +1779,8 @@ void YTKACERegisterOverlayConfigurator(NSString *identifier,
                               (IMP)YTKACEPlayerBarUpdateTitleVisibility, &OriginalPlayerBarUpdateTitleVisibility);
     YTKACEInstallInstanceHook(@"YTQTMButton", @"setHighlighted:", (IMP)LiveHighlight, &liveHighlight);
     YTKACEInstallInstanceHook(@"YTLightweightQTMButton", @"setHighlighted:", (IMP)ChapterHighlight, &chapterHighlight);
+    YTKACEInstallInstanceHook(@"YTMainAppControlsOverlayView", @"hitTest:withEvent:",
+                              (IMP)YTKACEControlsOverlayHitTest, &OriginalControlsOverlayHitTest);
     YTKACEInstallInstanceHook(@"YTMainAppControlsOverlayView",
                               @"layoutSubviews",
                               (IMP)YTKACEControlsOverlayLayout,

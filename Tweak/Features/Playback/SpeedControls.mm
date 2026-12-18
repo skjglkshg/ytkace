@@ -679,12 +679,15 @@ static void YTKACERestoreHoldRate(void) {
     });
 }
 
+static void YTKACEUpdateHoldBadge(UIView *source, BOOL active);
+
 static void YTKACESpeedmasterActivated(id receiver, SEL selector, BOOL active) {
     if (active) YTKACEHoldPillActive = YES;
     if (OriginalSpeedmasterActivated != NULL) {
         ((void (*)(id, SEL, BOOL))OriginalSpeedmasterActivated)(receiver,
                                                                 selector, active);
     }
+    YTKACEUpdateHoldBadge(nil, active);
     if (!active) {
         YTKACEHoldPillActive = NO;
         YTKACERestoreHoldRate();
@@ -701,6 +704,7 @@ static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
                                                               recognizer);
     }
     if (recognizer.state == UIGestureRecognizerStateBegan) {
+        YTKACEUpdateHoldBadge(recognizer.view, YES);
         YTKACEHoldStartY = [recognizer locationInView:recognizer.view].y;
         YTKACEApplyHoldRate(@"longpress");
         return;
@@ -712,6 +716,7 @@ static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
     if (recognizer.state == UIGestureRecognizerStateEnded ||
         recognizer.state == UIGestureRecognizerStateCancelled ||
         recognizer.state == UIGestureRecognizerStateFailed) {
+        YTKACEUpdateHoldBadge(nil, NO);
         YTKACEHoldPillActive = NO;
         YTKACERestoreHoldRate();
     }
@@ -747,6 +752,125 @@ static BOOL YTKACELooksLikeSpeedPill(NSString *text) {
     return [number stringByTrimmingCharactersInSet:allowed].length == 0;
 }
 
+static id YTKACESpeedValue(id object, NSString *name);
+static __weak id holdBadgeText;
+static __weak UIView *holdSource;
+static __weak CALayer *holdBadgeLayer;
+static CALayer *holdMask, *savedHoldMask;
+static NSUInteger holdGeneration;
+
+static BOOL YTKACEIsHoldCaption(NSString *text) {
+    if (![text isKindOfClass:NSString.class] || text.length < 2 || text.length > 16) return NO;
+    NSString *compact = [[text stringByTrimmingCharactersInSet:YTKACEBidiMarks()]
+        stringByReplacingOccurrencesOfString:@" " withString:@""];
+    compact = [compact stringByReplacingOccurrencesOfString:@"倍速" withString:@"x"];
+    return YTKACELooksLikeSpeedPill([compact stringByReplacingOccurrencesOfString:@"×" withString:@"x"]);
+}
+
+// Limit the fallback to the compact, centered badge above the picture.
+// Neither the overlay nor the long-press gesture is disabled.
+static CALayer *YTKACEHoldContainer(CALayer *layer) {
+    CALayer *candidate = nil;
+    for (int i = 0; layer && i < 7; ++i, layer = layer.superlayer) {
+        CGFloat width = CGRectGetWidth(layer.bounds), height = CGRectGetHeight(layer.bounds);
+        if (width > 172 || height > 60) break;
+        if (width >= 42 && height >= 20 && width > height * 1.35) candidate = layer;
+    }
+    return candidate;
+}
+
+static CALayer *YTKACEFindHoldBadge(UIView *view, UIView *root, int *budget) {
+    if (!view || view.hidden || --*budget < 0) return nil;
+    CGRect rect = [view convertRect:view.bounds toView:root];
+    if (CGRectGetMinY(rect) > CGRectGetHeight(root.bounds) * 0.4 ||
+        fabs(CGRectGetMidX(rect) - CGRectGetMidX(root.bounds)) > CGRectGetWidth(rect) / 2 + 55) return nil;
+    if (CGRectGetWidth(rect) <= 172 && CGRectGetHeight(rect) <= 60) {
+        NSString *name = NSStringFromClass(view.class).lowercaseString;
+        id node = YTKACESpeedValue(view, @"asyncdisplaykit_node");
+        id text = YTKACESpeedValue(node, @"attributedText");
+        if ([name containsString:@"speedmaster"] ||
+            [view.accessibilityIdentifier.lowercaseString containsString:@"speedmaster"] ||
+            YTKACEIsHoldCaption(view.accessibilityLabel) ||
+            ([view isKindOfClass:UILabel.class] && YTKACEIsHoldCaption(((UILabel *)view).text)) ||
+            ([text isKindOfClass:NSAttributedString.class] && YTKACEIsHoldCaption([text string]))) {
+            CALayer *badge = YTKACEHoldContainer(view.layer);
+            if (badge) return badge;
+        }
+    }
+    for (UIView *child in view.subviews.reverseObjectEnumerator) {
+        if (*budget <= 0) break;
+        CALayer *badge = YTKACEFindHoldBadge(child, root, budget);
+        if (badge) return badge;
+    }
+    return nil;
+}
+
+static void YTKACEClearHoldMask(void) {
+    CALayer *layer = holdBadgeLayer;
+    if (holdMask && layer.mask == holdMask) layer.mask = savedHoldMask;
+    holdBadgeLayer = nil;
+    savedHoldMask = holdMask = nil;
+}
+
+static void YTKACEMaskHoldBadge(void) {
+    if (!YTKACEHoldPillActive || !YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) return;
+    CALayer *badge = nil;
+    id node = holdBadgeText;
+    SEL loaded = NSSelectorFromString(@"isNodeLoaded");
+    if ([node respondsToSelector:loaded] && ((BOOL (*)(id, SEL))objc_msgSend)(node, loaded))
+        badge = YTKACEHoldContainer(YTKACESpeedValue(node, @"layer"));
+    UIView *root = holdSource;
+    for (UIView *v = root; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        if ([NSStringFromClass(v.class) containsString:@"PlayerView"]) { root = v; break; }
+    }
+    if (badge && root.window) {
+        CALayer *ancestor = badge;
+        while (ancestor && ancestor != root.window.layer) ancestor = ancestor.superlayer;
+        if (!ancestor) badge = nil;
+        else {
+            CGRect rect = [badge convertRect:badge.bounds toLayer:root.layer];
+            if (fabs(CGRectGetMidX(rect) - CGRectGetMidX(root.bounds)) > 55 ||
+                CGRectGetMinY(rect) > CGRectGetHeight(root.bounds) * 0.4) badge = nil;
+        }
+    }
+    if (!badge && root.window) {
+        int budget = 220;
+        badge = YTKACEFindHoldBadge(root, root, &budget);
+    }
+    if (!badge || !root.window || (badge == holdBadgeLayer && badge.mask == holdMask)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    YTKACEClearHoldMask();
+    holdBadgeLayer = badge;
+    savedHoldMask = badge.mask;
+    holdMask = [CALayer layer];
+    badge.mask = holdMask;
+    [CATransaction commit];
+}
+
+static void YTKACEUpdateHoldBadge(UIView *source, BOOL active) {
+    if (source) holdSource = source;
+    NSUInteger generation = ++holdGeneration;
+    if (!active) {
+        holdSource = nil;
+        holdBadgeText = nil;
+        if (holdMask) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+            dispatch_get_main_queue(), ^{ if (generation == holdGeneration) YTKACEClearHoldMask(); });
+        return;
+    }
+    if (!YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) {
+        YTKACEClearHoldMask();
+        return;
+    }
+    YTKACEMaskHoldBadge();
+    for (NSNumber *delay in @[@0, @45, @160, @350]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.longLongValue * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (generation == holdGeneration) YTKACEMaskHoldBadge();
+        });
+    }
+}
+
 static void YTKACETextNodeSetAttributedText(id receiver, SEL selector,
                                             NSAttributedString *value) {
     value = YTKACEQueuePremiumText(value) ?: value;
@@ -754,6 +878,15 @@ static void YTKACETextNodeSetAttributedText(id receiver, SEL selector,
         YTKACEDislikeMetaText(receiver, YTKACESubtitleWithoutProductCount(receiver, value)));
     NSString *text = [value isKindOfClass:NSAttributedString.class]
         ? value.string : nil;
+    if (YTKACEHoldPillActive && text.length && YTKACEIsHoldCaption(text) &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) {
+        __weak id weakNode = receiver;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!YTKACEHoldPillActive) return;
+            holdBadgeText = weakNode;
+            YTKACEMaskHoldBadge();
+        });
+    }
     if (text.length != 0 && YTKACEHoldPillActive &&
         YTKACEFeatureEnabled(YTKACEHoldSpeedKey) && YTKACELooksLikeSpeedPill(text)) {
         const double stored = YTKACEHoldCurrentRate > 0.0 ? YTKACEHoldCurrentRate :
