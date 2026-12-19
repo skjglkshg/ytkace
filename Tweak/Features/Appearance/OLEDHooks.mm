@@ -236,6 +236,10 @@ static void YTKACEOLEDWatchNextBackground(UIView *watch, SEL selector) {
 
 static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayout)(watch, selector);
+    if (!YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen"))) {
+        UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
+        if ([wrapper isKindOfClass:UIView.class]) YTKACERefreshInitialTitle(wrapper);
+    }
     YTKACETrackWatch(watch);
     BOOL embedded = YTKACEOLEDEmbeddedWatch(watch);
     if (YTKACEDebugLogsEnabled()) {

@@ -10,6 +10,7 @@ static std::atomic<unsigned> liveTraceID{0};
 static std::atomic<int> liveLastAd{-1};
 static std::atomic<unsigned> liveBreakReads{0};
 static std::atomic<unsigned> liveBreakBlocks{0};
+static std::atomic<unsigned> liveFiltered[LiveFieldCount]{};
 static unsigned liveNextID;
 static __weak id liveController;
 static __weak id livePlayer;
@@ -66,6 +67,18 @@ BOOL YTKACELiveController(id controller) {
     if (controller == liveController && livePlayer != nil) return YES;
     // Creation can precede didActivateVideo. Only use this controller's own data.
     return NSThread.isMainThread && LiveConfirmed(controller);
+}
+
+BOOL YTKACEActiveLivePlayer(id player) {
+    return player && player == livePlayer;
+}
+
+BOOL YTKACEActiveLiveController(id controller) {
+    return controller && controller == liveController && livePlayer != nil;
+}
+
+void YTKACELiveFilteredField(YTKACELiveAdField field) {
+    if (liveTraceID.load()) liveFiltered[field].fetch_add(1);
 }
 
 static BOOL LiveUseNativeRecovery(id player) {
@@ -129,6 +142,23 @@ static void LiveEvent(id owner, NSString *line) {
     [history addObject:entry];
     [times addObject:@(now)];
 }
+// DownloadLog limits each message to 4096 characters. Never drop the
+// newest samples (the ones immediately before playback stopped).
+- (void)flushHistory:(NSString *)reason {
+    if (!history.count) return;
+    NSMutableString *chunk = [NSMutableString string];
+    unsigned part = 1;
+    for (NSString *entry in history) {
+        if (chunk.length && chunk.length + entry.length + 1 > 3800) {
+            YTKACEDebugLog(@"live", @"%u %@ part=%u%@", generation, reason, part++, [chunk copy]);
+            [chunk setString:@""];
+        }
+        [chunk appendFormat:@"\n%@", entry];
+    }
+    YTKACEDebugLog(@"live", @"%u %@ part=%u%@", generation, reason, part, [chunk copy]);
+    [history removeAllObjects];
+    [times removeAllObjects];
+}
 - (void)finish {
     [timer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -171,10 +201,22 @@ static void LiveEvent(id owner, NSString *line) {
     if (active || [(UIViewController *)pvc viewIfLoaded].window) lastActive = now;
     unsigned reads = liveBreakReads.exchange(0), blocks = liveBreakBlocks.exchange(0);
     if (reads || blocks) [self record:[NSString stringWithFormat:@"ad break param reads=%u suppressed=%u", reads, blocks]];
+    unsigned counts[LiveFieldCount] = {};
+    unsigned totalFiltered = 0;
+    for (int i = 0; i < LiveFieldCount; ++i) {
+        counts[i] = liveFiltered[i].exchange(0);
+        totalFiltered += counts[i];
+    }
+    // Response getter calls across the app, not proof of an ad in this stream.
+    if (totalFiltered) [self record:[NSString stringWithFormat:
+        @"filtered reads (app) ads=%u slots=%u placements=%u next=%u params=%u",
+        counts[LiveAds], counts[LiveSlots], counts[LivePlacements], counts[LiveNext], counts[LiveParams]]];
     if (now - lastActive > 15) { [self finish]; return; }
 
     id media = LiveObject(active, @"mediaPlayer");
-    AVPlayer *av = LiveAVPlayer(media);
+    id local = liveController;
+    id engine = LiveObject(local, @"mediaPlayer") ?: LiveObject(pvc, @"mediaPlayer");
+    AVPlayer *av = LiveAVPlayer(media) ?: LiveAVPlayer(engine) ?: LiveAVPlayer(local);
     AVPlayerItem *item = av.currentItem;
     observedItem = item;
     double position = OriginalCurrentVideoMediaTime ?
@@ -188,7 +230,22 @@ static void LiveEvent(id owner, NSString *line) {
         double end = LiveNumber(active, @"bufferedTime", LiveNumber(media, @"bufferedTime"));
         if (position >= 0 && end >= position) ahead = end - position;
     }
+    // Native streams may have no AVPlayerItem. Probe only typed scalar
+    // getters; never infer buffer health from distance to the live edge.
     double rate = LiveNumber(active, @"playbackRate");
+    for (id source in @[engine ?: NSNull.null, local ?: NSNull.null, active ?: NSNull.null, pvc]) {
+        if (source == NSNull.null) continue;
+        if (ahead < 0) ahead = LiveNumber(source, @"bufferedDuration");
+        if (ahead < 0) ahead = LiveNumber(source, @"bufferHealth");
+        if (ahead < 0) {
+            double end = LiveNumber(source, @"bufferedTime");
+            if (position >= 0 && end >= position) ahead = end - position;
+        }
+        if (paused < 0) paused = LiveNumber(source, @"isPaused");
+        if (buffering < 0) buffering = LiveNumber(source, @"isBuffering");
+        if (rate < 0) rate = LiveNumber(source, @"playbackRate");
+    }
+    double state = LiveNumber(pvc, @"playerState");
     id format = LiveObject(active, @"selectedVideoFormat");
     double height = LiveNumber(format, @"height");
     if (height < 0) {
@@ -218,6 +275,8 @@ static void LiveEvent(id owner, NSString *line) {
         if (total > 0 && total >= position) delay = total - position;
     }
     unsigned done = 0;
+    long long responseBytes = 0;
+    double oldest = 0;
     double longest = -1;
     for (NSURLSessionTask *task in requests.keyEnumerator.allObjects) {
         double age = now - [requests objectForKey:task].doubleValue;
@@ -228,15 +287,22 @@ static void LiveEvent(id owner, NSString *line) {
                 [self record:[NSString stringWithFormat:@"network http=%ld error=%ld timeout=%d elapsed<=%.2f",
                     (long)status, (long)task.error.code, task.error.code == NSURLErrorTimedOut, age]];
             }
+            if (task.countOfBytesReceived > 0) responseBytes += task.countOfBytesReceived;
             longest = MAX(longest, age);
             done++;
             [requests removeObjectForKey:task];
-        } else if (age > 60) {
+        } else if (age <= 60) {
+            oldest = MAX(oldest, age);
+        } else {
             [self record:@"network outstanding>60s"];
             [requests removeObjectForKey:task];
         }
     }
-    auto change = progress.sample(now, position, paused == 1 && buffering != 1, buffering == 1 || stallNotice, sought);
+    // On this player state 4 also occurs when dismissing the mini player.
+    // Do not report it as a stall without independent buffering evidence.
+    bool waitingForData = buffering == 1 || stallNotice;
+    bool stopped = paused == 1 || (paused < 0 && state == 4 && ![(UIViewController *)pvc viewIfLoaded].window);
+    auto change = progress.sample(now, position, stopped && !waitingForData, waitingForData, sought);
     sought = stallNotice = NO;
     using Progress = ytkace::LiveProgress;
     if (change == Progress::stalled) {
@@ -246,26 +312,20 @@ static void LiveEvent(id owner, NSString *line) {
             generation, now - started, progress.lastMove - started, (long)YTKACEPlaybackFixMode(),
             YTKACEFeatureEnabled(YTKACENoAdsKey), YTKACEFeatureEnabled(YTKACESponsorBlockKey),
             YTKACEFeatureEnabled(YTKACEBackgroundPlaybackKey), YTKACEFeatureEnabled(@"YTKACE.Preference.Playback.BlockHeartbeat"));
-        if (history.count) YTKACEDebugLog(@"live", @"%u pre-roll\n%@", generation, [history componentsJoinedByString:@"\n"]);
-        [history removeAllObjects];
-        [times removeAllObjects];
+        [self flushHistory:@"pre-roll"];
         until = 0;
     } else if (change == Progress::resumed || change == Progress::interrupted) {
-        if (didTimeOut && history.count) {
-            YTKACEDebugLog(@"live", @"%u end of long wait\n%@", generation, [history componentsJoinedByString:@"\n"]);
-            [history removeAllObjects];
-            [times removeAllObjects];
-        }
+        if (didTimeOut) [self flushHistory:@"end of long wait"];
         didTimeOut = NO;
         until = now + 15;
         [self record:change == Progress::resumed ?
             [NSString stringWithFormat:@"resumed gap=%.2fs", progress.duration] : @"interrupted (pause/seek/clock gap)"];
     }
     [self record:[NSString stringWithFormat:
-        @"pos=%.2f state=%.0f rate=%.2f paused=%.0f buffering=%.0f ahead=%.2f edgeEstimate=%.2f pegged=%.0f height=%.0f bps=%.0f observed=%.0f transfer=%.2f stalls=%.0f net=%u pending=%lu maxElapsed<=%.2f app=%ld thermal=%ld lowPower=%d",
-        position, LiveNumber(pvc, @"playerState"), rate, paused, buffering, ahead, delay,
+        @"pos=%.2f state=%.0f rate=%.2f paused=%.0f buffering=%.0f ahead=%.2f edgeEstimate=%.2f pegged=%.0f height=%.0f bps=%.0f observed=%.0f transfer=%.2f stalls=%.0f net=%u pending=%lu maxElapsed<=%.2f bytes=%lld oldest=%.2f av=%d app=%ld thermal=%ld lowPower=%d",
+        position, state, rate, paused, buffering, ahead, delay,
         LiveNumber(active, @"isPeggedToLive"), height, bitrate, throughput, transfer, stalls,
-        done, (unsigned long)requests.count, longest, (long)UIApplication.sharedApplication.applicationState,
+        done, (unsigned long)requests.count, longest, responseBytes, oldest, item != nil, (long)UIApplication.sharedApplication.applicationState,
         (long)NSProcessInfo.processInfo.thermalState, NSProcessInfo.processInfo.lowPowerModeEnabled]];
     // A paused player with no exposed pause flag must not write forever.
     if (progress.waiting && !didTimeOut && now - captureStart >= 60) {
@@ -293,6 +353,7 @@ static void LiveStart(id player, id controller) {
     session->requests = [NSMapTable strongToStrongObjectsMapTable];
     trace = session;
     liveLastAd.store(-1);
+    for (auto &counter : liveFiltered) counter.store(0);
     liveBreakReads.store(0);
     liveBreakBlocks.store(0);
     liveTraceID.store(session->generation);
@@ -386,9 +447,6 @@ void YTKACELiveAdEvent(BOOL coordinator, BOOL suppressed) {
     });
 }
 
-BOOL YTKACELiveTracingController(id controller) {
-    return liveTraceID.load() && controller && controller == liveController;
-}
 
 void YTKACELiveAdState(id controller, BOOL playing) {
     unsigned token = liveTraceID.load();

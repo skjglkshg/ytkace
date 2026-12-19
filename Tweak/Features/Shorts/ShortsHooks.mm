@@ -50,14 +50,54 @@ static void YTKACESetShortsHidden(UIView *view, BOOL hidden) {
             objc_setAssociatedObject(view, YTKACEShortsHiddenAssociation, @YES,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        view.hidden = YES;
-        view.userInteractionEnabled = NO;
+        if (!view.hidden) view.hidden = YES;
+        if (view.userInteractionEnabled) view.userInteractionEnabled = NO;
     } else if (owned != nil) {
         view.hidden = NO;
         view.userInteractionEnabled = YES;
         objc_setAssociatedObject(view, YTKACEShortsHiddenAssociation, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+}
+
+// A recycled rail can receive its identifier AFTER the overlay layout.
+// Only own the Remix control, never the sound disc or a video description.
+static char remixOwned;
+static IMP originalDisplayHidden;
+static IMP originalElementMove;
+
+static BOOL IsRemixButton(UIView *view) {
+    NSString *key = view.accessibilityIdentifier;
+    return ([key containsString:@"id.reel_remix_button"] ||
+            [key isEqualToString:@"id.reel_remix_action_button"]) &&
+           YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.RemixHidden");
+}
+
+void YTKACEUpdateRemixButton(UIView *view) {
+    if (IsRemixButton(view)) {
+        if (!objc_getAssociatedObject(view, &remixOwned))
+            objc_setAssociatedObject(view, &remixOwned, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACESetShortsHidden(view, YES);
+    } else if (objc_getAssociatedObject(view, &remixOwned)) {
+        objc_setAssociatedObject(view, &remixOwned, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACESetShortsHidden(view, NO);
+    }
+}
+
+static void ReelDisplayHidden(UIView *view, SEL cmd, BOOL hidden) {
+    // Ignore a late unhide only for a button already recognized by this hook.
+    if (!hidden && objc_getAssociatedObject(view, &remixOwned) && IsRemixButton(view)) hidden = YES;
+    ((void (*)(id, SEL, BOOL))originalDisplayHidden)(view, cmd, hidden);
+}
+
+static void UpdateRemixTree(UIView *view) {
+    YTKACEUpdateRemixButton(view);
+    for (UIView *child in view.subviews) UpdateRemixTree(child);
+}
+
+static void ReelElementMove(UIView *view, SEL cmd) {
+    ((void (*)(id, SEL))originalElementMove)(view, cmd);
+    if (view.window) UpdateRemixTree(view);
 }
 
 static BOOL YTKACEAnyShortsActionHidden(void) {
@@ -157,7 +197,13 @@ static BOOL YTKACEShortsActionHidden(UIView *view,
 static void YTKACEApplyShortsVisibilityWalk(UIView *view,
                                             UIView *root,
                                             const YTKACERailMetrics *metrics) {
-    YTKACESetShortsHidden(view, YTKACEShortsActionHidden(view, root, metrics));
+    if (IsRemixButton(view)) {
+        YTKACEUpdateRemixButton(view);
+    } else {
+        if (objc_getAssociatedObject(view, &remixOwned))
+            objc_setAssociatedObject(view, &remixOwned, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACESetShortsHidden(view, YTKACEShortsActionHidden(view, root, metrics));
+    }
     for (UIView *subview in view.subviews) {
         YTKACEApplyShortsVisibilityWalk(subview, root, metrics);
     }
@@ -772,6 +818,7 @@ static IMP OriginalReelElementLayout;
 
 static void YTKACEReelElementLayout(UIView *receiver, SEL selector) {
     if (OriginalReelElementLayout != NULL) ((void (*)(id, SEL))OriginalReelElementLayout)(receiver, selector);
+    if (receiver.window) UpdateRemixTree(receiver);
     if (!YTKACEShortsNewFullscreenActive() || receiver.alpha <= 0.01 || receiver.window == nil) return;
     Class containerClass = NSClassFromString(@"YTReelContainerView");
     UIView *container = receiver.superview;
@@ -1168,6 +1215,10 @@ void YTKACEInstallShortsHooks(void) {
     ]) {
         YTKACEInstallShortsLayout(className, (IMP)YTKACEReelLayout);
     }
+    YTKACEInstallInstanceHook(@"_ASDisplayView", @"setHidden:",
+                              (IMP)ReelDisplayHidden, &originalDisplayHidden);
+    YTKACEInstallInstanceHook(@"YTReelElementAsyncComponentView", @"didMoveToWindow",
+                              (IMP)ReelElementMove, &originalElementMove);
     YTKACEInstallInstanceHook(@"YTReelElementAsyncComponentView", @"layoutSubviews",
                               (IMP)YTKACEReelElementLayout, &OriginalReelElementLayout);
     YTKACEInstallShortsLayout(@"YTReelWatchPlaybackOverlayView",

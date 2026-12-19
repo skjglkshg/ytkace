@@ -8,6 +8,7 @@
 #import "../Downloads/DownloadLog.h"
 
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -3763,6 +3764,58 @@ static NSString *YTKACEColorText(UIColor *color) {
     return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", red, green, blue, alpha];
 }
 
+// A subscription dot can be a standalone UIView, a shape sublayer, or
+// nested circles. Inspect only this tab, without logging user-visible text.
+static NSString *BadgeColor(CGColorRef value) {
+    return value ? YTKACEColorText([UIColor colorWithCGColor:value]) : @"-";
+}
+
+static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutableString *result) {
+    if (!layer || depth > 9 || --*budget < 0 || result.length > 1400) return;
+    CGFloat width = layer.bounds.size.width, height = layer.bounds.size.height;
+    NSString *kind = NSStringFromClass([layer.delegate class]) ?: NSStringFromClass(layer.class);
+    BOOL named = [kind.lowercaseString containsString:@"badge"] || [kind.lowercaseString containsString:@"dot"];
+    if (named || (width >= 3 && width <= 19 && height >= 3 && height <= 19)) {
+        [result appendFormat:@" [%d %@ %.1fx%.1f hidden=%d alpha=%.2f bg=%@ border=%.1f/%@ radius=%.1f",
+            depth, kind, width, height, layer.hidden, layer.opacity, BadgeColor(layer.backgroundColor),
+            layer.borderWidth, BadgeColor(layer.borderColor), layer.cornerRadius];
+        if ([layer isKindOfClass:CAShapeLayer.class]) {
+            CAShapeLayer *shape = (CAShapeLayer *)layer;
+            [result appendFormat:@" fill=%@ stroke=%@/%.1f", BadgeColor(shape.fillColor),
+                BadgeColor(shape.strokeColor), shape.lineWidth];
+        }
+        if ([layer.delegate isKindOfClass:UIView.class])
+            [result appendFormat:@" tint=%@", YTKACEColorText(((UIView *)layer.delegate).tintColor)];
+        [result appendString:@"]"];
+    }
+    for (CALayer *child in layer.sublayers) {
+        if (*budget <= 0) break;
+        CollectBadgeLayers(child, depth + 1, budget, result);
+    }
+}
+
+static char badgeSnapshotKey;
+static NSString *SubscriptionBadgeSnapshot(UIView *item) {
+    if (!YTKACEDebugLogsEnabled() || !item.window ||
+        ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return nil;
+    NSMutableString *result = [NSMutableString stringWithFormat:@"selected=%d mode=%ld tint=%ld visible=%d",
+        [objc_getAssociatedObject(item, YTKACETabSelectedAssociation) boolValue],
+        (long)YTKACETabBarGlassMode(), (long)YTKACETintMode, !item.hidden && item.alpha > 0];
+    int budget = 64;
+    CollectBadgeLayers(item.layer, 0, &budget, result);
+    return result;
+}
+
+static void TraceSubscriptionBadge(UIView *item, NSString *phase, NSString *before) {
+    NSString *after = SubscriptionBadgeSnapshot(item);
+    if (!after) return;
+    BOOL changed = before && ![before isEqualToString:after];
+    if (!changed && [after isEqualToString:objc_getAssociatedObject(item, &badgeSnapshotKey)]) return;
+    objc_setAssociatedObject(item, &badgeSnapshotKey, after, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (changed) YTKACEDebugLog(@"sub-badge", @"%@ before %@", phase, before);
+    YTKACEDebugLog(@"sub-badge", @"%@ after %@", phase, after);
+}
+
 static NSString *YTKACEPivotItemColors(UIView *item) {
     if (item == nil) return @"-";
     UIImageView *icon = YTKACEFindImageView(item);
@@ -3776,9 +3829,9 @@ static void YTKACELogPivotState(UIView *receiver) {
     UIView *selected = YTKACESelectedPivotItem(receiver);
     UIView *other = nil;
     for (UIView *item in YTKACESortedPivotItems(receiver)) {
-        if (item != selected && !item.hidden) {
+        TraceSubscriptionBadge(item, @"bar", nil);
+        if (!other && item != selected && !item.hidden) {
             other = item;
-            break;
         }
     }
     UIVisualEffectView *glass = objc_getAssociatedObject(receiver, YTKACEPivotBarGlassAssociation);
@@ -4076,7 +4129,9 @@ static void YTKACEPivotItemLayout(UIView *receiver, SEL selector) {
     if (OriginalPivotItemLayout != NULL) {
         ((void (*)(id, SEL))OriginalPivotItemLayout)(receiver, selector);
     }
+    NSString *before = SubscriptionBadgeSnapshot(receiver);
     YTKACEApplyPivotItemPresentation(receiver);
+    TraceSubscriptionBadge(receiver, @"layout", before);
 }
 
 void YTKACEDuoTabsSelectionChanged(UIView *item);
@@ -4085,6 +4140,7 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
                                        SEL selector,
                                        BOOL selected) {
     BOOL wasSelected = [objc_getAssociatedObject(receiver, YTKACETabSelectedAssociation) boolValue];
+    NSString *prior = SubscriptionBadgeSnapshot(receiver);
     if (OriginalPivotItemSetSelected != NULL) {
         ((void (*)(id, SEL, BOOL))OriginalPivotItemSetSelected)(
             receiver, selector, selected
@@ -4095,6 +4151,7 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
                              @(selected),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEApplyPivotItemPresentation(receiver);
+    TraceSubscriptionBadge(receiver, @"selection", prior);
     YTKACEDuoTabsSelectionChanged(receiver);
     if (YTKACEStencilRendering) return;
     if (selected) {

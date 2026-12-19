@@ -1269,6 +1269,7 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
         ((void (*)(id, SEL))OriginalFixedBarLayout)(receiver, selector);
     }
     CGFloat height = CGRectGetHeight(receiver.bounds);
+    if (height >= 9 && height <= 42 && receiver.window) YTKACEUpdateVideoText(receiver);
     if (height < 36.0 || height > 68.0) return;
     NSArray<UIView *> *slots = receiver.subviews;
     if (slots.count < 3 || slots.count > 10) return;
@@ -3463,6 +3464,8 @@ static void YTKACEDisplayViewDidMove(UIView *receiver, SEL selector) {
     YTKACEApplyContentVisibility(receiver);
     YTKACEConsiderProductDisplayView(receiver, receiver.accessibilityIdentifier);
     YTKACEReturnDislikeConsiderView(receiver);
+    YTKACEUpdateRemixButton(receiver);
+    YTKACEUpdateVideoText(receiver);
 }
 
 
@@ -3494,6 +3497,7 @@ static void YTKACEDisplayViewSetIdentifier(UIView *receiver,
     }
     YTKACEApplyContentVisibility(receiver);
     YTKACEConsiderProductDisplayView(receiver, identifier);
+    YTKACEUpdateRemixButton(receiver);
 }
 
 BOOL YTKACEHomeTabsLayoutActive(void);
@@ -3891,6 +3895,7 @@ static void YTKACESetupSectionList(id receiver, SEL selector, id model, BOOL loa
 }
 
 void YTKACEInstallContentVisibilityHooks(void) {
+    YTKACEEnsureFixedBarHook();
     YTKACEInstallSearchControls();
     YTKACEInstallInstanceHook(@"YTInnerTubeCollectionViewController", @"scrollViewDidScroll:",
         (IMP)YTKACEFeedScrollViewDidScroll, &OriginalFeedScrollViewDidScroll);

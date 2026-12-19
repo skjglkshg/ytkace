@@ -434,6 +434,7 @@ static void YTKACEAskToSkipSponsor(id controller, double start, double end,
 }
 
 static void YTKACEEvaluateSponsorTime(id controller, double time) {
+    if (YTKACEActiveLivePlayer(controller)) return;
     if (!YTKACESponsorBlockEnabled()) {
         return;
     }
@@ -545,7 +546,10 @@ static void YTKACEDidActivateVideo(id receiver,
     YTKACELastPlayerController = receiver;
     YTKACELiveActivated(receiver, playbackController, video, playbackData);
 
-    if (!YTKACESponsorBlockEnabled()) {
+    // A moving live timeline cannot use absolute VOD segments. Invalidate
+    // pending results from the previous video on this same controller.
+    if (YTKACEActiveLivePlayer(receiver) || !YTKACESponsorBlockEnabled()) {
+        objc_setAssociatedObject(receiver, YTKACESponsorVideoAssociation, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         objc_setAssociatedObject(receiver,
                                  YTKACESponsorSegmentsAssociation,
                                  nil,

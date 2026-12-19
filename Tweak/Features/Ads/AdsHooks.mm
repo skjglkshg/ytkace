@@ -318,27 +318,30 @@ static void YTKACEAdsDecorateService(id receiver,
 }
 
 static id YTKACEPlayerAdsArray(id receiver, SEL selector) {
-    return YTKACEFeatureEnabled(YTKACENoAdsKey)
-        ? [NSMutableArray array]
-        : YTKACECallObjectGetter(OriginalPlayerAdsArray, receiver, selector);
+    if (!YTKACEFeatureEnabled(YTKACENoAdsKey))
+        return YTKACECallObjectGetter(OriginalPlayerAdsArray, receiver, selector);
+    YTKACELiveFilteredField(LiveAds);
+    return [NSMutableArray array];
 }
 
 static id YTKACEAdSlotsArray(id receiver, SEL selector) {
-    return YTKACEFeatureEnabled(YTKACENoAdsKey)
-        ? [NSMutableArray array]
-        : YTKACECallObjectGetter(OriginalAdSlotsArray, receiver, selector);
+    if (!YTKACEFeatureEnabled(YTKACENoAdsKey))
+        return YTKACECallObjectGetter(OriginalAdSlotsArray, receiver, selector);
+    YTKACELiveFilteredField(LiveSlots);
+    return [NSMutableArray array];
 }
 
 static id YTKACEAdPlacementsArray(id receiver, SEL selector) {
-    return YTKACEFeatureEnabled(YTKACENoAdsKey)
-        ? [NSMutableArray array]
-        : YTKACECallObjectGetter(OriginalAdPlacementsArray, receiver, selector);
+    if (!YTKACEFeatureEnabled(YTKACENoAdsKey))
+        return YTKACECallObjectGetter(OriginalAdPlacementsArray, receiver, selector);
+    YTKACELiveFilteredField(LivePlacements);
+    return [NSMutableArray array];
 }
 
 static id YTKACENilParameter(IMP original, id receiver, SEL selector) {
-    return YTKACEFeatureEnabled(YTKACENoAdsKey)
-        ? nil
-        : YTKACECallObjectGetter(original, receiver, selector);
+    if (!YTKACEFeatureEnabled(YTKACENoAdsKey)) return YTKACECallObjectGetter(original, receiver, selector);
+    YTKACELiveFilteredField(selector == NSSelectorFromString(@"adNextParams") ? LiveNext : LiveParams);
+    return nil;
 }
 
 static id YTKACEAdBreakParams(id receiver, SEL selector) {
@@ -381,10 +384,12 @@ static BOOL YTKACENotPlayingAd(IMP original, id receiver, SEL selector) {
 }
 
 static BOOL YTKACEIsPlayingAd(id receiver, SEL selector) {
-    if (YTKACELiveTracingController(receiver)) {
+    // The native live coordinator must see its own transitions even when
+    // diagnostics are off. Keep response and request filtering unchanged.
+    if (YTKACEActiveLiveController(receiver)) {
         BOOL playing = YTKACECallBooleanGetter(OriginalIsPlayingAd, receiver, selector);
         YTKACELiveAdState(receiver, playing);
-        return YTKACEFeatureEnabled(YTKACENoAdsKey) ? NO : playing;
+        return playing;
     }
     return YTKACENotPlayingAd(OriginalIsPlayingAd, receiver, selector);
 }

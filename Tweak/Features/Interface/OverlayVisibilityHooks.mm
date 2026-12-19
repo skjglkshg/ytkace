@@ -8,6 +8,7 @@
 #import <objc/runtime.h>
 extern "C" NSArray<NSString *> *YTKACEFullscreenBarNames(void);
 #import <math.h>
+#import <QuartzCore/QuartzCore.h>
 
 static const void *YTKACEOverlayHiddenAssociation = &YTKACEOverlayHiddenAssociation;
 static const void *YTKACEOverlayForcedAssociation = &YTKACEOverlayForcedAssociation;
@@ -787,7 +788,22 @@ static NSString *YTKACEElementsTemplateURI(id node) {
     return nil;
 }
 
-NSAttributedString *YTKACEWatchTitleWithSystemFont(id node, NSAttributedString *text) {
+// During an optimistic watch-page load the leaf can belong to a generic
+// text component. Check its owner chain as well as the final template.
+static BOOL WatchTitleContext(id node) {
+    id controller = YTKACEElementsValue(node, @"nodeController");
+    for (unsigned depth = 0; controller && depth < 10; ++depth) {
+        id component = YTKACEElementsValue(controller, @"owningComponent");
+        NSString *uri = [YTKACEElementsValue(component, @"templateURI") description];
+        if ([uri hasPrefix:@"video_metadata"] || [uri hasPrefix:@"video_description_header."] ||
+            [uri hasPrefix:@"watch_metadata"] || [uri hasPrefix:@"watch_next_metadata"] ||
+            [uri hasPrefix:@"slim_video_metadata"] || [uri hasPrefix:@"video_primary_info."]) return YES;
+        controller = YTKACEElementsValue(controller, @"parent");
+    }
+    return NO;
+}
+
+static NSAttributedString *WatchTitleFont(id node, NSAttributedString *text, BOOL knownTitle) {
     if (![text isKindOfClass:NSAttributedString.class] || text.length == 0) return text;
 
     static NSCharacterSet *japaneseCharacters;
@@ -803,10 +819,7 @@ NSAttributedString *YTKACEWatchTitleWithSystemFont(id node, NSAttributedString *
     if ([text.string rangeOfCharacterFromSet:japaneseCharacters].location == NSNotFound ||
         !YTKACEMasterEnabled()) return text;
 
-    NSString *uri = YTKACEElementsTemplateURI(node);
-    if (![uri hasPrefix:@"video_metadata.eml"] &&
-        ![uri hasPrefix:@"video_metadata_inner.eml"] &&
-        ![uri hasPrefix:@"video_description_header.eml"]) return text;
+    if (!knownTitle && !WatchTitleContext(node)) return text;
 
     __block NSMutableAttributedString *result = nil;
     [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, text.length)
@@ -816,13 +829,179 @@ NSAttributedString *YTKACEWatchTitleWithSystemFont(id node, NSAttributedString *
         NSString *name = font.fontName;
         // Match the larger YouTube display type used for the title in these templates.
         if (font.pointSize < 16.0 ||
-            (![name hasPrefix:@"YouTubeSans"] && ![name hasPrefix:@"YouTubeMarquee"] &&
+            (!knownTitle && ![name hasPrefix:@"YouTubeSans"] && ![name hasPrefix:@"YouTubeMarquee"] &&
              ![name hasPrefix:@"YTSans"])) return;
+        UIFont *bold = [UIFont boldSystemFontOfSize:font.pointSize];
+        if ([font isEqual:bold] || [name containsString:@"Emoji"]) return;
         if (result == nil) result = [text mutableCopy];
-        [result addAttribute:NSFontAttributeName value:[UIFont boldSystemFontOfSize:font.pointSize]
+        [result addAttribute:NSFontAttributeName value:bold
                        range:range];
     }];
     return result ?: text;
+}
+
+NSAttributedString *YTKACEWatchTitleWithSystemFont(id node, NSAttributedString *text) {
+    return WatchTitleFont(node, text, NO);
+}
+
+static BOOL DurationString(NSString *text) {
+    if (text.length < 4 || text.length > 9) return NO;
+    static NSRegularExpression *clock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        clock = [NSRegularExpression regularExpressionWithPattern:
+            @"^([0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9]$" options:0 error:NULL];
+    });
+    return [clock firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
+}
+
+static char durationOriginal, durationTarget;
+
+static void RestoreDuration(CALayer *badge) {
+    UIColor *saved = objc_getAssociatedObject(badge, &durationOriginal);
+    if (!saved) return;
+    CGColorRef current = badge.backgroundColor;
+    if (current && CGColorEqualToColor(current, [UIColor colorWithWhite:0 alpha:0.40].CGColor)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        badge.backgroundColor = saved.CGColor;
+        [CATransaction commit];
+    }
+    objc_setAssociatedObject(badge, &durationOriginal, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// Keep the label, corner radius and progress bar intact. The bottom-right
+// position is relative to the thumbnail, not the screen (also works on iPad).
+static CALayer *ThumbnailBadge(CALayer *text) {
+    CALayer *badge = nil;
+    CALayer *part = text;
+    for (int depth = 0; part && depth < 9; ++depth, part = part.superlayer) {
+        CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
+        UIView *view = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
+        NSString *key = view.accessibilityIdentifier.lowercaseString;
+        if ([key containsString:@"live_badge"] || [key containsString:@"player_overlay"] ||
+            [key containsString:@"reel_"]) return nil;
+        if (!badge && w >= 20 && w <= 112 && h >= 10 && h <= 40 &&
+            part.backgroundColor && CGColorGetAlpha(part.backgroundColor) > 0.01) {
+            badge = part;
+        }
+        if (!badge) continue;
+        if ([key containsString:@"thumbnail"] || [key containsString:@"time_status"] ||
+            [NSStringFromClass(view.class).lowercaseString containsString:@"thumbnail"]) return badge;
+        if (w < 80 || h < 48 || w < h * 1.25 || w > h * 2.4) continue;
+        CGRect r = [badge convertRect:badge.bounds toLayer:part];
+        CGFloat dx = CGRectGetMaxX(part.bounds) - CGRectGetMaxX(r);
+        CGFloat dy = CGRectGetMaxY(part.bounds) - CGRectGetMaxY(r);
+        if (dx >= -1 && dx <= 20 && dy >= -1 && dy <= 20) return badge;
+    }
+    return nil;
+}
+
+static void ApplyDuration(id node, CALayer *text, NSString *string) {
+    NSHashTable<CALayer *> *targets = objc_getAssociatedObject(node, &durationTarget);
+    CALayer *old = targets.anyObject;
+    CALayer *badge = text && DurationString(string) && YTKACEMasterEnabled() ? ThumbnailBadge(text) : nil;
+    if (old && old != badge) {
+        RestoreDuration(old);
+        [targets removeAllObjects];
+    }
+    if (!badge) return;
+    UIColor *black = [UIColor colorWithWhite:0 alpha:0.40];
+    if (CGColorEqualToColor(badge.backgroundColor, black.CGColor)) return;
+    objc_setAssociatedObject(badge, &durationOriginal, [UIColor colorWithCGColor:badge.backgroundColor],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!targets) {
+        targets = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(node, &durationTarget, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [targets addObject:badge];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    badge.backgroundColor = black.CGColor;
+    [CATransaction commit];
+}
+
+static void RefreshVideoText(id node, CALayer *layer) {
+    id value = YTKACEElementsValue(node, @"attributedText");
+    NSAttributedString *text = [value isKindOfClass:NSAttributedString.class] ? value : nil;
+    if (text.length <= 9 || objc_getAssociatedObject(node, &durationTarget))
+        ApplyDuration(node, layer, text.string);
+    if (!text.length || ![node respondsToSelector:@selector(setAttributedText:)]) return;
+    UIFont *font = [text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+    if (![font isKindOfClass:UIFont.class] || font.pointSize < 16) return;
+    // The first title is sometimes rendered before the full metadata arrives.
+    // Restrict the system-font fallback to the title row of an embedded watch.
+    BOOL title = NO;
+    if (layer && layer.bounds.size.width > 160 && layer.bounds.size.height <= 64) {
+        CALayer *parent = layer;
+        for (int depth = 0; parent && depth < 16; ++depth, parent = parent.superlayer) {
+            UIView *v = [parent.delegate isKindOfClass:UIView.class] ? (UIView *)parent.delegate : nil;
+            NSString *key = v.accessibilityIdentifier.lowercaseString;
+            if ([key containsString:@"video_metadata"] || [key containsString:@"watch_metadata"] ||
+                [key containsString:@"slim_video_title"]) { title = YES; break; }
+            if ([v isKindOfClass:UICollectionViewCell.class]) break;
+        }
+    }
+    NSAttributedString *fixed = WatchTitleFont(node, text, title);
+    if (fixed != text)
+        ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setAttributedText:), fixed);
+}
+
+void YTKACEUpdateVideoText(UIView *view) {
+    id node = YTKACEElementsValue(view, @"asyncdisplaykit_node");
+    if ([node isKindOfClass:NSClassFromString(@"ELMTextNode")]) RefreshVideoText(node, view.layer);
+}
+
+// The optimistic title can precede the Elements metadata controller. Only
+// inspect the wide, leading line at the top of an unscrolled watch wrapper.
+static BOOL FindInitialTitle(UIView *view, UIView *wrapper, int *budget) {
+    if (--*budget < 0 || view.hidden || view.alpha <= 0.01) return NO;
+    if ([view isKindOfClass:UIScrollView.class]) {
+        UIScrollView *scroll = (UIScrollView *)view;
+        if (scroll.contentOffset.y + scroll.adjustedContentInset.top > 2) return NO;
+    }
+    CGRect rect = [view convertRect:view.bounds toView:wrapper];
+    if (CGRectGetMinY(rect) > 32 || CGRectGetMaxY(rect) < 0 || rect.size.width < 145) return NO;
+    if (rect.size.height >= 16 && rect.size.height <= 64 && CGRectGetMinY(rect) >= -1 &&
+        CGRectGetMinX(rect) >= 0 && CGRectGetMinX(rect) <= 32) {
+        id target = [view isKindOfClass:UILabel.class] ? (id)view : YTKACEElementsValue(view, @"asyncdisplaykit_node");
+        if ([target isKindOfClass:UILabel.class] || [target isKindOfClass:NSClassFromString(@"ELMTextNode")]) {
+            NSAttributedString *text = YTKACEElementsValue(target, @"attributedText");
+            if ([text isKindOfClass:NSAttributedString.class] && text.length) {
+                NSAttributedString *fixed = WatchTitleFont(target, text, YES);
+                if (fixed != text && [target respondsToSelector:@selector(setAttributedText:)])
+                    ((void (*)(id, SEL, id))objc_msgSend)(target, @selector(setAttributedText:), fixed);
+                return YES;
+            }
+        }
+    }
+    for (UIView *child in view.subviews) {
+        if (*budget <= 0) break;
+        if (FindInitialTitle(child, wrapper, budget)) return YES;
+    }
+    return NO;
+}
+
+void YTKACERefreshInitialTitle(UIView *wrapper) {
+    if (!wrapper.window || !YTKACEMasterEnabled()) return;
+    int budget = 40;
+    FindInitialTitle(wrapper, wrapper, &budget);
+}
+
+static IMP originalTextEntry, originalTextExit;
+static void EnterVideoText(id node, SEL cmd) {
+    // ASDisplayNode also supports layer-backed text without a UIView.
+    if (NSThread.isMainThread) {
+        id layer = YTKACEElementsValue(node, @"layer");
+        if ([layer isKindOfClass:CALayer.class]) RefreshVideoText(node, layer);
+    }
+    ((void (*)(id, SEL))originalTextEntry)(node, cmd);
+}
+
+static void ExitVideoText(id node, SEL cmd) {
+    if (NSThread.isMainThread && objc_getAssociatedObject(node, &durationTarget))
+        ApplyDuration(node, nil, nil);
+    ((void (*)(id, SEL))originalTextExit)(node, cmd);
 }
 
 static BOOL YTKACESubtitleSeparatorCharacter(unichar character, BOOL *bullet) {
@@ -1696,6 +1875,8 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
     YTKACEInstallInstanceHook(@"YTEngagementPanelViewControllerManager",
                               @"createNavigationControllerWithRootShowCommand:parentResponder:delegate:",
                               (IMP)YTKACECreatePanelNavigation, &OriginalCreatePanelNavigation);
+    YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterHierarchy", (IMP)EnterVideoText, &originalTextEntry);
+    YTKACEInstallInstanceHook(@"ELMTextNode", @"didExitHierarchy", (IMP)ExitVideoText, &originalTextExit);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"__setNodeController:",
                               (IMP)YTKACETextNodeSetNodeController,
                               &OriginalTextNodeSetNodeController);
