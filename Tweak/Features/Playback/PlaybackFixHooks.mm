@@ -50,6 +50,8 @@ static IMP OriginalCurrentVideoMediaTime;
 static IMP OriginalSeekToTime;
 static IMP OriginalHandleError;
 
+#include "LivePlayback.inc"
+
 NSInteger YTKACEPlaybackFixMode(void) {
     if (!YTKACEMasterEnabled()) return 0;
     id stored = YTKACEPreferenceObject(@"YTKACE.Preference.Playback.FixMode");
@@ -168,6 +170,10 @@ static double YTKACECurrentVideoMediaTime(id receiver, SEL selector) {
 }
 
 static void YTKACESeekToTime(id receiver, SEL selector, double time) {
+    if (NSThread.isMainThread && trace && receiver == trace->player) {
+        trace->sought = YES;
+        LiveEvent(receiver, @"seek requested");
+    }
     gLatestTime = time;
     if (OriginalSeekToTime != NULL) {
         ((void (*)(id, SEL, double))OriginalSeekToTime)(receiver, selector, time);
@@ -202,7 +208,7 @@ static void YTKACERememberPlaybackError(id error) {
     YTKACEErrorChain = [chain componentsJoinedByString:@" > "];
     YTKACEErrorNetwork = network;
     YTKACEErrorTime = CFAbsoluteTimeGetCurrent();
-    YTKACEDownloadLog(@"fix", @"player error %@ reason=%@", YTKACEErrorChain, reason ?: @"-");
+    YTKACEDownloadLog(@"fix", @"player error %@", YTKACEErrorChain);
 }
 
 static NSString *YTKACEErrorHint(void) {
@@ -308,6 +314,16 @@ static NSString *YTKACEPlayerVideoID(id pvc) {
 
 static void YTKACEHandleError(id receiver, SEL selector, id error) {
     YTKACERememberPlaybackError(error);
+    id owner = LiveObject(receiver, @"parentViewController");
+    if (LiveUseNativeRecovery(owner)) {
+        // A live timeline moves while the player is waiting. Replaying a
+        // saved VOD timestamp can leave the seekable window or repeat a break.
+        NSError *failure = [error isKindOfClass:NSError.class] ? error : nil;
+        LiveEvent(owner, [NSString stringWithFormat:@"native recovery code=%ld network=%d",
+                          (long)failure.code, failure && YTKACEErrorNetwork]);
+        YTKACECallOriginalHandleError(receiver, selector, error);
+        return;
+    }
     if (YTKACEPlaybackFixMode() == 2) {
         NSError *hlsError = [error isKindOfClass:NSError.class] ? error : nil;
         YTKACEDownloadLog(@"hls", @"player error domain=%@ code=%ld", hlsError.domain ?: @"-",
@@ -322,6 +338,7 @@ static void YTKACEHandleError(id receiver, SEL selector, id error) {
         const BOOL started = YTKACEHLSBeginFallback(videoID, ^(BOOL available) {
                 id strongReceiver = weakReceiver;
                 id strongPlayer = weakPlayer;
+                if (LiveUseNativeRecovery(strongPlayer)) return;
                 BOOL switched = NO;
                 if (available && strongPlayer != nil) YTKACECaptionsSnapshot(strongPlayer);
                 if (available && strongPlayer != nil && YTKACEReloadPlayer(strongPlayer, @"hls fallback")) {
@@ -337,11 +354,13 @@ static void YTKACEHandleError(id receiver, SEL selector, id error) {
                     if (strongPlayer != nil && savedTime > 1.0) {
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
                                        dispatch_get_main_queue(), ^{
+                            if (LiveUseNativeRecovery(weakPlayer)) return;
                             YTKACESeek(weakPlayer, savedTime, @"hls fallback");
                             YTKACEScheduleCaptionRestore(weakPlayer);
                         });
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                                        dispatch_get_main_queue(), ^{
+                            if (LiveUseNativeRecovery(weakPlayer)) return;
                             const double now = YTKACEPosition(weakPlayer);
                             YTKACEDownloadLog(@"hls", @"fallback verify saved=%.2f now=%.2f", savedTime, now);
                             if (now >= 0 && now < savedTime - 2.0) YTKACESeek(weakPlayer, savedTime, @"hls verify");
@@ -393,6 +412,10 @@ static void YTKACEHandleError(id receiver, SEL selector, id error) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                      (int64_t)(YTKACEStallGrace * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
+            if (LiveUseNativeRecovery(pvc)) {
+                gIsTimeToRetry = NO;
+                return;
+            }
             const double moved = YTKACEPosition(pvc);
             if (moved > savedTime + YTKACEProgressEpsilon) {
                 gIsTimeToRetry = NO;
@@ -410,6 +433,10 @@ static void YTKACEHandleError(id receiver, SEL selector, id error) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              (int64_t)(0.20 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
+                    if (LiveUseNativeRecovery(pvc)) {
+                        gIsTimeToRetry = NO;
+                        return;
+                    }
                     YTKACESeek(pvc, savedTime, @"primary");
 
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -423,6 +450,11 @@ static void YTKACEHandleError(id receiver, SEL selector, id error) {
                             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                                          (int64_t)(3.00 * NSEC_PER_SEC)),
                                            dispatch_get_main_queue(), ^{
+                                if (LiveUseNativeRecovery(pvc)) {
+                                    gIsTimeToRetry = NO;
+                                    gEmergencyCheckRunning = false;
+                                    return;
+                                }
                                 const double currentTime = YTKACEPosition(pvc);
                                 YTKACEDownloadLog(@"fix",
                                     @"verify saved=%.2f now=%.2f", savedTime,

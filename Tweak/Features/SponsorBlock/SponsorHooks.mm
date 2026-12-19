@@ -1,4 +1,5 @@
 #import "SponsorClient.h"
+#import "../Playback/LivePlayback.h"
 #import "SponsorPreferences.h"
 #import "../../YTKACE.h"
 #import "../../Runtime/Hooking.h"
@@ -334,6 +335,7 @@ static void YTKACEShowSponsorSkippedHUD(id controller, double start, NSString *c
 
 static void YTKACEPerformSponsorSkip(id controller, double start, double end,
                                      NSString *category) {
+    YTKACELiveSponsorSeek(controller);
     YTKACESeekToTime(controller, end);
     YTKACEShowSponsorSkippedHUD(controller, start, category);
     if (YTKACESponsorFeedbackEnabled()) {
@@ -541,6 +543,7 @@ static void YTKACEDidActivateVideo(id receiver,
     YTKACEOpenPausedVideoActivated(receiver);
     YTKACEFullscreenVideoActivated(receiver);
     YTKACELastPlayerController = receiver;
+    YTKACELiveActivated(receiver, playbackController, video, playbackData);
 
     if (!YTKACESponsorBlockEnabled()) {
         objc_setAssociatedObject(receiver,

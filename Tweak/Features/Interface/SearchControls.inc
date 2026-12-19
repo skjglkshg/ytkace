@@ -3,6 +3,7 @@
 static NSString *const SearchButtonKey = @"YTKACE.Preference.Shorts.SearchButton";
 static NSString *const SearchKeptKey = @"YTKACE.Preference.Shorts.SearchKept";
 static char searchControlsKey;
+static IMP originalSearchWillAppear, originalSearchIsAppearing;
 static IMP originalSearchLayout, originalSearchAppear, originalSearchDisappear;
 
 static UIImage *YTKACESearchShortsImage(BOOL keep) {
@@ -30,11 +31,12 @@ static UIImage *YTKACESearchShortsImage(BOOL keep) {
         [play addLineToPoint:CGPointMake(16, 12)];
         [play addLineToPoint:CGPointMake(10, 15.5)];
         [play closePath];
-        if (keep) { [UIColor.whiteColor setFill]; [play fill]; }
-        else {
-            CGContextRef ctx = context.CGContext;
-            CGContextSetBlendMode(ctx, kCGBlendModeClear);
-            [play fill];
+        // Cut the triangle out of the alpha mask. A solid white triangle
+        // disappears if the host renders the image as a monochrome template.
+        CGContextRef ctx = context.CGContext;
+        CGContextSetBlendMode(ctx, kCGBlendModeClear);
+        [play fill];
+        if (!keep) {
             UIBezierPath *slash = [UIBezierPath bezierPath];
             [slash moveToPoint:CGPointMake(2, 2)];
             [slash addLineToPoint:CGPointMake(22, 22)];
@@ -161,8 +163,20 @@ static BOOL YTKACESearchMic(UIView *view) {
     if (!self.field.window) self.field = nil;
     if (!self.queryLabel.window) self.queryLabel = nil;
     if ((!self.field.window && !self.queryLabel.window) || (enabled && !self.mic)) {
-        int budget = 220;
-        [self scan:window limit:window.safeAreaInsets.top + 88 budget:&budget];
+        CGFloat limit = window.safeAreaInsets.top + 88;
+        // During the push both controllers can be in the window. Prefer
+        // the incoming header, even before the transition has finished.
+        int budget = 160;
+        [self scan:self.owner.viewIfLoaded limit:limit budget:&budget];
+        UINavigationBar *bar = self.owner.navigationController.navigationBar;
+        if (enabled && !self.mic && bar.window == window) {
+            budget = 90;
+            [self scan:bar limit:limit budget:&budget];
+        }
+        if ((enabled && !self.mic) || (!self.field && !self.queryLabel)) {
+            budget = 220;
+            [self scan:window limit:limit budget:&budget];
+        }
     }
     UIView *mic = self.mic;
     if (!enabled || !mic.superview || mic.window != window) return;
@@ -173,6 +187,8 @@ static BOOL YTKACESearchMic(UIView *view) {
         button.accessibilityIdentifier = @"YTKACE.Search.Shorts";
         [button addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
         button.translatesAutoresizingMaskIntoConstraints = NO;
+        button.frame = mic.frame;
+        [self paint];
         [mic.superview addSubview:button];
         [NSLayoutConstraint activateConstraints:@[
             [button.centerXAnchor constraintEqualToAnchor:mic.centerXAnchor],
@@ -180,10 +196,9 @@ static BOOL YTKACESearchMic(UIView *view) {
             [button.widthAnchor constraintEqualToAnchor:mic.widthAnchor],
             [button.heightAnchor constraintEqualToAnchor:mic.heightAnchor]
         ]];
-        [self paint];
     }
     self.button.hidden = mic.hidden;
-    if (mic.alpha != 0) mic.alpha = 0;
+    if (mic.alpha != 0) [UIView performWithoutAnimation:^{ mic.alpha = 0; }];
 }
 - (void)changed:(NSNotification *)note {
     NSString *key = note.userInfo[@"key"];
@@ -206,6 +221,17 @@ static YTKACESearchControls *YTKACESearchState(UIViewController *owner) {
             name:YTKACEPreferencesDidChangeNotification object:nil];
     }
     return state;
+}
+static void YTKACESearchWillAppear(UIViewController *owner, SEL selector, BOOL animated) {
+    YTKACESearchControls *state = YTKACESearchState(owner);
+    state.visible = YES;
+    ((void (*)(id, SEL, BOOL))originalSearchWillAppear)(owner, selector, animated);
+    [state update];
+}
+static void YTKACESearchIsAppearing(UIViewController *owner, SEL selector, BOOL animated) {
+    ((void (*)(id, SEL, BOOL))originalSearchIsAppearing)(owner, selector, animated);
+    // UIKit has attached the view to its window, before the first frame.
+    [YTKACESearchState(owner) update];
 }
 static void YTKACESearchLayout(UIViewController *owner, SEL selector) {
     ((void (*)(id, SEL))originalSearchLayout)(owner, selector);
@@ -232,6 +258,8 @@ static void YTKACESearchDisappear(UIViewController *owner, SEL selector, BOOL an
 }
 static void YTKACEInstallSearchControls(void) {
     NSString *name = @"YTSearchResultsViewController";
+    YTKACEInstallInstanceHook(name, @"viewWillAppear:", (IMP)YTKACESearchWillAppear, &originalSearchWillAppear);
+    YTKACEInstallInstanceHook(name, @"viewIsAppearing:", (IMP)YTKACESearchIsAppearing, &originalSearchIsAppearing);
     YTKACEInstallInstanceHook(name, @"viewDidLayoutSubviews", (IMP)YTKACESearchLayout, &originalSearchLayout);
     YTKACEInstallInstanceHook(name, @"viewDidAppear:", (IMP)YTKACESearchAppear, &originalSearchAppear);
     YTKACEInstallInstanceHook(name, @"viewDidDisappear:", (IMP)YTKACESearchDisappear, &originalSearchDisappear);

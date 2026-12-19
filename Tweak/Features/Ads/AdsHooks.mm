@@ -1,4 +1,5 @@
 #import "../../YTKACE.h"
+#import "../Playback/LivePlayback.h"
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Preferences.h"
 #import <Foundation/Foundation.h>
@@ -216,8 +217,10 @@ static NSURLRequest *YTKACETaskRequest(NSURLSessionTask *task) {
 
 static void YTKACEURLSessionTaskResume(NSURLSessionTask *task, SEL selector) {
     NSURLRequest *request = YTKACETaskRequest(task);
-    if (YTKACEShouldBlockPlaybackHeartbeat(request.URL) ||
-        (YTKACEFeatureEnabled(YTKACENoAdsKey) && YTKACEAdsURLIsBlocked(request.URL))) {
+    BOOL heartbeat = YTKACEShouldBlockPlaybackHeartbeat(request.URL);
+    BOOL ad = !heartbeat && YTKACEFeatureEnabled(YTKACENoAdsKey) && YTKACEAdsURLIsBlocked(request.URL);
+    YTKACELiveTask(task, request.URL, ad, heartbeat);
+    if (heartbeat || ad) {
         [task cancel];
         return;
     }
@@ -339,7 +342,9 @@ static id YTKACENilParameter(IMP original, id receiver, SEL selector) {
 }
 
 static id YTKACEAdBreakParams(id receiver, SEL selector) {
-    return YTKACENilParameter(OriginalAdBreakParams, receiver, selector);
+    BOOL blocked = YTKACEFeatureEnabled(YTKACENoAdsKey);
+    YTKACELiveAdEvent(NO, blocked);
+    return blocked ? nil : YTKACECallObjectGetter(OriginalAdBreakParams, receiver, selector);
 }
 
 static id YTKACEAdNextParams(id receiver, SEL selector) {
@@ -376,6 +381,11 @@ static BOOL YTKACENotPlayingAd(IMP original, id receiver, SEL selector) {
 }
 
 static BOOL YTKACEIsPlayingAd(id receiver, SEL selector) {
+    if (YTKACELiveTracingController(receiver)) {
+        BOOL playing = YTKACECallBooleanGetter(OriginalIsPlayingAd, receiver, selector);
+        YTKACELiveAdState(receiver, playing);
+        return YTKACEFeatureEnabled(YTKACENoAdsKey) ? NO : playing;
+    }
     return YTKACENotPlayingAd(OriginalIsPlayingAd, receiver, selector);
 }
 
@@ -393,7 +403,11 @@ static id YTKACENoAdsPlaybackCoordinator(id receiver, SEL selector) {
         receiver,
         selector
     );
-    return YTKACEFeatureEnabled(YTKACENoAdsKey) ? nil : coordinator;
+    // Keep the live player's own break/end transitions. Ad responses,
+    // placements and ad requests remain filtered as before.
+    BOOL suppress = YTKACEFeatureEnabled(YTKACENoAdsKey) && !YTKACELiveController(receiver);
+    YTKACELiveAdEvent(YES, suppress);
+    return suppress ? nil : coordinator;
 }
 
 static id YTKACEObjectValue(id object, NSString *selectorName) {
