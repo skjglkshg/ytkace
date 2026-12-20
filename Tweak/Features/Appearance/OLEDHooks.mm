@@ -210,6 +210,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
         [layer removeObserver:self forKeyPath:@"backgroundColor" context:&surfaceObserverKey];
         [layer removeObserver:self forKeyPath:@"sublayers" context:&surfaceObserverKey];
         [layer removeObserver:self forKeyPath:@"hidden" context:&surfaceObserverKey];
+        if (!self.watchStatus) [layer removeObserver:self forKeyPath:@"bounds" context:&surfaceObserverKey];
         [_observed removeObject:layer];
     }
     for (CALayer *layer in layers) {
@@ -217,6 +218,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
         [layer addObserver:self forKeyPath:@"backgroundColor" options:0 context:&surfaceObserverKey];
         [layer addObserver:self forKeyPath:@"sublayers" options:0 context:&surfaceObserverKey];
         [layer addObserver:self forKeyPath:@"hidden" options:0 context:&surfaceObserverKey];
+        if (!self.watchStatus) [layer addObserver:self forKeyPath:@"bounds" options:(NSKeyValueObservingOptionOld | NSKeyValueObservingOptionNew) context:&surfaceObserverKey];
         [_observed addObject:layer];
     }
 }
@@ -243,6 +245,12 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
     if (context != &surfaceObserverKey) {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    } else if ([keyPath isEqualToString:@"bounds"] &&
+               [change[NSKeyValueChangeOldKey] isKindOfClass:NSValue.class] &&
+               [change[NSKeyValueChangeNewKey] isKindOfClass:NSValue.class] &&
+               CGSizeEqualToSize([change[NSKeyValueChangeOldKey] CGRectValue].size,
+                                 [change[NSKeyValueChangeNewKey] CGRectValue].size)) {
+        return;
     } else if (NSThread.isMainThread) {
         [self scheduleUpdate];
     } else {
@@ -651,17 +659,6 @@ static void YTKACEBlackenFeedHeaderTint(UIView *view) {
     CGFloat lightest = MAX(red, MAX(green, blue));
     CGFloat darkest = MIN(red, MIN(green, blue));
     if (lightest > 0.0 && lightest <= 0.30 && lightest - darkest <= 0.02) {
-        if (YTKACEDebugLogsEnabled()) {
-            static char tintLoggedKey;
-            NSNumber *last = objc_getAssociatedObject(view, &tintLoggedKey);
-            CFTimeInterval now = CACurrentMediaTime();
-            if (!last || now - last.doubleValue > 2) {
-                objc_setAssociatedObject(view, &tintLoggedKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                YTKACEDebugLog(@"header-tint", @"%@ parent=%@ %.0fx%.0f rgb=%.0f,%.0f,%.0f -> black alpha=%.2f",
-                    NSStringFromClass(view.class), NSStringFromClass(view.superview.class),
-                    view.bounds.size.width, view.bounds.size.height, red*255, green*255, blue*255, alpha);
-            }
-        }
         view.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:alpha];
     }
 }
@@ -879,6 +876,14 @@ static void YTKACEApplyDarkStripLayers(UIView *cell, NSMutableSet<CALayer *> *he
     [CATransaction setDisableActions:YES];
     for (NSUInteger i = 0; i < pending.count; i++) {
         CALayer *layer = pending[i];
+        // Keep unmeasured containers in the subscription observer until layout.
+        // Ignore origin-only scroll events in the observer.
+        if (headerLayers && layer != cell.layer &&
+            ![layer.delegate isKindOfClass:UICollectionViewCell.class] &&
+            (layer.bounds.size.width <= 0 || layer.bounds.size.height <= 0 ||
+             (layer.bounds.size.width >= minimumWidth && layer.bounds.size.height <= 240))) {
+            [headerLayers addObject:layer];
+        }
         if (CGRectGetWidth(layer.bounds) < minimumWidth) continue;
         if (headerLayers && layer != cell.layer) {
             // The subscriptions drawer also hosts the scrolling list mid-transition.
@@ -913,7 +918,7 @@ void YTKACERestoreLiveChatRow(UIView *row) {
 
 // Track only compact subscription surfaces, never a whole feed or window.
 static NSHashTable<UIView *> *subscriptionStrips;
-static char stripStateKey, stripRetryKey;
+static char stripStateKey, stripRetryKey, stripTraceKey;
 
 static void YTKACEPaintStrip(UIView *strip) {
     if (strip == nil) return;
@@ -948,7 +953,24 @@ static void YTKACEPaintStrip(UIView *strip) {
         YTKACEApplyOLEDBackground(strip, active, YES);
         if (active) {
             NSMutableSet<CALayer *> *layers = [NSMutableSet setWithObject:strip.layer];
+            CALayer *root = strip.layer;
+            BOOL reset = !root.backgroundColor || !CGColorEqualToColor(root.backgroundColor, UIColor.blackColor.CGColor);
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            if (reset) root.backgroundColor = UIColor.blackColor.CGColor;
+            if ([root animationForKey:@"backgroundColor"]) [root removeAnimationForKey:@"backgroundColor"];
+            [CATransaction commit];
             YTKACEApplyDarkStripLayers(strip, layers);
+            if (YTKACEDebugLogsEnabled()) {
+                NSMapTable *colors = objc_getAssociatedObject(strip, &YTKACEDarkStripLayerColorsKey);
+                NSString *state = [NSString stringWithFormat:@"%@ %.0fx%.0f tracked=%lu corrected=%lu rootReset=%d",
+                    NSStringFromClass(strip.class), strip.bounds.size.width, strip.bounds.size.height,
+                    (unsigned long)layers.count, (unsigned long)colors.count, reset];
+                if (![state isEqualToString:objc_getAssociatedObject(strip, &stripTraceKey)]) {
+                    YTKACEDebugLog(@"subs-oled", @"%@", state);
+                    objc_setAssociatedObject(strip, &stripTraceKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                }
+            }
             [observer trackLayers:layers];
         }
     }];
@@ -961,12 +983,12 @@ static void YTKACERecheckStrip(UIView *strip) {
     if (!strip || objc_getAssociatedObject(strip, &stripRetryKey)) return;
     objc_setAssociatedObject(strip, &stripRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakStrip = strip;
-    const int delays[] = {0, 60, 240, 600};
+    const int delays[] = {0, 60, 240, 600, 1500, 2500};
     for (int delay : delays) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             UIView *current = weakStrip;
             if (!current) return;
-            if (delay == 600) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (delay == 2500) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (current.window) YTKACEPaintStrip(current);
         });
     }

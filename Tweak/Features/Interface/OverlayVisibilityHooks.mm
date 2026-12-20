@@ -1134,7 +1134,7 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
 static CALayer *LibraryIconBadge(id node, CALayer *icon) {
     CGSize size = icon.bounds.size;
     if (size.width < 9 || size.width > 24 || size.height < 9 || size.height > 24 ||
-        fabs(size.width - size.height) > 5 || !YTKACEFeatureEnabled(YTKACELibraryBadgeKey)) return nil;
+        fabs(size.width - size.height) > 5 || !YTKACEMasterEnabled()) return nil;
     CALayer *badge = nil;
     BOOL library = NO;
     CALayer *part = icon.superlayer;

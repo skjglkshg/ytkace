@@ -131,8 +131,6 @@
 "Navigation" = "ナビゲーション";
 "Newest" = "新しい順";
 "No Downloads" = "ダウンロードはありません";
-"Translucent library badges" = "マイページのアイコン背景を半透明にする";
-"Use translucent black behind thumbnail icons in History and Library." = "履歴とライブラリのサムネイル右下のアイコン背景を半透明の黒にします。";
 "OLED Black" = "OLED ブラック";
 "OLED, startup, sharing, layout and prompts" = "OLED、起動、共有、レイアウト、案内";
 "Off" = "オフ";

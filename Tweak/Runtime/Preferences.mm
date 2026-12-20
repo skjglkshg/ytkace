@@ -5,7 +5,6 @@
 #import <UIKit/UIKit.h>
 
 NSString * const YTKACEMasterEnabledKey = @"YTKACE.Preference.Enabled";
-NSString * const YTKACELibraryBadgeKey = @"YTKACE.Preference.Appearance.LibraryBadge";
 NSString * const YTKACEOLEDKey = @"YTKACE.Preference.Appearance.OLED";
 NSString * const YTKACENoAdsKey = @"YTKACE.Preference.Ads.Blocking";
 NSString * const YTKACESponsorBlockKey = @"YTKACE.Preference.SponsorBlock.Enabled";
@@ -62,7 +61,6 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Player.DuoDeskSplit": @NO,
         @"YTKACE.Preference.Player.DuoStatusBarHidden": @NO,
         YTKACEOLEDKey: @NO,
-        YTKACELibraryBadgeKey: @YES,
         YTKACEDownloadKey: @NO,
         YTKACEBackgroundPlaybackKey: @YES,
         YTKACEPiPKey: @NO,
