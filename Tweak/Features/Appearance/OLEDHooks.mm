@@ -651,6 +651,17 @@ static void YTKACEBlackenFeedHeaderTint(UIView *view) {
     CGFloat lightest = MAX(red, MAX(green, blue));
     CGFloat darkest = MIN(red, MIN(green, blue));
     if (lightest > 0.0 && lightest <= 0.30 && lightest - darkest <= 0.02) {
+        if (YTKACEDebugLogsEnabled()) {
+            static char tintLoggedKey;
+            NSNumber *last = objc_getAssociatedObject(view, &tintLoggedKey);
+            CFTimeInterval now = CACurrentMediaTime();
+            if (!last || now - last.doubleValue > 2) {
+                objc_setAssociatedObject(view, &tintLoggedKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                YTKACEDebugLog(@"header-tint", @"%@ parent=%@ %.0fx%.0f rgb=%.0f,%.0f,%.0f -> black alpha=%.2f",
+                    NSStringFromClass(view.class), NSStringFromClass(view.superview.class),
+                    view.bounds.size.width, view.bounds.size.height, red*255, green*255, blue*255, alpha);
+            }
+        }
         view.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:alpha];
     }
 }

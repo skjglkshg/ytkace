@@ -355,6 +355,7 @@ static UIColor *YTKACESettingsCellBackground(void) {
 BOOL YTKACEPreferenceNeedsRestart(NSString *key) {
     return [@[
         YTKACEOLEDKey,
+        YTKACELibraryBadgeKey,
         @"YTKACE.Preference.Navigation.PremiumLogo",
         @"YTKACE.Preference.Navigation.LogoHidden",
         @"YTKACE.Preference.App.LayoutIdiom",
@@ -2353,6 +2354,7 @@ static NSDictionary *YTKACEGeneralDefinition(void) {
         ],
         [@[
             YTKACEToggleDetail(@"OLED Black", @"Pure black background in dark mode.", YTKACEOLEDKey),
+            YTKACEToggleDetail(@"Translucent library badges", @"Use translucent black behind thumbnail icons in History and Library.", YTKACELibraryBadgeKey),
             YTKACEPercentSlider(@"Extra Dim",
                                 @"YTKACE.Preference.Appearance.ExtraDim",
                                 0.0, 80.0, 5.0, 0.0),

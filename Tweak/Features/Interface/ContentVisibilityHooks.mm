@@ -3209,8 +3209,73 @@ static void YTKACERecordFeedReuse(UIView *cell) {
     if (probe.link) probe.reused++;
 }
 
+// Read model layers only. Never collect account labels, image data or identifiers.
+static char librarySampleKey;
+static NSString *YTKACELibraryColor(CGColorRef color) {
+    CGFloat r, g, b, a;
+    if (!color || ![[UIColor colorWithCGColor:color] getRed:&r green:&g blue:&b alpha:&a]) return @"-";
+    return [NSString stringWithFormat:@"%.0f,%.0f,%.0f/%.2f", r*255, g*255, b*255, a];
+}
+
+static void YTKACELibrarySnapshot(UICollectionView *feed, NSInteger delay) {
+    UIWindow *window = feed.window;
+    if (!window || !YTKACEDebugLogsEnabled() || ![YTKACEVisibleFeedName(feed) isEqualToString:@"library"]) return;
+    CGRect area = window.bounds;
+    area.size.height = MIN(310.0, area.size.height);
+    NSMutableArray<CALayer *> *queue = [NSMutableArray arrayWithObject:window.layer];
+    NSMutableString *details = [NSMutableString string];
+    NSUInteger gradients = 0, buttons = 0;
+    for (NSUInteger i = 0; i < queue.count; ++i) {
+        CALayer *layer = queue[i];
+        CGRect rect = [layer convertRect:layer.bounds toLayer:window.layer];
+        BOOL inside = CGRectIntersectsRect(area, rect);
+        if (!inside && layer.masksToBounds) continue;
+        for (CALayer *child in layer.sublayers) {
+            if (queue.count >= 512) break;
+            [queue addObject:child];
+        }
+        if (!inside || rect.size.width < 60) continue;
+        BOOL gradient = [layer isKindOfClass:CAGradientLayer.class];
+        BOOL button = rect.size.height >= 24 && rect.size.height <= 60 &&
+            (layer.borderWidth > 0 || layer.cornerRadius >= 8 || [layer.delegate isKindOfClass:UIButton.class]);
+        if (gradient) gradients++;
+        if (button) buttons++;
+        if (!gradient && !button && !(rect.size.width >= area.size.width * .7 && layer.backgroundColor)) continue;
+        if (details.length > 1800 && !gradient) continue;
+        if (details.length > 2600) continue;
+        BOOL visible = YES;
+        for (CALayer *p = layer; p; p = p.superlayer)
+            if (p.hidden || p.opacity <= .01) { visible = NO; break; }
+        [details appendFormat:@" %@ y%.0f %.0fx%.0f visible=%d bg=%@ border=%.1f",
+            NSStringFromClass([layer.delegate class] ?: layer.class), rect.origin.y, rect.size.width,
+            rect.size.height, visible, YTKACELibraryColor(layer.backgroundColor), layer.borderWidth];
+        if (gradient) {
+            NSArray *colors = ((CAGradientLayer *)layer).colors;
+            [details appendFormat:@" gradient=%@..%@", YTKACELibraryColor((__bridge CGColorRef)colors.firstObject),
+                YTKACELibraryColor((__bridge CGColorRef)colors.lastObject)];
+        }
+    }
+    YTKACEDebugLog(@"mypage", @"ms=%ld master=%d oled=%d badges=%d glass=%ld y=%.0f layers=%lu gradients=%lu buttonCandidates=%lu%@",
+        (long)delay, YTKACEMasterEnabled(), YTKACEFeatureEnabled(YTKACEOLEDKey), YTKACEFeatureEnabled(YTKACELibraryBadgeKey), (long)YTKACETabBarGlassMode(),
+        feed.contentOffset.y, (unsigned long)queue.count, (unsigned long)gradients, (unsigned long)buttons, details);
+}
+
 static void YTKACEObserveFeed(UICollectionView *feed, BOOL reload) {
     if (!feed.window || !YTKACEDebugLogsEnabled() || !YTKACEVisibleFeedName(feed)) return;
+    if ([YTKACEVisibleFeedName(feed) isEqualToString:@"library"] && feed.bounds.size.height > 300 &&
+        fabs(feed.contentOffset.y + feed.adjustedContentInset.top) < 60 && !feed.dragging && !feed.decelerating) {
+        NSNumber *last = objc_getAssociatedObject(feed, &librarySampleKey);
+        CFTimeInterval now = CACurrentMediaTime();
+        if (!last || now - last.doubleValue > 10) {
+            objc_setAssociatedObject(feed, &librarySampleKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UICollectionView *weakFeed = feed;
+            for (NSNumber *ms in @[@0, @500, @2000]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms.longLongValue * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    YTKACELibrarySnapshot(weakFeed, ms.integerValue);
+                });
+            }
+        }
+    }
     YTKACEFeedProbe *probe = objc_getAssociatedObject(feed, &feedProbeKey);
     if (!probe) {
         probe = [YTKACEFeedProbe new];
