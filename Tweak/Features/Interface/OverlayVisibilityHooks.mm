@@ -426,17 +426,35 @@ static NSArray<NSString *> *YTKACEProductPillTokens(void) {
     return tokens;
 }
 
+// "product" only as the start of a word: labels are localized, and Spanish
+// "reproductor" (the player's gear is "Configuración del reproductor")
+// would otherwise hide it.
 static BOOL YTKACEProductTokenHasBareProduct(NSString *token) {
-    if ([token containsString:@"product"] == NO) return NO;
-    for (NSString *exclusion in @[@"production", @"producer",
-                                  @"productivity"]) {
-        if ([token containsString:exclusion]) return NO;
+    NSUInteger start = 0;
+    while (start < token.length) {
+        const NSRange found = [token rangeOfString:@"product" options:0
+                                             range:NSMakeRange(start, token.length - start)];
+        if (found.location == NSNotFound) return NO;
+        start = NSMaxRange(found);
+        if (found.location > 0 &&
+            [NSCharacterSet.letterCharacterSet characterIsMember:[token characterAtIndex:found.location - 1]]) {
+            continue;
+        }
+        NSString *rest = [token substringFromIndex:found.location];
+        if ([rest hasPrefix:@"production"] || [rest hasPrefix:@"producer"] || [rest hasPrefix:@"productivity"]) continue;
+        return YES;
     }
-    return YES;
+    return NO;
 }
 
 static BOOL YTKACEViewLooksLikeProductPill(UIView *view) {
     if (view == nil) return NO;
+    // YouTube's own player buttons are never product pills.
+    NSString *identifier = view.accessibilityIdentifier;
+    if ([identifier hasPrefix:@"id.player."] || [identifier hasPrefix:@"id.autoplay."] ||
+        [identifier hasPrefix:@"id.mdx."]) {
+        return NO;
+    }
     NSString *token = YTKACEOverlayToken(view);
     return YTKACEOverlayTokenMatches(token, YTKACEProductPillTokens()) ||
         YTKACEProductTokenHasBareProduct(token);
@@ -804,6 +822,7 @@ static BOOL WatchTitleContext(id node) {
 }
 
 static NSAttributedString *WatchTitleFont(id node, NSAttributedString *text, BOOL knownTitle) {
+    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Appearance.ClassicFont")) return text;
     if (![text isKindOfClass:NSAttributedString.class] || text.length == 0) return text;
 
     static NSCharacterSet *japaneseCharacters;
@@ -1161,9 +1180,8 @@ void YTKACEBadgeImageChanged(id node) {
     }
 }
 
-static IMP originalBadgeVisible, originalBadgeLayout;
-static void BadgeVisible(id node, SEL cmd) {
-    ((void (*)(id, SEL))originalBadgeVisible)(node, cmd);
+static IMP originalBadgeLayout;
+void YTKACERefreshVisibleBadge(id node) {
     RefreshBadgeNode(node, nil);
 }
 static void BadgeLayout(id node, SEL cmd) {
@@ -1874,8 +1892,15 @@ static BOOL YTKACEOrderFullscreenPill(id pill, NSArray *slots, NSArray<NSString 
         }
         if (item != nil && ![sequence containsObject:item]) [sequence addObject:item];
     }
+    // YouTube buttons the saved order doesn't name (e.g. live chat replay) go just before ⋯,
+    // which YouTube always keeps last, instead of after it.
+    NSUInteger overflowIndex = slots.count == keys.count ? [keys indexOfObject:@"Overflow"] : NSNotFound;
+    id overflowSlot = overflowIndex != NSNotFound ? slots[overflowIndex] : nil;
     for (id slot in slots) {
-        if (![sequence containsObject:slot]) [sequence addObject:slot];
+        if ([sequence containsObject:slot]) continue;
+        NSUInteger at = overflowSlot != nil ? [sequence indexOfObject:overflowSlot] : NSNotFound;
+        if (at != NSNotFound) [sequence insertObject:slot atIndex:at];
+        else [sequence addObject:slot];
     }
     for (NSDictionary *group in YTKACEFullscreenGroups) {
         NSString *identifier = group[@"id"];
@@ -2033,7 +2058,7 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
     // the order it listed them; that also works when Dislike isn't there.
     NSMutableArray<NSString *> *elementNames = [NSMutableArray array];
     for (NSString *name in modelNames ?: @[]) {
-        if (![@[@"Like", @"Dislike", @"Save", @"Share"] containsObject:name]) {
+        if (![@[@"Like", @"Dislike", @"Save", @"Share", @"LiveChat"] containsObject:name]) {
             [elementNames addObject:[name isEqualToString:@"?"] ? @"" : name];
         }
     }
@@ -2055,6 +2080,7 @@ static void YTKACEApplyFullscreenBar(UIView *bar) {
             else if ([identifier isEqualToString:@"id.video.dislike.button"]) key = @"Dislike";
             else if ([identifier isEqualToString:@"id.video.add_to.button"]) key = @"Save";
             else if ([identifier isEqualToString:@"id.video.share.button"]) key = @"Share";
+            else if ([identifier isEqualToString:@"id.player.chat.toggle.button"]) key = @"LiveChat";
             else if ([identifier isEqualToString:@"id.elements.button"]) {
                 key = elementIndex < elementNames.count ? elementNames[elementIndex]
                     : (afterDislike ? @"Comments" : (index == last ? @"Overflow" : @"Ask"));
@@ -2132,7 +2158,6 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
     YTKACEInstallInstanceHook(@"YTEngagementPanelViewControllerManager",
                               @"createNavigationControllerWithRootShowCommand:parentResponder:delegate:",
                               (IMP)YTKACECreatePanelNavigation, &OriginalCreatePanelNavigation);
-    YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterVisibleState", (IMP)BadgeVisible, &originalBadgeVisible);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"layoutDidFinish", (IMP)BadgeLayout, &originalBadgeLayout);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterHierarchy", (IMP)EnterVideoText, &originalTextEntry);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didExitHierarchy", (IMP)ExitVideoText, &originalTextExit);

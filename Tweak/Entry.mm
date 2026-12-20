@@ -2,6 +2,7 @@
 #import "Features/Downloads/SABRDownloader.h"
 #import "Features/Downloads/DownloadLog.h"
 #import "Features/SponsorBlock/DeArrow.h"
+#import "Features/Playback/YouTubeVolume.h"
 #import "Runtime/Preferences.h"
 
 #import <UIKit/UIKit.h>
@@ -20,7 +21,10 @@ static void YTKACEInstallModules(void) {
     YTKACEInstallSponsorBlockHooks();
     YTKACEInstallDeArrow();
     YTKACEInstallOLEDHooks();
+    YTKACEInstallLowContrastHooks();
     YTKACEInstallStartupHooks();
+    YTKACEInstallFontHooks();
+    YTKACEInstallCommentGIFHooks();
     YTKACEInstallPremiumLogoHooks();
     YTKACEInstallBackgroundPlaybackHooks();
     YTKACEInstallSpeedHooks();
@@ -33,6 +37,7 @@ static void YTKACEInstallModules(void) {
     YTKACEInstallHapticHooks();
     YTKACEInstallAutoplayHooks();
     YTKACEInstallCaptionHooks();
+    YTKACEInstallAirPlayCaptionHooks();
     YTKACEInstallTranscriptHooks();
     YTKACEInstallSleepTimerHooks();
     YTKACEInstallPiPHooks();
@@ -53,6 +58,8 @@ static void YTKACEInstallModules(void) {
     YTKACEInstallProgressBarHooks();
     YTKACEInstallStreamingHooks();
     YTKACEInstallHLSPlaybackHooks();
+    YTKACEInstallTVPlaybackHooks();
+    YTKACEInstallUpdateCheck();
     YTKACEInstallShortsHooks();
     YTKACEInstallShortsFeedFilterHooks();
     YTKACEInstallTabBarHooks();
@@ -61,6 +68,7 @@ static void YTKACEInstallModules(void) {
     YTKACEInstallDuoStatusBarHooks();
     YTKACEInstallNavigationBehaviorHooks();
     YTKACEInstallPlayerGestureHooks();
+    YTKACEInstallYouTubeVolumeHooks();
     YTKACEInstallOverlayVisibilityHooks();
     YTKACEInstallContentVisibilityHooks();
     YTKACEInstallNavigationVisibilityHooks();

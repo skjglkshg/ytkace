@@ -1,9 +1,11 @@
 #import "YTKACESettingsPages.h"
 #import "../UI/OverlayButtonHost.h"
+#import "../Features/Downloads/DownloadLog.h"
 #import "YTKACESettingsSearch.h"
 #import "../Features/Downloads/SABRDownloader.h"
 #import "YTKACERootOptionsController.h"
 #import "YTKACETabEditorController.h"
+#import "YTKACEAppIconController.h"
 #import "YTKACEActionBarLayoutView.h"
 #import "YTKACEButtonLayoutView.h"
 #import "../Runtime/Preferences.h"
@@ -357,6 +359,7 @@ BOOL YTKACEPreferenceNeedsRestart(NSString *key) {
         @"YTKACE.Preference.Navigation.LogoHidden",
         @"YTKACE.Preference.App.LayoutIdiom",
         @"YTKACE.Preference.App.RTLDisabled",
+        @"YTKACE.Preference.App.ProMotion",
         @"YTKACE.Preference.Playback.LegacyQualityMenu",
         @"YTKACE.Preference.Navigation.StatusBarHidden",
         @"YTKACE.Preference.Tabs.Glass",
@@ -507,6 +510,7 @@ NSString *YTKACEPickerSummary(NSString *key,
                               NSArray<NSString *> *titles,
                               NSArray *values,
                               NSUInteger defaultIndex) {
+    if ([key isEqualToString:YTKACEAppIconKey]) return YTKACECurrentAppIconTitle();
     id selected = YTKACEPreferenceObject(key);
     NSUInteger index = [values indexOfObject:selected];
     if (index == NSNotFound || index >= titles.count) {
@@ -594,6 +598,20 @@ NSString *YTKACEPickerSummary(NSString *key,
 
 @end
 
+// Quick Setup's More Options switch, which adds its second set of rows.
+static NSString * const YTKACESetupMoreKey = @"YTKACE.Preference.Setup.MoreOptions";
+static NSDictionary *YTKACESetupDefinition(void);
+
+static const void *YTKACEClearPageKey = &YTKACEClearPageKey;
+
+void YTKACESetSettingsPageClear(UIViewController *controller) {
+    objc_setAssociatedObject(controller, YTKACEClearPageKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL YTKACESettingsPageIsClear(UIViewController *controller) {
+    return [objc_getAssociatedObject(controller, YTKACEClearPageKey) boolValue];
+}
+
 @interface YTKACEOptionsController : UITableViewController
     <UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate>
 - (instancetype)initWithTitle:(NSString *)title
@@ -601,6 +619,8 @@ NSString *YTKACEPickerSummary(NSString *key,
                 sectionTitles:(NSArray<NSString *> *)sectionTitles;
 - (void)replaceSections:(NSArray<NSArray<NSDictionary *> *> *)sections
           sectionTitles:(NSArray<NSString *> *)sectionTitles;
+// A paragraph shown above the first row.
+@property(nonatomic, copy) NSString *intro;
 @end
 
 @implementation YTKACEOptionsController {
@@ -617,6 +637,8 @@ NSString *YTKACEPickerSummary(NSString *key,
     BOOL _restoreRunning;
     YTKACEButtonLayoutView *_layoutView;
     YTKACEActionBarLayoutView *_actionLayoutView;
+    UIView *_introView;
+    UILabel *_introLabel;
 }
 
 - (instancetype)initWithTitle:(NSString *)title
@@ -647,8 +669,49 @@ NSString *YTKACEPickerSummary(NSString *key,
         [self.navigationController setNavigationBarHidden:NO animated:NO];
     }
     YTKACEApplyAppearance(self);
-    self.tableView.backgroundColor = YTKACESettingsBackground();
+    self.tableView.backgroundColor = YTKACESettingsPageIsClear(self) ?
+        UIColor.clearColor : YTKACESettingsBackground();
     [self.tableView reloadData];
+}
+
+// Quick Setup on first launch sits over the welcome glow.
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell
+    forRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView;
+    (void)indexPath;
+    if (YTKACESettingsPageIsClear(self)) cell.backgroundColor = UIColor.clearColor;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutIntro];
+}
+
+// A table header keeps the height it was given, so it's measured again
+// whenever the width changes.
+- (void)layoutIntro {
+    if (self.intro.length == 0) return;
+    const CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    if (width <= 0.0) return;
+    if (_introView == nil) {
+        _introLabel = [UILabel new];
+        _introLabel.text = self.intro;
+        _introLabel.font = [UIFont systemFontOfSize:15.0];
+        _introLabel.textColor = UIColor.secondaryLabelColor;
+        _introLabel.numberOfLines = 0;
+        _introView = [UIView new];
+        [_introView addSubview:_introLabel];
+    }
+    const UIEdgeInsets margins = self.tableView.layoutMargins;
+    const CGFloat textWidth = MAX(0.0, width - margins.left - margins.right);
+    const CGFloat textHeight = ceil([_introLabel sizeThatFits:
+        CGSizeMake(textWidth, CGFLOAT_MAX)].height);
+    _introLabel.frame = CGRectMake(margins.left, 12.0, textWidth, textHeight);
+    const CGRect frame = CGRectMake(0.0, 0.0, width, textHeight + 16.0);
+    if (self.tableView.tableHeaderView == _introView &&
+        CGRectEqualToRect(_introView.frame, frame)) return;
+    _introView.frame = frame;
+    self.tableView.tableHeaderView = _introView;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -1090,9 +1153,45 @@ willDisplayHeaderView:(UIView *)view
         self.tableView.backgroundColor = YTKACESettingsBackground();
         [self.tableView reloadData];
     }
+    if ([key isEqualToString:YTKACESetupMoreKey]) {
+        [self reloadSetupSections];
+    }
     if (YTKACEPreferenceNeedsRestart(key)) {
         YTKACEShowRestartNotice(self);
     }
+}
+
+// More Options only adds or removes sections at the end, so the rows above
+// stay put and the switch finishes its animation.
+- (void)reloadSetupSections {
+    NSDictionary *definition = YTKACESetupDefinition();
+    const NSUInteger before = _sections.count;
+    _sections = [definition[@"sections"] copy];
+    _sectionTitles = [YTKACELocalizedList(definition[@"headers"]) copy];
+    const NSUInteger after = _sections.count;
+    if (after > before) {
+        [self.tableView insertSections:[NSIndexSet indexSetWithIndexesInRange:
+                                           NSMakeRange(before, after - before)]
+                      withRowAnimation:UITableViewRowAnimationFade];
+    } else if (after < before) {
+        [self.tableView deleteSections:[NSIndexSet indexSetWithIndexesInRange:
+                                           NSMakeRange(after, before - after)]
+                      withRowAnimation:UITableViewRowAnimationFade];
+    }
+    // On first launch the page is a sheet sized to its rows: measure them again.
+    UISheetPresentationController *sheet = self.navigationController.sheetPresentationController;
+    if (sheet == nil) return;
+    [self.tableView layoutIfNeeded];
+    [sheet animateChanges:^{
+        if (@available(iOS 16.0, *)) {
+            [sheet invalidateDetents];
+            sheet.selectedDetentIdentifier = @"ytkace.setup";
+        } else {
+            sheet.selectedDetentIdentifier = after > before ?
+                UISheetPresentationControllerDetentIdentifierLarge :
+                UISheetPresentationControllerDetentIdentifierMedium;
+        }
+    }];
 }
 
 - (void)stepperChanged:(UIStepper *)sender {
@@ -1132,6 +1231,10 @@ willDisplayHeaderView:(UIView *)view
     if ([type isEqualToString:@"controller"]) {
         YTKACEControllerBuilder builder = item[@"builder"];
         controller = builder();
+    } else if ([type isEqualToString:@"picker"] && [item[@"key"] isEqualToString:YTKACEAppIconKey]) {
+        YTKACEPresentAppIconMenu(self, ^{
+            [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        });
     } else if ([type isEqualToString:@"picker"]) {
         UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
         YTKACEPresentChoiceMenu(self, cell, item[@"title"], item[@"titles"],
@@ -1347,12 +1450,12 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     [UIView animateWithDuration:0.18 animations:^{ overlay.alpha = 1.0; }];
 }
 
-- (void)performBackup {
+- (void)performBackupIncludingDownloads:(BOOL)includeDownloads {
     if (_backupRunning) return;
     _backupRunning = YES;
     [self setBackupProgressVisible:YES message:YTKACELocalized(@"Preparing Backup...")];
     __weak YTKACEOptionsController *weakSelf = self;
-    [YTKACEBackupManager createBackupWithCompletion:^(NSURL *URL, NSError *error) {
+    [YTKACEBackupManager createBackupIncludingDownloads:includeDownloads completion:^(NSURL *URL, NSError *error) {
         YTKACEOptionsController *controller = weakSelf;
         if (controller == nil) return;
         controller->_backupRunning = NO;
@@ -1376,19 +1479,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 - (void)beginBackup {
     if (_backupRunning) return;
     __weak YTKACEOptionsController *weakSelf = self;
-    BOOL shown = YTKACEShowYouTubeConfirmation(
-        @"YTKACE",
-        YTKACELocalized(@"Do you want to create a backup?"),
-        YTKACELocalized(@"Create"),
-        ^{
+    YTKACEPresentChoiceMenu(self, self.view, YTKACELocalized(@"Create Backup"),
+        @[YTKACELocalized(@"Everything"), YTKACELocalized(@"Settings Only")],
+        @[@"Everything", @"Settings"],
+        @"YTKACEBackupType", 0, ^(NSUInteger index) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf performBackup];
+                [weakSelf performBackupIncludingDownloads:index == 0];
             });
-        }
-    );
-    if (!shown) {
-        YTKACEShowNotice(YTKACELocalized(@"Backup confirmation unavailable"));
-    }
+        });
 }
 
 - (void)beginRestore {
@@ -1481,11 +1579,15 @@ static NSArray *YTKACEFilterDeviceRows(NSArray *sections) {
         [hiddenKeys addObjectsFromArray:@[
             @"YTKACE.Preference.Tabs.DuoNativeBar",
             @"YTKACE.Preference.Player.DuoDeskSplit",
-            @"YTKACE.Preference.Player.DuoStatusBarHidden"
+            @"YTKACE.Preference.Player.DuoStatusBarHidden",
+            @"YTKACE.Preference.Player.AutoFullscreenDuoOpenOnly",
+            @"YTKACE.Preference.Player.FullscreenOnUnfold",
+            @"YTKACE.Preference.Player.DuoAvoidCameraHole"
         ]];
     }
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) {
         [hiddenKeys addObject:YTKACEFullscreenOrientationKey];
+        [hiddenKeys addObject:@"YTKACE.Preference.Player.PortraitFullscreen"];
         [hiddenKeys addObject:@"YTKACE.Preference.Player.NotchSafeVideo"];
     }
     if (hiddenKeys.count == 0) return sections;
@@ -1725,7 +1827,12 @@ static NSDictionary *YTKACESponsorBlockDefinition(void) {
                            @"Replace clickbait titles with community-written ones "
                             "from DeArrow. Videos without a submission keep their "
                             "original title.",
-                           YTKACEDeArrowTitlesKey)
+                           YTKACEDeArrowTitlesKey),
+        YTKACEPickerDetail(@"Still Frame Thumbnails",
+                           @"Show a frame from the video instead of the thumbnail.",
+                           YTKACEStillFramesKey,
+                           @[@"Off", @"Start", @"Middle", @"End"],
+                           @[@0, @1, @2, @3], 0)
     ]];
     [titles addObject:YTKACELocalized(@"DEARROW")];
 
@@ -1755,6 +1862,7 @@ static NSDictionary *YTKACEPlayerDefinition(void) {
         @[
             @{@"type": @"layout", @"title": YTKACELocalized(@"Button Layout"), @"en": @"Button Layout", @"subtitle": @""},
             YTKACEToggleDetail(@"PiP Button", @"Add a button that opens the video in picture in picture.", YTKACEPiPKey),
+            YTKACEToggleDetail(@"PiP Only With Button", @"PiP never opens on its own when you close a video or leave the app, only with the PiP button.", YTKACEPiPButtonOnlyKey),
             YTKACEToggleDetail(@"iPhone Duo Laptop Layout", @"Half open like a laptop, full-screen video plays above the crease with the controls below.", @"YTKACE.Preference.Player.DuoDeskSplit"),
             YTKACEToggleDetail(@"iPhone Duo Status Bar Over Video", @"Hide the clock and status icons while the watch page's video is under them.", @"YTKACE.Preference.Player.DuoStatusBarHidden"),
             YTKACEToggle(@"Loop Button", YTKACELoopKey, @"", @""),
@@ -1812,6 +1920,15 @@ static NSDictionary *YTKACEPlayerDefinition(void) {
             YTKACEToggleDetail(@"Auto Fullscreen",
                                @"Videos open in fullscreen.",
                                @"YTKACE.Preference.Player.AutoFullscreen"),
+            YTKACEToggleDetail(@"Auto Fullscreen Only When Open",
+                               @"On the iPhone Duo, keep videos upright while it's closed.",
+                               @"YTKACE.Preference.Player.AutoFullscreenDuoOpenOnly"),
+            YTKACEToggleDetail(@"Fullscreen When Unfolded",
+                               @"On the iPhone Duo, go fullscreen when it's opened.",
+                               @"YTKACE.Preference.Player.FullscreenOnUnfold"),
+            YTKACEToggleDetail(@"Portrait Fullscreen",
+                               @"Swipe up on the player to go fullscreen without rotating.",
+                               @"YTKACE.Preference.Player.PortraitFullscreen"),
             YTKACEPickerDetail(@"Charging Port in Fullscreen",
                                @"Keep landscape fullscreen on one side.",
                                YTKACEFullscreenOrientationKey,
@@ -1821,6 +1938,12 @@ static NSDictionary *YTKACEPlayerDefinition(void) {
             YTKACEToggleDetail(@"Avoid Notch Cutoff",
                                @"Don't let the notch or Dynamic Island cover wide videos in fullscreen.",
                                @"YTKACE.Preference.Player.NotchSafeVideo"),
+            YTKACEToggleDetail(@"Avoid Camera Hole",
+                               @"Move fullscreen video out from under the camera.",
+                               @"YTKACE.Preference.Player.DuoAvoidCameraHole"),
+            YTKACEToggleDetail(@"Disable Ambient Mode",
+                               @"Remove the colored glow around videos.",
+                               @"YTKACE.Preference.Player.AmbientDisabled"),
             YTKACEToggleDetail(@"Exit Fullscreen at End",
                                @"Leave fullscreen when a video ends.",
                                @"YTKACE.Preference.Player.ExitFullscreenAtEnd"),
@@ -1831,18 +1954,23 @@ static NSDictionary *YTKACEPlayerDefinition(void) {
                 @"Replace next and previous on the lock screen and in Control Center with skip buttons.",
                 @"YTKACE.Preference.Playback.RemoteSkip",
                 @[@"Off", @"10 seconds", @"15 seconds", @"30 seconds"], @[@0, @10, @15, @30], 0),
+            YTKACEToggleDetail(@"Disable Lock Screen Scrubbing",
+                               @"Stops the progress bar on the lock screen and in Control Center from seeking.",
+                               @"YTKACE.Preference.Playback.NowPlayingScrubDisabled"),
             YTKACEToggle(@"Remove Ads", YTKACENoAdsKey, @"", @""),
             YTKACEPickerDetail(@"Playback Fix",
                 @"Try this if videos won't load or keep buffering. Restart YouTube after changing.",
                 @"YTKACE.Preference.Playback.FixMode",
-                @[@"Off", @"Reload", @"HLS Streams"],
-                @[@0, @1, @2], (NSUInteger)YTKACEPlaybackFixMode())
+                @[@"Off", @"Reload", @"HLS Streams", @"TV Streams"],
+                @[@0, @1, @2, @3], (NSUInteger)YTKACEPlaybackFixMode())
         ],
         @[
             YTKACEToggleDetail(@"Keep Controls Visible", @"Player controls never fade out.",
                                @"YTKACE.Preference.Overlay.AlwaysShowControls"),
             YTKACEToggle(@"Keep Play Button Visible", @"YTKACE.Preference.Overlay.AlwaysShowPlayPause", @"", @""),
             YTKACEToggle(@"Keep Progress Bar Visible", @"YTKACE.Preference.Overlay.ProgressAlwaysVisible", @"", @""),
+            YTKACEToggleDetail(@"Show End Time", @"Show when the video will end next to its length.",
+                               @"YTKACE.Preference.Overlay.EndTimeShown"),
             YTKACEToggleDetail(@"Remove Player Dimming",
                                @"Stop the video from darkening when the controls show.",
                                @"YTKACE.Preference.Overlay.DimmingRemoved"),
@@ -1931,7 +2059,9 @@ static NSDictionary *YTKACEQualityDefinition(void) {
             YTKACEPicker(@"AirPlay on Mobile Data", @"YTKACE.Preference.Playback.AirPlayCellularQuality",
                          overrideQualities, overrideValues, 0, @"", @""),
             YTKACEPicker(@"Low Power Mode", @"YTKACE.Preference.Playback.LowPowerQuality",
-                         overrideQualities, overrideValues, 0, @"", @"")
+                         overrideQualities, overrideValues, 0, @"", @""),
+            YTKACEToggleDetail(@"Fix AirPlay on Roku", @"Fixes AirPlay stuck loading on Roku.",
+                               @"YTKACE.Preference.Playback.AirPlayRokuFix")
         ],
         @[
             YTKACEToggleDetail(@"Classic Quality Menu", @"Show the full resolution list instead of YouTube's simple menu.",
@@ -1964,7 +2094,17 @@ static NSDictionary *YTKACECaptionsDefinition(void) {
                          @[@"", @"en", @"es", @"pt", @"fr", @"de", @"it",
                            @"nl", @"pl", @"tr", @"ru", @"ar", @"hi", @"id",
                            @"vi", @"th", @"ja", @"ko", @"zh"],
-                         0)
+                         0),
+            YTKACEToggleDetail(@"Captions on AirPlay",
+                               @"Show captions on the TV during AirPlay.",
+                               @"YTKACE.Preference.Playback.AirPlayCaptions"),
+            YTKACEPickerDetail(@"AirPlay Caption Position",
+                               @"Where captions sit on the TV. Applies to the next video.",
+                               @"YTKACE.Preference.Playback.AirPlayCaptionPosition",
+                               @[@"Bottom", @"Raised", @"Top"], @[@0, @1, @2], 0),
+            YTKACEToggleDetail(@"Hide Speaker Markers on AirPlay",
+                               @"Removes the >> that auto captions put where the speaker changes.",
+                               @"YTKACE.Preference.Playback.AirPlayHideSpeakerMarkers")
         ],
         @[
             YTKACEToggleDetail(@"Transcript Button",
@@ -1982,6 +2122,7 @@ static NSDictionary *YTKACEWatchPageDefinition(void) {
                                @"YTKACE.Preference.Overlay.CommentsHidden"),
             YTKACEToggle(@"Remove Comment Preview", @"YTKACE.Preference.Overlay.CommentPreviewsHidden", @"", @""),
             YTKACEToggle(@"Remove Comment Guidelines", @"YTKACE.Preference.Overlay.CommentGuidelinesHidden", @"", @""),
+            YTKACEToggle(@"Remove Comment GIFs", @"YTKACE.Preference.Overlay.CommentGIFsHidden", @"", @""),
             YTKACEToggle(@"Remove Paid Promotion Label", @"YTKACE.Preference.Overlay.PaidPromotionHidden", @"", @""),
             YTKACEToggleDetail(@"Remove Products", @"Hide shopping and product tags in videos, Shorts and feeds.",
                                @"YTKACE.Preference.Overlay.ProductsHidden")
@@ -2003,7 +2144,9 @@ static NSDictionary *YTKACEFeedDefinition(void) {
                                @"Switches the tabbed Home redesign some accounts get back to the normal layout.",
                                @"YTKACE.Preference.Feed.HomeTabsHidden"),
             YTKACEToggleDetail(@"Remove Filter Chips", @"Hide the filter chips at the top of Home and Subscriptions.",
-                               @"YTKACE.Preference.Navigation.TopicsHidden")
+                               @"YTKACE.Preference.Navigation.TopicsHidden"),
+            YTKACEToggleDetail(@"Stop Feed Previews", @"Don't play videos in the feed when you scroll or rest a finger on them.",
+                               @"YTKACE.Preference.Feed.InlinePlaybackDisabled")
         ],
         @[
             YTKACEToggle(@"Remove Shorts Shelves", @"YTKACE.Preference.Shorts.FeedHidden", @"", @""),
@@ -2028,6 +2171,9 @@ static NSDictionary *YTKACEFeedDefinition(void) {
             YTKACEToggleDetail(@"Remove Community Posts",
                                @"Removes community posts from the feed.",
                                @"YTKACE.Preference.Feed.CommunityPostsHidden"),
+            YTKACEToggleDetail(@"Keep Posts on Channels",
+                @"Still show posts on channel pages when posts are removed.",
+                @"YTKACE.Preference.Feed.ChannelPostsKept"),
             YTKACEToggleDetail(@"Remove AI Summaries",
                                @"Hide the AI summary under videos in Home, search and suggestions.",
                                @"YTKACE.Preference.Feed.AISummariesHidden"),
@@ -2096,10 +2242,15 @@ static NSDictionary *YTKACEShortsOptionsDefinition(void) {
             YTKACEToggleDetail(@"Play Shorts Once",
                                @"Pause at the end instead of replaying.",
                                @"YTKACE.Preference.Shorts.LoopDisabled"),
-            YTKACEPicker(@"Shorts Speed", @"YTKACE.Preference.Shorts.PlaybackRate",
-                         @[@"Same as videos", @"0.5x", @"0.75x", @"1x", @"1.25x",
-                           @"1.5x", @"1.75x", @"2x"],
-                         @[@0, @0.5, @0.75, @1, @1.25, @1.5, @1.75, @2], 0, @"", @""),
+            YTKACEToggleDetail(@"Speed Button",
+                               @"Show a speed button in the Shorts top bar.",
+                               @"YTKACE.Preference.Shorts.SpeedButton"),
+            YTKACEPickerDetail(@"Shorts Speed",
+                               @"Above 2x may skip in HLS Streams mode.",
+                               @"YTKACE.Preference.Shorts.PlaybackRate",
+                               @[@"Same as videos", @"0.5x", @"0.75x", @"1x", @"1.25x",
+                                 @"1.5x", @"1.75x", @"2x", @"2.5x", @"3x", @"4x", @"5x"],
+                               @[@0, @0.5, @0.75, @1, @1.25, @1.5, @1.75, @2, @2.5, @3, @4, @5], 0),
             YTKACEToggleDetail(@"Pinch to Fullscreen",
                                @"Pinch out in Shorts to hide the overlay and tab bar.",
                                @"YTKACE.Preference.Shorts.PinchFullscreen"),
@@ -2133,7 +2284,10 @@ static NSDictionary *YTKACEShortsOptionsDefinition(void) {
             YTKACEToggle(@"Remove Share", @"YTKACE.Preference.Shorts.ShareHidden", @"", @""),
             YTKACEToggle(@"Remove Save", @"YTKACE.Preference.Shorts.SaveHidden", @"", @""),
             YTKACEToggle(@"Remove Remix", @"YTKACE.Preference.Shorts.RemixHidden", @"", @""),
-            YTKACEToggle(@"Remove Sound Button", @"YTKACE.Preference.Shorts.SoundHidden", @"", @"")
+            YTKACEToggle(@"Remove Sound Button", @"YTKACE.Preference.Shorts.SoundHidden", @"", @""),
+            YTKACEToggle(@"Remove Ask", @"YTKACE.Preference.Shorts.AskHidden", @"", @""),
+            YTKACEToggleDetail(@"Remove Lens", @"Hide the Lens button that shows when you pause a Short.",
+                               @"YTKACE.Preference.Shorts.LensHidden")
         ]
     ], @[YTKACELocalized(@"PLAYBACK"), YTKACELocalized(@"SCREEN TIME"), YTKACELocalized(@"HIDE FROM SHORTS")]);
 }
@@ -2148,6 +2302,8 @@ static NSDictionary *YTKACETopBarDefinition(void) {
             YTKACEToggle(@"Remove Notifications Button", @"YTKACE.Preference.Navigation.NotificationsHidden", @"", @""),
             YTKACEToggle(@"Remove Messages Button", @"YTKACE.Preference.Navigation.MessagesHidden", @"", @""),
             YTKACEToggle(@"Remove Search Button", @"YTKACE.Preference.Navigation.SearchHidden", @"", @""),
+            YTKACEToggleDetail(@"Hold Search to Open Link", @"Hold the search button to open a copied YouTube link.",
+                               @"YTKACE.Preference.Navigation.HoldSearchOpenLink"),
             YTKACEToggle(@"Remove Account Button", @"YTKACE.Preference.Navigation.AccountHidden", @"", @""),
             YTKACEToggle(@"Remove Cast Button", @"YTKACE.Preference.Navigation.CastHidden", @"", @""),
             YTKACEToggleDetail(@"Confirm Before Casting", @"Ask before opening the Cast menu.",
@@ -2162,9 +2318,10 @@ static NSDictionary *YTKACETopBarDefinition(void) {
 static NSDictionary *YTKACEGlassOptionsDefinition(void) {
     return YTKACEPageDefinition(@"glass", @"Liquid Glass", @[
         @[
-            YTKACEPickerDetail(@"Tab Bar", @"Default leaves YouTube's own tab bar as is.",
+            YTKACEPickerDetail(@"Tab Bar", @"YTKACE is our own glass bar. YouTube Glass is YouTube's built-in one.",
                                @"YTKACE.Preference.Tabs.GlassMode",
-                               @[@"Default", @"YTKACE", @"YouTube", @"Off"], @[@0, @1, @2, @3],
+                               @[@"Default", @"YTKACE", @"YTKACE Compact", @"YouTube Glass", @"Off"],
+                               @[@0, @1, @4, @2, @3],
                                YTKACETabBarOwnGlass() ? 1 : 0),
             YTKACEToggle(@"Top Bar Buttons", @"YTKACE.Preference.Glass.TopBar", @"", @""),
             YTKACEToggle(@"Menus and Sheets", @"YTKACE.Preference.Glass.Menus", @"", @""),
@@ -2194,13 +2351,24 @@ static NSDictionary *YTKACEGeneralDefinition(void) {
                 @"Language for YTKACE menus. System follows your iPhone.",
                 YTKACELanguageKey, languageTitles, YTKACEAvailableLanguages(), 0)
         ],
-        @[
+        [@[
             YTKACEToggleDetail(@"OLED Black", @"Pure black background in dark mode.", YTKACEOLEDKey),
             YTKACEPercentSlider(@"Extra Dim",
                                 @"YTKACE.Preference.Appearance.ExtraDim",
                                 0.0, 80.0, 5.0, 0.0),
+            YTKACEPickerDetail(@"Low Contrast", @"Softer text and icons in dark mode.",
+                               @"YTKACE.Preference.Appearance.LowContrastMode",
+                               @[@"Off", @"Gray", @"Custom Color"], @[@0, @1, @2], 0),
+            YTKACEPickerDetail(@"Low Contrast Intensity", @"Used only with Gray.",
+                               @"YTKACE.Preference.Appearance.LowContrastLevel",
+                               @[@"Default", @"Slightly Darker", @"Darker", @"Softer", @"Almost White"],
+                               @[@0, @1, @2, @3, @4], 0),
+            YTKACEColorDetail(@"Low Contrast Color", @"Used only with Custom Color.",
+                              @"YTKACE.Preference.Appearance.LowContrastColor", @"#8F8F8F"),
             YTKACEToggleDetail(@"Skip Launch Animation", @"Starts YouTube faster.",
                                @"YTKACE.Preference.Appearance.LaunchAnimationDisabled"),
+            YTKACEToggleDetail(@"Classic Font", @"Turns off YouTube's new title font.",
+                               @"YTKACE.Preference.Appearance.ClassicFont"),
             YTKACEPickerDetail(@"Device Layout",
                 @"Force the iPhone or iPad layout instead of following the device.",
                 @"YTKACE.Preference.App.LayoutIdiom",
@@ -2211,8 +2379,13 @@ static NSDictionary *YTKACEGeneralDefinition(void) {
             YTKACEToggleDetail(@"Block Drag and Drop", @"Stop thumbnails and text from being dragged.",
                                @"YTKACE.Preference.App.DragDropDisabled"),
             YTKACEToggleDetail(@"Turn Off Haptics", @"Stops vibration feedback in YouTube, including YTKACE's own.",
-                               @"YTKACE.Preference.App.HapticsDisabled")
-        ],
+                               @"YTKACE.Preference.App.HapticsDisabled"),
+            YTKACEToggleDetail(@"120 Hz", @"Smoother scrolling on ProMotion screens.",
+                               @"YTKACE.Preference.App.ProMotion")
+        ] arrayByAddingObjectsFromArray:UIApplication.sharedApplication.supportsAlternateIcons ? @[
+            // Hidden where iOS can't switch icons (e.g. the jailbreak build on iPad).
+            YTKACEPickerDetail(@"App Icon", @"YouTube's Premium app icons.", YTKACEAppIconKey, @[], @[], 0)
+        ] : @[]],
         @[
             YTKACEToggleDetail(@"Use iOS Share Sheet", @"Use the iOS share sheet instead of YouTube's.",
                                @"YTKACE.Preference.Sharing.NativeSheet"),
@@ -2238,13 +2411,16 @@ static NSDictionary *YTKACEGeneralDefinition(void) {
         @[
             YTKACEToggleDetail(@"Remove Search History", @"Hides past searches. Searches are still saved.",
                                @"YTKACE.Preference.Privacy.SearchHistoryDisabled"),
+            YTKACEToggle(@"Hide Voice Search", @"YTKACE.Preference.Search.VoiceButtonHidden", @"", @""),
             YTKACEToggleDetail(@"Block Premium Prompts", @"Also hides \"Are you still watching?\" and upgrade dialogs.",
                                @"YTKACE.Preference.Ads.PremiumPromosHidden"),
             YTKACEToggleDetail(@"Hide YouTube Pop-up Messages",
                 @"Hides the small messages YouTube shows at the bottom, like Saved to Watch later.",
                 @"YTKACE.Preference.App.HUDAlertsHidden"),
             YTKACEToggleDetail(@"Skip Age Gate", @"Skip the age check screen. Some videos may still be blocked.",
-                               @"YTKACE.Preference.Content.AgeGateBypass")
+                               @"YTKACE.Preference.Content.AgeGateBypass"),
+            YTKACEToggleDetail(@"Update Alerts", @"Checks GitHub once a day for a new YTKACE version.",
+                               @"YTKACE.Preference.App.UpdateAlerts")
         ]
     ], @[YTKACELocalized(@"LANGUAGE"), YTKACELocalized(@"APPEARANCE"), YTKACELocalized(@"SHARING & EXTRAS"),
          YTKACELocalized(@"PRIVACY & PROMPTS")]);
@@ -2370,6 +2546,9 @@ static NSDictionary *YTKACEDownloadsDefinition(void) {
                 @"Skip the language list and use the video's default audio.",
                 @"YTKACE.Preference.Downloads.DefaultAudio",
                 @[@"Ask", @"Default Track"], @[@0, @1], 0),
+            YTKACEToggleDetail(@"Start From Beginning",
+                               @"Play downloads from the start instead of where you left off.",
+                               @"YTKACE.Preference.Downloads.StartFromBeginning"),
             YTKACEToggleDetail(@"Include Subtitles",
                                @"Embed captions into downloaded videos.",
                                @"YTKACE.Preference.Downloads.Subtitles"),
@@ -2388,14 +2567,18 @@ static NSDictionary *YTKACEDownloadsDefinition(void) {
 }
 
 static NSDictionary *YTKACEGestureOptionsDefinition(void) {
-    NSArray *actionTitles = @[@"None", @"Brightness", @"Volume", @"Brightness + Volume"];
-    NSArray *actionValues = @[@0, @1, @2, @3];
+    NSArray *actionTitles = @[@"None", @"Brightness", @"Volume", @"Brightness + Volume", @"YouTube Volume Boost"];
+    NSArray *actionValues = @[@0, @1, @2, @3, @5];
     return YTKACEPageDefinition(@"gestures", @"Gestures", @[
         @[
             YTKACEPicker(@"Left Side", @"YTKACE.Preference.Gestures.LeftAction",
                          actionTitles, actionValues, 0, @"", @""),
             YTKACEPicker(@"Right Side", @"YTKACE.Preference.Gestures.RightAction",
                          actionTitles, actionValues, 0, @"", @""),
+            YTKACEPickerDetail(@"YouTube Volume Boost Max",
+                               @"YouTube Volume Boost only changes YouTube, not the phone.",
+                               @"YTKACE.Preference.Gestures.YouTubeVolumeMax",
+                               @[@"100%", @"200%", @"400%", @"800%"], @[@1, @2, @4, @8], 2),
             YTKACEPercentSlider(@"Edge Width",
                                 @"YTKACE.Preference.Gestures.ActivationArea",
                                 10.0, 50.0, 5.0, 20.0),
@@ -2432,12 +2615,88 @@ static NSDictionary *YTKACEGestureOptionsDefinition(void) {
                 @"YTKACE.Preference.Gestures.SwipeSeekRange",
                 @[@"30 Seconds", @"1 Minute", @"90 Seconds", @"3 Minutes", @"5 Minutes", @"Whole Video"],
                 @[@30, @60, @90, @180, @300, @0], 2),
+            YTKACEPickerDetail(@"Whole Video Limit", @"With Whole Video, long videos seek at most this far per swipe.",
+                @"YTKACE.Preference.Gestures.SwipeSeekWholeLimit",
+                @[@"Off", @"3 Minutes", @"5 Minutes", @"10 Minutes", @"20 Minutes"],
+                @[@0, @180, @300, @600, @1200], 0),
             YTKACEToggleDetail(@"Two-Finger Tap to Pause",
                                @"Tap the video with two fingers to pause or play.",
                                @"YTKACE.Preference.Gestures.TwoFingerTap")
         ]
     ], @[YTKACELocalized(@"SWIPE ON EDGES"), YTKACELocalized(@"LEVEL INDICATOR"),
          YTKACELocalized(@"DOUBLE TAP"), YTKACELocalized(@"SEEK")]);
+}
+
+// Rows of a page, picked by key, so Quick Setup shows each setting exactly as
+// its own page does. A row the device doesn't get is left out.
+static NSArray<NSDictionary *> *YTKACESetupRows(NSDictionary *page, NSArray<NSString *> *keys) {
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    for (NSString *key in keys) {
+        for (NSArray<NSDictionary *> *section in page[@"sections"]) {
+            for (NSDictionary *row in section) {
+                if ([row[@"key"] isEqual:key]) [rows addObject:row];
+            }
+        }
+    }
+    return rows;
+}
+
+static NSString *YTKACESetupHeader(NSDictionary *page) {
+    return YTKACELocalized(page[@"title"]).localizedUppercaseString;
+}
+
+// The features people most often look for, on one page: switches only, so it
+// reads at a glance. More Options adds a second set, which may have choices,
+// grouped under the page each one lives on.
+static NSDictionary *YTKACESetupDefinition(void) {
+    NSDictionary *player = YTKACEPlayerDefinition();
+    NSMutableArray *first = [NSMutableArray arrayWithObject:
+        // SponsorBlock's own row points at the categories below it.
+        YTKACEToggleDetail(@"SponsorBlock", @"Skip sponsored segments in videos.",
+                           YTKACESponsorBlockKey)];
+    [first addObjectsFromArray:YTKACESetupRows(YTKACEWatchPageDefinition(),
+        @[@"YTKACE.Preference.ActionBar.ReturnDislike"])];
+    NSDictionary *downloads = YTKACEDownloadsDefinition();
+    [first addObjectsFromArray:YTKACESetupRows(downloads,
+        @[@"YTKACE.Preference.Downloads.Placement"])];
+    NSMutableArray *sections = [NSMutableArray arrayWithArray:@[
+        first,
+        @[YTKACEToggleDetail(@"More Options", @"Show more settings that are often changed.",
+                             YTKACESetupMoreKey)]
+    ]];
+    NSMutableArray<NSString *> *headers = [NSMutableArray arrayWithArray:@[@"", @""]];
+    id more = YTKACEPreferenceObject(YTKACESetupMoreKey);
+    if ([more respondsToSelector:@selector(boolValue)] && [more boolValue]) {
+        NSDictionary *quality = YTKACEQualityDefinition();
+        NSDictionary *gestures = YTKACEGestureOptionsDefinition();
+        NSDictionary *feed = YTKACEFeedDefinition();
+        NSDictionary *general = YTKACEGeneralDefinition();
+        NSArray<NSArray *> *groups = @[
+            @[YTKACESetupHeader(player), YTKACESetupRows(player, @[
+                YTKACEPiPKey, YTKACESpeedKey,
+                @"YTKACE.Preference.Playback.AutoplayDisabled",
+                @"YTKACE.Preference.Playback.YouThereDisabled",
+                @"YTKACE.Preference.Playback.LocalQueue"])],
+            @[YTKACESetupHeader(quality), YTKACESetupRows(quality, @[
+                @"YTKACE.Preference.Playback.WiFiQuality",
+                @"YTKACE.Preference.Playback.CellularQuality",
+                @"YTKACE.Preference.Playback.HDOnCellular"])],
+            // Left Side and Right Side need the section's name, not the page's.
+            @[YTKACELocalized(@"SWIPE ON EDGES"), YTKACESetupRows(gestures, @[
+                @"YTKACE.Preference.Gestures.LeftAction",
+                @"YTKACE.Preference.Gestures.RightAction"])],
+            @[YTKACESetupHeader(feed), YTKACESetupRows(feed, @[
+                @"YTKACE.Preference.Shorts.FeedHidden",
+                @"YTKACE.Preference.Feed.InlinePlaybackDisabled"])],
+            @[YTKACESetupHeader(general), YTKACESetupRows(general, @[YTKACEOLEDKey])]
+        ];
+        for (NSArray *group in groups) {
+            if ([group[1] count] == 0) continue;
+            [headers addObject:group[0]];
+            [sections addObject:group[1]];
+        }
+    }
+    return YTKACEPageDefinition(@"setup", @"Quick Setup", sections, headers);
 }
 
 UIViewController *YTKACEMakeTabBarOptionsController(void) {
@@ -2491,6 +2750,12 @@ static NSDictionary *YTKACEDefinitionForPage(NSString *pageID) {
 
 UIViewController *YTKACEMakeSettingsPage(NSString *pageID) {
     if ([pageID isEqualToString:@"tabs"]) return YTKACEMakeTabBarOptionsController();
+    // Only shown on first launch (not listed in settings or search).
+    if ([pageID isEqualToString:@"setup"]) {
+        YTKACEOptionsController *setup = YTKACEPageFromDefinition(YTKACESetupDefinition());
+        setup.intro = YTKACELocalized(@"Most features start off. Turn on what you want.");
+        return setup;
+    }
     NSDictionary *definition = YTKACEDefinitionForPage(pageID);
     return definition != nil ? YTKACEPageFromDefinition(definition) : nil;
 }
@@ -2518,6 +2783,8 @@ NSArray<NSDictionary *> *YTKACEAllPageDefinitions(void) {
             YTKACEWithFooter(YTKACEToggle(@"iPhone Duo System Tab Bar", @"YTKACE.Preference.Tabs.DuoNativeBar", @"", @""),
                              @"Shows the tabs in the iPhone Duo's own tab bar: the vertical bar, which expands with labels when held, or the floating bar at the bottom when unfolded upright."),
             YTKACEToggle(@"Hide Tab Labels", @"YTKACE.Preference.Tabs.LabelsHidden", @"", @""),
+            YTKACEToggleDetail(@"Hide Tab Dots", @"Hide the red dot on tabs with new content.",
+                               @"YTKACE.Preference.Tabs.DotsHidden"),
             YTKACEToggle(@"Don't Open App in Shorts", @"YTKACE.Preference.Shorts.PreventAutoOpen", @"", @""),
             YTKACEPicker(@"Frosted Tab Bar", @"YTKACE.Preference.Tabs.Frosted",
                          @[@"Default", @"On", @"Off"], @[@0, @1, @2], 0, @"", @""),

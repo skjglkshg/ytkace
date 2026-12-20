@@ -575,9 +575,9 @@ static UIStackView *YTKACENewZoneStack(UIView *overlay) {
 // the menu's rows tap them.
 static NSHashTable<UIStackView *> *YTKACEMenuStacks;
 
-static NSArray<UIButton *> *YTKACEOverlayMenuButtons(UIWindow *window) {
+static NSArray<UIButton *> *YTKACEMenuButtonsInWindow(UIWindow *window) {
     for (UIStackView *stack in YTKACEMenuStacks.allObjects) {
-        if (window == nil || stack.window != window || stack.arrangedSubviews.count == 0) continue;
+        if (!stack.window || (window && stack.window != window) || stack.arrangedSubviews.count == 0) continue;
         NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
         for (UIView *view in stack.arrangedSubviews) {
             if ([view isKindOfClass:UIButton.class] && !view.hidden) [buttons addObject:(UIButton *)view];
@@ -585,6 +585,10 @@ static NSArray<UIButton *> *YTKACEOverlayMenuButtons(UIWindow *window) {
         return buttons;
     }
     return @[];
+}
+
+NSArray<UIButton *> *YTKACEOverlayMenuButtons(void) {
+    return YTKACEMenuButtonsInWindow(nil);
 }
 
 static NSDictionary<NSString *, UIStackView *> *YTKACEZoneStacks(UIView *overlay) {
@@ -1835,25 +1839,56 @@ static UIViewController *YTKACESheetPresenter(UIView *sourceView) {
     return top;
 }
 
+static CFTimeInterval YTKACEOwnSheetShownAt;
+
+BOOL YTKACEOwnSheetPresenting(void) {
+    return YTKACEOwnSheetShownAt > 0.0 && CACurrentMediaTime() - YTKACEOwnSheetShownAt < 1.0;
+}
+
 id YTKACEMakeSheet(NSString *title, NSString *subtitle) {
     Class sheetClass = NSClassFromString(@"YTDefaultSheetController");
     if (sheetClass == Nil) return nil;
     SEL init = NSSelectorFromString(
         @"initWithSheetStyle:headerTitle:headerSubtitle:shouldDisableLogging:delegate:parentResponder:");
+    id sheet = nil;
     if ([sheetClass instancesRespondToSelector:init]) {
-        return ((id (*)(id, SEL, NSInteger, id, id, BOOL, id, id))objc_msgSend)(
+        sheet = ((id (*)(id, SEL, NSInteger, id, id, BOOL, id, id))objc_msgSend)(
             [sheetClass alloc], init, 2, title, subtitle, NO, nil, nil);
+    } else {
+        SEL makeSheet = NSSelectorFromString(@"sheetControllerWithMessage:subMessage:delegate:parentResponder:");
+        if (![sheetClass respondsToSelector:makeSheet]) return nil;
+        sheet = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(sheetClass, makeSheet, title, subtitle, nil, nil);
     }
-    SEL makeSheet = NSSelectorFromString(@"sheetControllerWithMessage:subMessage:delegate:parentResponder:");
-    if (![sheetClass respondsToSelector:makeSheet]) return nil;
-    return ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(sheetClass, makeSheet, title, subtitle, nil, nil);
+    return sheet;
 }
 
 BOOL YTKACEShowSheet(id sheet, UIViewController *presenter) {
     SEL present = NSSelectorFromString(@"presentFromViewController:animated:completion:");
     if (sheet == nil || presenter == nil || ![sheet respondsToSelector:present]) return NO;
+    YTKACEOwnSheetShownAt = CACurrentMediaTime();
     ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(sheet, present, presenter, YES, nil);
     return YES;
+}
+
+// YouTube's sheet lays out each icon at its own size, so SF Symbols (all
+// different widths and baselines) push the titles out of line. Draw each one
+// centered in a 24pt square, the size of YouTube's own menu icons.
+UIImage *YTKACESheetIcon(UIImage *icon) {
+    if (![icon isKindOfClass:UIImage.class] || icon.size.width <= 0.0 || icon.size.height <= 0.0) return icon;
+    const CGFloat side = 24.0;
+    if (fabs(icon.size.width - side) < 0.5 && fabs(icon.size.height - side) < 0.5) return icon;
+    CGFloat scale = MIN(1.0, MIN(side / icon.size.width, side / icon.size.height));
+    CGSize size = CGSizeMake(icon.size.width * scale, icon.size.height * scale);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:format];
+    UIImage *drawn = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        [icon drawInRect:CGRectMake((side - size.width) / 2.0, (side - size.height) / 2.0,
+                                    size.width, size.height)];
+    }];
+    return icon.renderingMode == UIImageRenderingModeAlwaysOriginal
+        ? drawn : [drawn imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
 void YTKACEPresentNativeSheet(NSString *title,
@@ -1879,7 +1914,9 @@ void YTKACEPresentNativeSheet(NSString *title,
     id sheet = YTKACEMakeSheet(title.length != 0 ? title : nil, subtitle.length != 0 ? subtitle : nil);
     if (sheet == nil || ![sheet respondsToSelector:addAction]) return;
 
-    for (NSDictionary *item in actions) {
+    for (NSDictionary *original in actions) {
+        NSMutableDictionary *item = [original mutableCopy];
+        if (item[@"icon"] != nil) item[@"icon"] = YTKACESheetIcon(item[@"icon"]);
         dispatch_block_t handler = item[@"handler"];
         UIImage *secondary = item[@"secondary"];
         NSString *value = item[@"value"];
@@ -1895,7 +1932,10 @@ void YTKACEPresentNativeSheet(NSString *title,
             if (mark != nil && [action respondsToSelector:setSecondary]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(action, setSecondary, mark);
             }
-        } else if ([actionClass respondsToSelector:makeSelectable]) {
+        } else if ((subtitle.length != 0 || item[@"selected"] != nil) &&
+                   [actionClass respondsToSelector:makeSelectable]) {
+            // Rows without a subtitle use the simple row below: this one
+            // places the icon for two lines, so a single line sits too high.
             action = ((id (*)(id, SEL, id, id, id, BOOL, id, id, id))objc_msgSend)(
                 actionClass, makeSelectable, item[@"title"], subtitle,
                 item[@"icon"], [item[@"selected"] boolValue], nil, nil, handler);
@@ -1946,7 +1986,7 @@ static BOOL YTKACEInFullscreenBar(UIView *view) {
 // is reached through its titled button, which opens its menu.
 static UIButton *YTKACEMenuButtonFor(NSString *identifier, UIWindow *window) {
     NSMutableArray<UIButton *> *group = [NSMutableArray array];
-    for (UIButton *button in YTKACEOverlayMenuButtons(window)) {
+    for (UIButton *button in YTKACEMenuButtonsInWindow(window)) {
         NSString *owner = objc_getAssociatedObject(button, YTKACEOverlayGroupAssociation);
         if ([button.accessibilityIdentifier isEqualToString:identifier] || [owner isEqualToString:identifier]) {
             [group addObject:button];
@@ -1967,32 +2007,43 @@ static IMP OriginalDialogActionLayout;
 // Our rows are native sheet rows; YouTube's are drawn by its Elements code
 // with semibold white text closer to the icon. Match them.
 static void YTKACEDialogActionLayout(UIButton *receiver, SEL selector) {
+    // Changing the label below can lay the row out again; don't recurse.
+    static BOOL laying;
     ((void (*)(id, SEL))OriginalDialogActionLayout)(receiver, selector);
+    if (laying) return;
     UILabel *label = receiver.titleLabel;
     if (label.text.length == 0 || ![YTKACEMenuRowTitles containsObject:label.text]) return;
+    // The first pass runs before the row has a size; wait for a real one.
+    if (CGRectGetWidth(receiver.bounds) < 1.0) return;
+    laying = YES;
     label.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
     label.textColor = UIColor.labelColor;
     UIImageView *icon = receiver.imageView;
     if (icon.image != nil) {
         CGRect frame = label.frame;
         CGRect iconFrame = icon.frame;
-        if (receiver.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
+        // Go by where the icon actually is, not the reported layout direction.
+        const BOOL iconOnRight = CGRectGetMidX(icon.frame) > CGRectGetWidth(receiver.bounds) / 2.0;
+        if (iconOnRight) {
             // Right-to-left: the icon is on the right, the text to its left.
             const CGFloat right = CGRectGetMaxX(icon.frame) - 36.0;
+            frame.origin.x = MIN(CGRectGetMinX(frame), 16.0);
             frame.size.width = MAX(0.0, right - CGRectGetMinX(frame));
             label.frame = frame;
-            label.textAlignment = NSTextAlignmentRight;
+            if (label.textAlignment != NSTextAlignmentRight) label.textAlignment = NSTextAlignmentRight;
             iconFrame.origin.x = CGRectGetMaxX(icon.frame) - 22.0 + (22.0 - CGRectGetWidth(iconFrame)) / 2.0;
         } else {
             const CGFloat x = CGRectGetMinX(icon.frame) + 36.0;
             frame.size.width += CGRectGetMinX(frame) - x;
             frame.origin.x = x;
             label.frame = frame;
+            if (label.textAlignment != NSTextAlignmentLeft) label.textAlignment = NSTextAlignmentLeft;
             iconFrame.origin.x = CGRectGetMinX(icon.frame) + (22.0 - CGRectGetWidth(iconFrame)) / 2.0;
         }
         icon.frame = iconFrame;
         icon.tintColor = UIColor.labelColor;
     }
+    laying = NO;
 }
 
 static void YTKACEAddMenuRows(id sheet, UIView *source) {
@@ -2004,6 +2055,7 @@ static void YTKACEAddMenuRows(id sheet, UIView *source) {
     SEL add = NSSelectorFromString(@"addAction:");
     SEL style = NSSelectorFromString(@"maybeApplyBuenosAiresStyleToAction:");
     if (actionClass == Nil || ![actionClass respondsToSelector:make] || ![sheet respondsToSelector:add]) return;
+    if (source.window == nil) return;
     for (NSString *identifier in YTKACEOverlayZoneOrder(YTKACEOverlayZoneMenu)) {
         UIButton *button = YTKACEMenuButtonFor(identifier, source.window);
         if (!YTKACEOverlayButtonEnabled(identifier) || button == nil) continue;
@@ -2030,6 +2082,7 @@ static void YTKACEAddMenuRows(id sheet, UIView *source) {
         // Buttons that show a value (quality, speed) keep it in the row.
         NSString *value = [button.currentTitle
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (value.length == 0) value = button.accessibilityValue;
         if (value.length != 0 && ![value isEqualToString:title]) {
             title = [NSString stringWithFormat:@"%@ · %@", title, value];
         }

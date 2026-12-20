@@ -3,6 +3,7 @@
 #import "../../Runtime/Preferences.h"
 #import "../../UI/Notice.h"
 #import "../Downloads/DownloadLog.h"
+#import "../Playback/YouTubeVolume.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
@@ -298,6 +299,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         BOOL right = location.x <= CGRectGetMaxX(activeBounds) &&
             location.x >= CGRectGetMaxX(activeBounds) - edge;
         if (!left && !right) return NO;
+        // Holding for speed: swiping changes the speed, not brightness or volume.
+        if (YTKACEHoldSpeedActive()) return NO;
         NSString *key = left
             ? @"YTKACE.Preference.Gestures.LeftAction"
             : @"YTKACE.Preference.Gestures.RightAction";
@@ -306,7 +309,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
                                  YTKACEGestureActionAssociation,
                                  @(action),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return action >= 1 && action <= 3;
+        return (action >= 1 && action <= 3) || action == 5;
     }
     if (![gestureRecognizer isKindOfClass:UILongPressGestureRecognizer.class]) {
         return YES;
@@ -317,9 +320,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
     UIView *view = gestureRecognizer.view;
     CGPoint location = [gestureRecognizer locationInView:view];
     CGRect bounds = view.bounds;
-    return location.x > CGRectGetWidth(bounds) * 0.2 &&
-        location.x < CGRectGetWidth(bounds) * 0.8 &&
-        location.y > CGRectGetHeight(bounds) * 0.15 &&
+    // The whole width counts: the edges are where people hold to seek.
+    return location.y > CGRectGetHeight(bounds) * 0.15 &&
         location.y < CGRectGetHeight(bounds) * 0.85;
 }
 
@@ -538,8 +540,14 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         : [recognizer translationInView:view].x;
     const double maximum = [self doubleFromResponder:target selectors:@[
         @"maximumSeekableTime", @"currentVideoTotalMediaTime", @"currentVideoTotalTime"]];
-    const double range = YTKACESwipeSeekRange() > 0.0 || maximum <= 0.0
+    double range = YTKACESwipeSeekRange() > 0.0 || maximum <= 0.0
         ? MAX(10.0, YTKACESwipeSeekRange()) : maximum;
+    // Whole Video with a limit: long videos stop at the limit.
+    if (YTKACESwipeSeekRange() <= 0.0 && maximum > 0.0) {
+        id limit = YTKACEPreferenceObject(@"YTKACE.Preference.Gestures.SwipeSeekWholeLimit");
+        const double cap = [limit respondsToSelector:@selector(doubleValue)] ? [limit doubleValue] : 0.0;
+        if (cap > 0.0) range = MIN(range, cap);
+    }
     double time = start + translation / MAX(200.0, CGRectGetWidth(view.bounds)) * range;
     time = MAX([self doubleFromResponder:target selectors:@[@"minimumSeekableTime"]], time);
     if (maximum > 0.0) time = MIN(maximum - 1.0, time);
@@ -592,11 +600,13 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         [self handleSwipeSeek:recognizer];
         return;
     }
-    BOOL volume = action == 2;
+    // 5: YouTube's own volume, shown and moved as a share of the max boost.
+    BOOL appVolume = action == 5;
+    BOOL volume = action == 2 || appVolume;
     BOOL both = action == 3;
     if (recognizer.state == UIGestureRecognizerStateBegan) {
-        double start = volume
-            ? AVAudioSession.sharedInstance.outputVolume
+        double start = appVolume ? YTKACEYouTubeVolume() / YTKACEYouTubeVolumeMax()
+            : volume ? AVAudioSession.sharedInstance.outputVolume
             : YTKACEScreenForView(view).brightness;
         objc_setAssociatedObject(recognizer,
                                  YTKACEGestureInitialAssociation,
@@ -610,6 +620,7 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         }
         if (YTKACEFeatureEnabled(@"YTKACE.Preference.Gestures.HUDEnabled")) {
             [self updateIndicatorInView:view value:start volume:volume];
+            if (appVolume) [self labelAppVolumeInView:view];
             UIView *indicator = [self indicatorInView:view];
             [UIView animateWithDuration:0.15 animations:^{ indicator.alpha = 1.0; }];
         }
@@ -620,7 +631,9 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         CGFloat height = MAX(180.0, CGRectGetHeight(view.bounds) * 0.72);
         CGFloat translation = [recognizer translationInView:view].y;
         double value = MIN(1.0, MAX(0.0, start - translation / height));
-        if (volume) {
+        if (appVolume) {
+            YTKACESetYouTubeVolume(value * YTKACEYouTubeVolumeMax());
+        } else if (volume) {
             UISlider *slider = [self volumeSliderInView:view];
             [slider setValue:(float)value animated:NO];
             [slider sendActionsForControlEvents:UIControlEventValueChanged];
@@ -639,6 +652,7 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         }
         if (YTKACEFeatureEnabled(@"YTKACE.Preference.Gestures.HUDEnabled")) {
             [self updateIndicatorInView:view value:value volume:volume];
+            if (appVolume) [self labelAppVolumeInView:view];
         }
     }
     if (recognizer.state == UIGestureRecognizerStateEnded ||
@@ -656,8 +670,14 @@ static void YTKACEScrubBarToTime(id bar, double time, double total) {
         objc_setAssociatedObject(
             recognizer, YTKACEGestureSecondaryInitialAssociation,
             nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (volume || both) [self removeVolumeViewFromView:view];
+        if ((volume && !appVolume) || both) [self removeVolumeViewFromView:view];
     }
+}
+
+// The bar is a share of the max, the label is the real level ("250%").
+- (void)labelAppVolumeInView:(UIView *)view {
+    UILabel *label = objc_getAssociatedObject(view, YTKACEIndicatorLabelAssociation);
+    label.text = [NSString stringWithFormat:@"YouTube %d%%", (int)lround(YTKACEYouTubeVolume() * 100.0)];
 }
 
 // A volume view on screen hides the system volume HUD, so only keep ours

@@ -14,6 +14,7 @@
 
 static NSString *const YTKACEHiddenZone = @"hidden";
 // YouTube's fullscreen buttons put in its ⋯ menu.
+static NSString *const YTKACEMenuZone = @"menu";  // same as YTKACEOverlayZoneMenu
 static NSString *const YTKACECenterZone = @"center";
 static const CGFloat YTKACEChipHeight = 32.0;
 static const CGFloat YTKACEChipSpacing = 6.0;
@@ -40,7 +41,7 @@ static UIColor *YTKACELayoutSurface(void) {
 #pragma mark - YouTube's buttons
 
 static NSArray<NSString *> *YTKACEPillDefaultOrder(void) {
-    return @[@"Like", @"Dislike", @"Comments", @"Save", @"Share", @"Ask", @"Overflow"];
+    return @[@"Like", @"Dislike", @"Comments", @"Save", @"Share", @"Ask", @"LiveChat", @"Overflow"];
 }
 
 static YTKACEItemKind YTKACEKindOf(NSString *identifier);
@@ -48,7 +49,8 @@ static YTKACEItemKind YTKACEKindOf(NSString *identifier);
 // The buttons that can go in or out of ⋯: YouTube's fullscreen ones and ours.
 static BOOL YTKACEMenuable(NSString *identifier) {
     if (YTKACEKindOf(identifier) == YTKACEItemOurs || YTKACEKindOf(identifier) == YTKACEItemMenuOnly) return YES;
-    return [@[@"yt.pill.Like", @"yt.pill.Dislike", @"yt.pill.Comments", @"yt.pill.Save", @"yt.pill.Share", @"yt.pill.Ask"]
+    return [@[@"yt.pill.Like", @"yt.pill.Dislike", @"yt.pill.Comments", @"yt.pill.Save", @"yt.pill.Share", @"yt.pill.Ask",
+              @"yt.pill.LiveChat"]
         containsObject:identifier];
 }
 
@@ -86,7 +88,7 @@ static NSArray<NSDictionary *> *YTKACENativeItems(void) {
                           @"kind": @(YTKACEItemCenter), @"key": @"YTKACE.Preference.Overlay.PlayPauseHidden"}];
         [list addObject:@{@"id": @"yt.next", @"name": @"next", @"title": @"Previous/Next",
                           @"kind": @(YTKACEItemCenter), @"key": @"YTKACE.Preference.Overlay.PreviousNextHidden"}];
-        NSDictionary *pillTitles = @{@"Overflow": @"⋯ Button"};
+        NSDictionary *pillTitles = @{@"Overflow": @"⋯ Button", @"LiveChat": @"Live Chat"};
         for (NSString *name in YTKACEPillDefaultOrder()) {
             [list addObject:@{@"id": [@"yt.pill." stringByAppendingString:name], @"name": name,
                               @"title": pillTitles[name] ?: name, @"kind": @(YTKACEItemPill),
@@ -166,6 +168,8 @@ static UIImage *YTKACEChipImage(NSString *identifier) {
         @"yt.pill.Share": @[@"youtube_outline_experimental/share_24pt", @"arrowshape.turn.up.right"],
         @"yt.pill.Ask": @[@"youtube_outline_experimental/spark_24pt", @"youtube_outline/spark_24pt", @"sparkle"],
         @"yt.pill.Overflow": @[@"youtube_outline_experimental/overflow_horizontal_24pt", @"ellipsis"],
+        @"yt.pill.LiveChat": @[@"youtube_outline_experimental/live_chat_24pt", @"youtube_outline_experimental/chat_bubbles_24pt",
+                               @"youtube_outline/live_chat_24pt", @"bubble.left.and.bubble.right"],
         @"yt.menu.Report": @[@"youtube_outline_experimental/flag_24pt", @"flag"],
         @"yt.menu.Remix": @[@"youtube_outline_experimental/remix_24pt", @"youtube_outline/remix_24pt", @"arrow.triangle.2.circlepath"],
         @"yt.menu.Thanks": @[@"youtube_outline_experimental/dollar_sign_heart_24pt", @"heart"],
@@ -179,6 +183,7 @@ static UIImage *YTKACEChipImage(NSString *identifier) {
                               @"yt.pill.Dislike": @"hand.thumbsdown", @"yt.pill.Comments": @"text.bubble",
                               @"yt.pill.Save": @"bookmark", @"yt.pill.Share": @"arrowshape.turn.up.right",
                               @"yt.pill.Ask": @"sparkle", @"yt.pill.Overflow": @"ellipsis",
+                              @"yt.pill.LiveChat": @"bubble.left.and.bubble.right",
                               @"yt.menu.Thanks": @"heart", @"yt.menu.Report": @"flag",
                               @"yt.menu.Remix": @"arrow.triangle.2.circlepath"};
     NSString *symbol = symbols[identifier];
@@ -504,7 +509,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
 
 - (NSArray<NSString *> *)allZones {
     return @[YTKACEOverlayZoneTop, YTKACEOverlayZoneBelow, YTKACECenterZone, YTKACEOverlayZoneBottom,
-             YTKACEOverlayZoneLeft, YTKACEOverlayZoneFullscreen, YTKACEOverlayZoneMenu, YTKACEHiddenZone];
+             YTKACEOverlayZoneLeft, YTKACEOverlayZoneFullscreen, YTKACEMenuZone, YTKACEHiddenZone];
 }
 
 - (void)loadModel {
@@ -549,11 +554,17 @@ static BOOL YTKACESpeedChipIsMenu(void) {
     // The fullscreen bar: YouTube's pill buttons and ours in the saved order,
     // then More videos.
     NSArray *ours = self.zones[YTKACEOverlayZoneFullscreen] ?: @[];
-    NSArray *oursMenu = [self.zones[YTKACEOverlayZoneMenu] copy] ?: @[];
+    NSArray *oursMenu = [self.zones[YTKACEMenuZone] copy] ?: @[];
     NSMutableArray *bar = [NSMutableArray array];
     id stored = YTKACEPreferenceObject(YTKACEFullscreenOrderKey);
     NSMutableArray *names = [NSMutableArray arrayWithArray:[stored isKindOfClass:NSArray.class] ? stored : @[]];
-    [names addObjectsFromArray:YTKACEPillOrder()];
+    // Buttons newer than the saved order (Live Chat) go just before ⋯, where the player puts them.
+    for (NSString *name in YTKACEPillOrder()) {
+        if ([names containsObject:name]) continue;
+        NSUInteger overflow = [names indexOfObject:@"Overflow"];
+        if (overflow != NSNotFound && ![name isEqualToString:@"Overflow"]) [names insertObject:name atIndex:overflow];
+        else [names addObject:name];
+    }
     [names addObjectsFromArray:ours];
     for (id name in names) {
         if (![name isKindOfClass:NSString.class]) continue;
@@ -582,7 +593,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
     }
     // Then ours placed in ⋯.
     [menu addObjectsFromArray:oursMenu];
-    self.zones[YTKACEOverlayZoneMenu] = menu;
+    self.zones[YTKACEMenuZone] = menu;
     if (!YTKACEStoredBool(YTKACEMoreVideosKey)) [bar addObject:@"yt.more"];
     self.zones[YTKACEOverlayZoneFullscreen] = bar;
     for (NSDictionary *item in YTKACENativeItems()) {
@@ -602,11 +613,11 @@ static BOOL YTKACESpeedChipIsMenu(void) {
         case YTKACEItemCenter:
             return [zone isEqualToString:YTKACECenterZone];
         case YTKACEItemPill:
-            return [zone isEqualToString:YTKACEOverlayZoneFullscreen] || [zone isEqualToString:YTKACEOverlayZoneMenu];
+            return [zone isEqualToString:YTKACEOverlayZoneFullscreen] || [zone isEqualToString:YTKACEMenuZone];
         case YTKACEItemMore:
             return [zone isEqualToString:YTKACEOverlayZoneFullscreen];
         case YTKACEItemMenuOnly:
-            return [zone isEqualToString:YTKACEOverlayZoneMenu];
+            return [zone isEqualToString:YTKACEMenuZone];
     }
     return NO;
 }
@@ -617,7 +628,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
         case YTKACEItemCenter: return YTKACECenterZone;
         case YTKACEItemPill:
         case YTKACEItemMore: return YTKACEOverlayZoneFullscreen;
-        case YTKACEItemMenuOnly: return YTKACEOverlayZoneMenu;
+        case YTKACEItemMenuOnly: return YTKACEMenuZone;
         case YTKACEItemOurs: return YTKACEOverlayZoneBelow;
     }
     return YTKACEOverlayZoneBelow;
@@ -776,7 +787,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
 }
 
 - (CGFloat)menuHeightForWidth:(CGFloat)width {
-    NSArray *frames = [self flowFrames:self.zones[YTKACEOverlayZoneMenu] ?: @[] gap:NSNotFound gapWidth:0.0
+    NSArray *frames = [self flowFrames:self.zones[YTKACEMenuZone] ?: @[] gap:NSNotFound gapWidth:0.0
                                  width:width top:34.0];
     CGFloat bottom = 34.0 + YTKACEChipHeight;
     for (NSValue *frame in frames) bottom = MAX(bottom, CGRectGetMaxY(frame.CGRectValue));
@@ -950,7 +961,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
     if ([zone isEqualToString:YTKACEHiddenZone]) {
         panel = self.trayView;
         top = 34.0;
-    } else if ([zone isEqualToString:YTKACEOverlayZoneMenu]) {
+    } else if ([zone isEqualToString:YTKACEMenuZone]) {
         panel = self.menuView;
         top = 34.0;
     } else if ([zone isEqualToString:YTKACEOverlayZoneFullscreen]) {
@@ -986,7 +997,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
                 ? [self barScaleForWidth:CGRectGetWidth(self.fullscreenView.bounds)] : 1.0;
             for (NSUInteger index = 0; index < ids.count && index < frames.count; index++) {
                 YTKACELayoutChip *chip = self.chips[ids[index]];
-                chip.inTray = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEOverlayZoneMenu];
+                chip.inTray = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEMenuZone];
                 chip.vertical = [zone isEqualToString:YTKACEOverlayZoneLeft];
                 const CGSize size = frames[index].CGRectValue.size;
                 chip.bounds = (CGRect){CGPointZero, CGSizeMake(size.width / scale, size.height / scale)};
@@ -998,8 +1009,8 @@ static BOOL YTKACESpeedChipIsMenu(void) {
         [self layoutPillBackground];
         self.trayEmptyLabel.alpha = [self.zones[YTKACEHiddenZone] count] == 0 &&
             ![self.targetZone isEqualToString:YTKACEHiddenZone] ? 1.0 : 0.0;
-        self.menuEmptyLabel.alpha = [self.zones[YTKACEOverlayZoneMenu] count] == 0 &&
-            ![self.targetZone isEqualToString:YTKACEOverlayZoneMenu] ? 1.0 : 0.0;
+        self.menuEmptyLabel.alpha = [self.zones[YTKACEMenuZone] count] == 0 &&
+            ![self.targetZone isEqualToString:YTKACEMenuZone] ? 1.0 : 0.0;
     };
     if (!animated) {
         apply();
@@ -1051,7 +1062,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
     if (CGRectContainsPoint(CGRectInset(self.fullscreenView.frame, -4.0, -4.0), point)) {
         return YTKACEOverlayZoneFullscreen;
     }
-    if (CGRectContainsPoint(CGRectInset(self.menuView.frame, -4.0, -4.0), point)) return YTKACEOverlayZoneMenu;
+    if (CGRectContainsPoint(CGRectInset(self.menuView.frame, -4.0, -4.0), point)) return YTKACEMenuZone;
     if (point.y > CGRectGetMaxY(self.playerView.frame) + 6.0) return YTKACEHiddenZone;
     if (point.x < CGRectGetMinX(self.playerView.frame) - 20.0 || point.x > CGRectGetMaxX(self.playerView.frame) + 20.0 ||
         point.y < CGRectGetMinY(self.playerView.frame) - 30.0) {
@@ -1073,7 +1084,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
 
 - (NSUInteger)indexInZone:(NSString *)zone atPoint:(CGPoint)point {
     NSArray<NSValue *> *frames = [self framesForZone:zone gap:NSNotFound gapWidth:0.0];
-    const BOOL flow = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEOverlayZoneMenu] ||
+    const BOOL flow = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEMenuZone] ||
         [zone isEqualToString:YTKACEOverlayZoneFullscreen];
     NSUInteger index = 0;
     if ([zone isEqualToString:YTKACEOverlayZoneLeft]) {
@@ -1097,9 +1108,9 @@ static BOOL YTKACESpeedChipIsMenu(void) {
 
 - (void)updateZoneHighlight {
     const BOOL panel = [self.targetZone isEqualToString:YTKACEHiddenZone] ||
-                       [self.targetZone isEqualToString:YTKACEOverlayZoneMenu] ||
+                       [self.targetZone isEqualToString:YTKACEMenuZone] ||
                        [self.targetZone isEqualToString:YTKACEOverlayZoneFullscreen];
-    self.menuView.layer.borderColor = (self.dragging != nil && [self.targetZone isEqualToString:YTKACEOverlayZoneMenu]
+    self.menuView.layer.borderColor = (self.dragging != nil && [self.targetZone isEqualToString:YTKACEMenuZone]
         ? UIColor.systemBlueColor : [self trayBorderColor]).CGColor;
     self.trayView.layer.borderColor = (self.dragging != nil && [self.targetZone isEqualToString:YTKACEHiddenZone]
         ? UIColor.systemBlueColor : [self trayBorderColor]).CGColor;
@@ -1165,7 +1176,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
             // YouTube's buttons stay in their own row; anywhere else on the
             // player puts them back there.
             if (![self kind:chip.kind allowsZone:zone] ||
-                ([zone isEqualToString:YTKACEOverlayZoneMenu] && !YTKACEMenuable(chip.identifier))) {
+                ([zone isEqualToString:YTKACEMenuZone] && !YTKACEMenuable(chip.identifier))) {
                 zone = [self homeZoneForKind:chip.kind];
             }
             NSUInteger index = [self indexInZone:zone atPoint:point];
@@ -1173,7 +1184,7 @@ static BOOL YTKACESpeedChipIsMenu(void) {
             if (![zone isEqualToString:self.targetZone] || index != self.targetIndex) {
                 self.targetZone = zone;
                 self.targetIndex = index;
-                chip.inTray = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEOverlayZoneMenu];
+                chip.inTray = [zone isEqualToString:YTKACEHiddenZone] || [zone isEqualToString:YTKACEMenuZone];
                 const BOOL vertical = [zone isEqualToString:YTKACEOverlayZoneLeft];
                 if (chip.vertical != vertical) {
                     chip.vertical = vertical;
@@ -1292,18 +1303,15 @@ static NSArray<NSString *> *YTKACEMergeOrder(NSArray<NSString *> *old, NSArray<N
     // ours after the YouTube button before it.
     YTKACESetNativeTopOrder([self savedOrderForZone:YTKACEOverlayZoneTop kind:YTKACEItemNativeTop prefix:3
                                                base:YTKACENativeTopOrder()]);
-    NSArray *order = [self savedOrderForZone:YTKACEOverlayZoneFullscreen kind:YTKACEItemPill prefix:8
-                                        base:YTKACEPillOrder()];
+    NSMutableArray *order = [[self savedOrderForZone:YTKACEOverlayZoneFullscreen kind:YTKACEItemPill prefix:8
+                                                base:YTKACEPillOrder()] mutableCopy];
     // What's in the ⋯ panel, YouTube's buttons by name; ours are saved with
     // the layout above.
     NSMutableArray *menu = [NSMutableArray array];
-    for (NSString *identifier in self.zones[YTKACEOverlayZoneMenu]) {
+    for (NSString *identifier in self.zones[YTKACEMenuZone]) {
         if (YTKACEKindOf(identifier) == YTKACEItemPill) [menu addObject:[identifier substringFromIndex:8]];
     }
-    id previousMenu = YTKACEPreferenceObject(YTKACEFullscreenMenuKey);
-    if (menu.count != 0 || [previousMenu isKindOfClass:NSArray.class]) {
-        YTKACESetPreferenceObject(YTKACEFullscreenMenuKey, menu);
-    }
+    YTKACESetPreferenceObject(YTKACEFullscreenMenuKey, menu.count != 0 ? menu : nil);
     YTKACESetPreferenceObject(YTKACEFullscreenOrderKey,
                               [order isEqualToArray:YTKACEPillDefaultOrder()] ? nil : order);
     self.saving = NO;

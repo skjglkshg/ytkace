@@ -645,7 +645,104 @@ static UIImage *YTKACEThumbBarImage(CGFloat width, CGFloat height,
     return image;
 }
 
-static BOOL YTKACECGImageIsRed(CGImageRef bitmap);
+// Elements often exposes a generic AS layer here. Require a leading-edge strip
+// at the bottom of a thumbnail or the 16:9 image inside a larger feed card.
+static BOOL ThumbnailTrack(CALayer *strip) {
+    CGSize size = strip.bounds.size;
+    if (size.height <= 0 || size.height > 6 || size.width < 1) return NO;
+    CALayer *part = strip;
+    for (int i = 0; part && i < 12; ++i, part = part.superlayer) {
+        UIView *view = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
+        if ([view isKindOfClass:UIScrollView.class]) break;
+        NSString *name = NSStringFromClass(view.class).lowercaseString;
+        NSString *key = view.accessibilityIdentifier.lowercaseString;
+        if ([name containsString:@"player"] || [name containsString:@"reel"] ||
+            [key containsString:@"player_overlay"] || [key containsString:@"reel_"]) return NO;
+        CGRect bounds = part.bounds;
+        CGFloat w = bounds.size.width, h = bounds.size.height;
+        if (w < 72 || h < 40) continue;
+        CGRect rect = [strip convertRect:strip.bounds toLayer:part];
+        CGFloat dx = MIN(fabs(CGRectGetMinX(rect) - CGRectGetMinX(bounds)),
+                         fabs(CGRectGetMaxX(rect) - CGRectGetMaxX(bounds)));
+        CGFloat y = CGRectGetMaxY(rect) - CGRectGetMinY(bounds);
+        if (dx <= 3 && CGRectGetWidth(rect) <= w + 2) {
+            BOOL media = [name containsString:@"thumbnail"] || [key containsString:@"thumbnail"];
+            if (fabs(h - y) <= 4 && (media || (w >= h * 1.15 && w <= h * 2.7))) return YES;
+            if (h >= w * .55 && h <= w * 1.7 && fabs(y - w * 9 / 16) <= 4) return YES;
+        }
+        if ([view isKindOfClass:UICollectionViewCell.class]) break;
+    }
+    return NO;
+}
+
+// A thumbnail may have the played and unplayed parts baked into ONE image.
+// Map just the brand pixels, retaining the mask, progress length and grey track.
+static UIImage *FlatThumbnailImage(CGImageRef image, CGFloat scale) {
+    if (!image) return nil;
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (!width || !height || width > 8192 || height > 48) return nil;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast | (CGBitmapInfo)kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) return nil;
+    CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
+    unsigned char *pixels = (unsigned char *)CGBitmapContextGetData(ctx);
+    BOOL changed = NO;
+    for (size_t i = 0; i < width * height * 4; i += 4) {
+        unsigned char *p = pixels + i;
+        const int a = p[3];
+        if (a < 16 || p[0] * 100 < 85 * a || p[1] * 100 > 26 * a || p[2] * 100 > 66 * a) continue;
+        if (p[0] == a && p[1] == 0 && p[2] == (a + 2) / 5) continue;
+        p[0] = a;
+        p[1] = 0;
+        p[2] = (a + 2) / 5;  // #ff0033, premultiplied
+        changed = YES;
+    }
+    CGImageRef result = changed ? CGBitmapContextCreateImage(ctx) : NULL;
+    CGContextRelease(ctx);
+    if (!result) return nil;
+    UIImage *flat = [UIImage imageWithCGImage:result scale:scale orientation:UIImageOrientationUp];
+    CGImageRelease(result);
+    objc_setAssociatedObject(flat, YTKACEThumbGeneratedAssociation, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return flat;
+}
+
+static NSArray *TrackColors(CAGradientLayer *layer, NSArray *colors);
+
+void YTKACEUpdateThumbnailTrack(CALayer *layer) {
+    if (!NSThread.isMainThread || !layer || !ThumbnailTrack(layer) || YTKACEProgressStyle() ||
+        !YTKACEMasterEnabled()) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if ([layer isKindOfClass:CAGradientLayer.class]) {
+        CAGradientLayer *gradient = (CAGradientLayer *)layer;
+        NSArray *colors = gradient.colors;
+        NSArray *flat = TrackColors(gradient, colors);
+        if (flat != colors) gradient.colors = flat;
+    }
+    if (NativeRed(layer.backgroundColor) && !CGColorEqualToColor(layer.backgroundColor, TrackRed().CGColor))
+        layer.backgroundColor = TrackRed().CGColor;
+    static char lastContents;
+    id contents = layer.contents;
+    if (contents && contents != objc_getAssociatedObject(layer, &lastContents) &&
+        CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+        UIImage *flat = FlatThumbnailImage((__bridge CGImageRef)contents, layer.contentsScale);
+        if (flat) layer.contents = (__bridge id)flat.CGImage;
+        objc_setAssociatedObject(layer, &lastContents, layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!contents && objc_getAssociatedObject(layer, &lastContents)) {
+        objc_setAssociatedObject(layer, &lastContents, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction commit];
+}
+
+static CALayer *LoadedThumbnailLayer(id node) {
+    if (!NSThread.isMainThread) return nil;
+    SEL loaded = NSSelectorFromString(@"isNodeLoaded");
+    if (![node respondsToSelector:loaded] || !((BOOL (*)(id, SEL))objc_msgSend)(node, loaded)) return nil;
+    return ((CALayer *(*)(id, SEL))objc_msgSend)(node, @selector(layer));
+}
 
 static void YTKACEThumbBarApply(id node) {
     if (!YTKACEProgressStyle() && !YTKACEMasterEnabled()) return;
@@ -655,6 +752,14 @@ static void YTKACEThumbBarApply(id node) {
     CGFloat width = CGRectGetWidth(bounds);
     CGFloat height = CGRectGetHeight(bounds);
 
+    if (!YTKACEProgressStyle()) {
+        if (height <= 0 || height > 6 || width < 1) return;
+        CALayer *layer = LoadedThumbnailLayer(node);
+        if (!layer) return;
+        YTKACEUpdateThumbnailTrack(layer);
+        for (CALayer *child in layer.sublayers) YTKACEUpdateThumbnailTrack(child);
+        return;
+    }
     NSString *name = NSStringFromClass([node class]);
     SEL imageGetter = NSSelectorFromString(@"image");
     SEL imageSetter = NSSelectorFromString(@"setImage:");
@@ -666,14 +771,6 @@ static void YTKACEThumbBarApply(id node) {
     if (![node respondsToSelector:imageSetter]) return;
     if (current == nil) return;
 
-    if (!YTKACEProgressStyle()) {
-        if (!objc_getAssociatedObject(current, YTKACEThumbGeneratedAssociation) &&
-            width >= 24 && YTKACECGImageIsRed(current.CGImage)) {
-            UIImage *solid = YTKACEThumbBarImage(width, height, width);
-            ((void (*)(id, SEL, id))objc_msgSend)(node, imageSetter, solid);
-        }
-        return;
-    }
     BOOL ours = objc_getAssociatedObject(
         current, YTKACEThumbGeneratedAssociation) != nil;
     NSNumber *appliedWidth = objc_getAssociatedObject(
@@ -889,11 +986,13 @@ static BOOL YTKACEColourIsRed(CGColorRef colour) {
 }
 
 static void YTKACERecolourRedBars(CALayer *layer, NSUInteger depth,
-                                  UIView *host, NSString *trail) {
+                                  UIView *host, BOOL nativeStyle) {
     if (layer == nil || depth > 8) return;
     CGFloat width = CGRectGetWidth(layer.bounds);
     CGFloat height = CGRectGetHeight(layer.bounds);
-    if (height >= 1.0 && height <= 6.0 && width >= 6.0) {
+    if (nativeStyle) {
+        if (height > 0 && height <= 6) YTKACEUpdateThumbnailTrack(layer);
+    } else if (height >= 1.0 && height <= 6.0 && width >= 6.0) {
         BOOL redBackground = YTKACEColourIsRed(layer.backgroundColor);
         CGImageRef drawn = (__bridge CGImageRef)layer.contents;
         BOOL redContents = drawn != NULL &&
@@ -926,7 +1025,7 @@ static void YTKACERecolourRedBars(CALayer *layer, NSUInteger depth,
         }
     }
     for (CALayer *sublayer in layer.sublayers) {
-        YTKACERecolourRedBars(sublayer, depth + 1, host, trail);
+        YTKACERecolourRedBars(sublayer, depth + 1, host, nativeStyle);
     }
 }
 
@@ -950,10 +1049,22 @@ static void YTKACEThumbSetImage(id node, SEL selector, UIImage *image) {
                 width, height, YTKACEThumbTrackWidth(node, width, height));
         }
     }
+    if (image && NSThread.isMainThread && !YTKACEProgressStyle() && YTKACEMasterEnabled() &&
+        !objc_getAssociatedObject(image, YTKACEThumbGeneratedAssociation) &&
+        ThumbnailTrack(LoadedThumbnailLayer(node))) {
+        use = FlatThumbnailImage(image.CGImage, image.scale) ?: image;
+    }
     if (OriginalThumbSetImage != NULL) {
         ((void (*)(id, SEL, id))OriginalThumbSetImage)(node, selector, use);
     }
     if (image) YTKACEBadgeImageChanged(node);
+}
+
+// The asynchronous display pass can replace contents after the layout pass.
+static IMP OriginalThumbDidDisplay;
+static void YTKACEThumbDidDisplay(id node, SEL selector) {
+    if (OriginalThumbDidDisplay) ((void (*)(id, SEL))OriginalThumbDidDisplay)(node, selector);
+    if (NSThread.isMainThread && !YTKACEProgressStyle()) YTKACEThumbBarApply(node);
 }
 
 static IMP OriginalGridCellLayout;
@@ -1030,14 +1141,16 @@ static void YTKACEGridCellLayout(UIView *receiver, SEL selector) {
     if (OriginalGridCellLayout != NULL) {
         ((void (*)(id, SEL))OriginalGridCellLayout)(receiver, selector);
     }
-    if (YTKACEProgressStyle() == 0) return;
+    if (YTKACEProgressStyle() == 0) {
+        if (YTKACEMasterEnabled()) YTKACERecolourRedBars(receiver.layer, 0, receiver, YES);
+        return;
+    }
     BOOL brand = YTKACEHasBrandGradient(receiver, 0);
     if (brand) {
         YTKACERefreshBrandGradients(receiver, 0);
         return;
     }
-    YTKACERecolourRedBars(receiver.layer, 0, receiver,
-                          NSStringFromClass(receiver.class));
+    YTKACERecolourRedBars(receiver.layer, 0, receiver, NO);
 }
 
 // Colors may arrive before bounds. Filter only thin red-to-pink tracks.
@@ -1066,7 +1179,7 @@ static NSArray *TrackColors(CAGradientLayer *layer, NSArray *colors) {
             break;
         }
     }
-    if (!track) return colors;
+    if (!track && !ThumbnailTrack(layer)) return colors;
     NSMutableArray *flat = [NSMutableArray arrayWithCapacity:colors.count];
     for (NSUInteger i = 0; i < colors.count; ++i) [flat addObject:(__bridge id)TrackRed().CGColor];
     return flat;
@@ -1111,6 +1224,8 @@ void YTKACEInstallProgressBarHooks(void) {
                                                    @"layoutDidFinish",
                                                    (IMP)YTKACEThumbContainerLayout,
                                                    &OriginalThumbContainerLayout);
+        YTKACEInstallInstanceHook(@"ELMImageNode", @"displayDidFinish",
+                                  (IMP)YTKACEThumbDidDisplay, &OriginalThumbDidDisplay);
         YTKACEInstallInstanceHook(@"ELMImageNode", @"displayWillStart",
                                   (IMP)YTKACEThumbDisplayWillStart,
                                   &OriginalThumbDisplayWillStart);

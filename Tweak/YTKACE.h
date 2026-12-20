@@ -8,6 +8,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+BOOL YTKACEOpenShortsSpeedSheet(UIView *_Nullable source);
 void YTKACERouteSpeedMenuItem(id _Nullable renderers, id _Nullable actions, UIView *_Nullable view, id _Nullable responder);
 
 FOUNDATION_EXPORT NSString * const YTKACEVersion;
@@ -26,11 +27,16 @@ BOOL YTKACEQueueOwnsCurrentVideo(void);
 NSString * _Nullable YTKACELastVideoID(void);
 void YTKACEInstallGlobalDownloadMiniPlayer(void);
 void YTKACEInstallOLEDHooks(void);
+void YTKACEInstallLowContrastHooks(void);
 void YTKACETraceMiniTransition(UIView *mini);
 void YTKACERefreshSubscriptionStrips(UICollectionView *feed);
+void YTKACEStyleSubscriptionsHeader(UIView *header);
+void YTKACEUpdateThumbnailTrack(CALayer *layer);
 void YTKACEApplyLiveChatRows(UICollectionView *collection);
 void YTKACERestoreLiveChatRow(UIView *row);
 void YTKACEInstallStartupHooks(void);
+void YTKACEInstallFontHooks(void);
+void YTKACEInstallCommentGIFHooks(void);
 void YTKACEInstallPremiumLogoHooks(void);
 void YTKACEInstallBackgroundPlaybackHooks(void);
 void YTKACEInstallPiPHooks(void);
@@ -48,8 +54,10 @@ void YTKACEInstallHapticHooks(void);
 void YTKACEInstallAutoplayHooks(void);
 void YTKACEOpenPausedVideoActivated(id player);
 void YTKACEFullscreenVideoActivated(id player);
+id _Nullable YTKACESponsorActiveController(void);
 BOOL YTKACEQueueVideoIsLive(NSString * _Nullable videoID, id _Nullable player);
 void YTKACEInstallCaptionHooks(void);
+void YTKACEInstallAirPlayCaptionHooks(void);
 void YTKACEInstallTranscriptHooks(void);
 NSArray<NSDictionary *> *_Nullable YTKACEParseCaptionCues(NSData *data);
 NSArray *_Nullable YTKACECaptionTracksForResponse(id playerResponse);
@@ -87,12 +95,18 @@ BOOL YTKACEShortsLimitReached(void);
 BOOL YTKACEPlayerIsShorts(id player);
 NSInteger YTKACERealUserInterfaceIdiom(void);
 void YTKACEInstallProgressBarHooks(void);
-void YTKACEApplyProgressStyleToBar(UIView *bar);
 void YTKACEStyleProgressLayer(CALayer *layer, CGFloat trackWidth);
+void YTKACERefreshVisibleBadge(id node);
+void YTKACEApplyProgressStyleToBar(UIView *bar);
 UIImage *YTKACEProgressFillImage(CGFloat width, CGFloat height);
 UIColor *YTKACEProgressScrubberTint(void);
 void YTKACEInstallStreamingHooks(void);
 void YTKACEInstallHLSPlaybackHooks(void);
+void YTKACEInstallTVPlaybackHooks(void);
+void YTKACEInstallUpdateCheck(void);
+BOOL YTKACETVPlaybackEnabled(void);
+void YTKACETVPrefetch(NSString * _Nullable videoID);
+NSURLRequest * _Nullable YTKACETVRewriteStreamRequest(NSURLRequest * _Nullable request, NSData * _Nullable rawBody);
 NSInteger YTKACEPlaybackFixMode(void);
 id _Nullable YTKACEHLSOriginalResponse(NSString * _Nullable videoID);
 BOOL YTKACEHLSBeginFallback(NSString * _Nullable videoID, void (^ _Nonnull ready)(BOOL available));
@@ -107,9 +121,17 @@ void YTKACEStartCastDiscovery(void);
 void YTKACEInstallTabBarHooks(void);
 void YTKACEInstallDuoTabBarHooks(void);
 void YTKACEInstallDuoDeskPlayerHooks(void);
+void YTKACEInstallDuoDeskPanelHooks(void);
+// The laptop panel below the crease (CGRectNull for the crease hides it).
+void YTKACEDuoDeskPanelUpdate(UIView *player, CGRect fold);
+// Crops the laptop layout's picture to fill the half above the crease.
+extern NSString * const YTKACEDuoDeskFillKey;
 void YTKACEInstallDuoStatusBarHooks(void);
 void YTKACERefreshPivotBarBackground(void);
 BOOL YTKACELiquidGlassAvailable(void);
+void YTKACEPrepareNativeMenu(UIView * _Nullable source);
+void YTKACESetSheetRowImages(NSDictionary<NSString *, UIImage *> * _Nullable images);
+UIImage * _Nullable YTKACESheetRowImage(NSString * _Nullable title);
 NSInteger YTKACETabBarGlassMode(void);
 BOOL YTKACETabBarOwnGlass(void);
 NSInteger YTKACEFrostedTabBarMode(void);
@@ -148,6 +170,9 @@ BOOL YTKACEShouldBlockPlaybackHeartbeat(NSURL * _Nullable URL);
 NSDictionary<NSString *, NSString *> * _Nullable YTKACESolveChallenges(NSString * _Nullable playerID,
     NSString * _Nullable playerJS, NSString * _Nonnull type, NSArray<NSString *> * _Nonnull challenges);
 NSData * _Nonnull YTKACETVClientInfo(void);
+NSString * _Nonnull YTKACETVUserAgentForResponse(id _Nullable response);
+BOOL YTKACETVResponseSignedIn(id _Nullable response);
+NSString * _Nullable YTKACEYouTubeAuthHeader(void);
 NSDictionary<NSString *, NSString *> * _Nonnull YTKACETVHeaders(NSString * _Nullable visitor);
 void YTKACETVFetchPlayerResponse(NSString * _Nonnull videoID,
     void (^ _Nonnull completion)(id _Nullable response, NSString * _Nullable visitor, NSError * _Nullable error));
