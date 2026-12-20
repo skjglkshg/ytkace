@@ -858,7 +858,63 @@ static BOOL DurationString(NSString *text) {
 static char badgeOpaque;
 static char durationOriginal, durationTarget, durationEffects, durationApplied;
 
+static char livePlateKey;
+
+static void RemoveLivePlate(CALayer *badge) {
+    CALayer *plate = objc_getAssociatedObject(badge, &livePlateKey);
+    if (!plate) return;
+    [plate removeFromSuperlayer];
+    objc_setAssociatedObject(badge, &livePlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// A node's rasterized contents paint over its backgroundColor. Put the
+// solid fill above that surface but below both native foreground layers.
+static void UpdateLivePlate(CALayer *badge, CALayer *text, UIColor *fill) {
+    CALayer *label = text;
+    while (label && label.superlayer != badge) label = label.superlayer;
+    if (!label || CGRectIsEmpty(badge.bounds)) {
+        RemoveLivePlate(badge);
+        return;
+    }
+    CALayer *plate = objc_getAssociatedObject(badge, &livePlateKey);
+    CALayer *front = label;
+    for (CALayer *child in badge.sublayers) {
+        if (child == label) break;
+        if (child == plate || child.hidden) continue;
+        // Even a not-yet-sized child can be the broadcast icon.
+        if (child.bounds.size.width < badge.bounds.size.width * .78 ||
+            child.bounds.size.height < badge.bounds.size.height * .72) {
+            front = child;
+            break;
+        }
+    }
+    if (!plate) {
+        plate = [CALayer layer];
+        plate.name = @"YTKACE.ThumbnailLiveFill";
+        plate.backgroundColor = fill.CGColor;
+        plate.contentsScale = badge.contentsScale;
+        objc_setAssociatedObject(badge, &livePlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!CGRectEqualToRect(plate.frame, badge.bounds)) plate.frame = badge.bounds;
+    CGFloat radius = badge.cornerRadius > 0 ? badge.cornerRadius :
+        MIN(4.0, CGRectGetHeight(badge.bounds) * .2);
+    if (plate.cornerRadius != radius) plate.cornerRadius = radius;
+    plate.maskedCorners = badge.maskedCorners;
+    plate.cornerCurve = badge.cornerCurve;
+    NSArray<CALayer *> *children = badge.sublayers;
+    NSUInteger pos = [children indexOfObjectIdenticalTo:front];
+    if (pos == NSNotFound) return;
+    if (pos == 0 || children[pos - 1] != plate) {
+        [plate removeFromSuperlayer];
+        [badge insertSublayer:plate below:front];
+        YTKACEDebugLog(@"thumb-badge", @"live fill installed size=%@ contents=%d opacity=%.2f children=%lu",
+            NSStringFromCGSize(badge.bounds.size), badge.contents != nil, badge.opacity,
+            (unsigned long)badge.sublayers.count);
+    }
+}
+
 static void RestoreDuration(CALayer *badge) {
+    RemoveLivePlate(badge);
     id saved = objc_getAssociatedObject(badge, &durationOriginal);
     if (!saved) return;
     UIColor *applied = objc_getAssociatedObject(badge, &durationApplied);
@@ -958,7 +1014,9 @@ static CALayer *ThumbnailBadge(CALayer *text, id node, BOOL live) {
 static void RemoveBadgeEffects(CALayer *layer, CALayer *text, CALayer *badge,
                                NSHashTable *effects, int depth) {
     if (!depth || layer == text) return;
+    CALayer *plate = objc_getAssociatedObject(badge, &livePlateKey);
     for (CALayer *child in layer.sublayers) {
+        if (child == plate) continue;
         BOOL path = NO;
         for (CALayer *p = text; p && p != layer; p = p.superlayer)
             if (p == child) { path = YES; break; }
@@ -1016,7 +1074,7 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
         [targets removeAllObjects];
     }
     if (badge) {
-        UIColor *fill = live ? [UIColor colorWithRed:0.902 green:0 blue:0.137 alpha:1]
+        UIColor *fill = live ? [UIColor colorWithRed:230.0/255.0 green:0 blue:35.0/255.0 alpha:1]
                              : [UIColor colorWithWhite:0 alpha:0.50];
         if (!live && badge.opaque) {
             objc_setAssociatedObject(badge, &badgeOpaque, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1032,7 +1090,9 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
             effects = [NSHashTable weakObjectsHashTable];
             objc_setAssociatedObject(badge, &durationEffects, effects, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        if (!live) RemoveLivePlate(badge);
         RemoveBadgeEffects(badge, text, badge, effects, 4);
+        if (live) UpdateLivePlate(badge, text, fill);
         UIColor *previous = objc_getAssociatedObject(badge, &durationApplied);
         CGColorRef bg = badge.backgroundColor;
         if (!previous || !bg || !CGColorEqualToColor(bg, previous.CGColor)) {
