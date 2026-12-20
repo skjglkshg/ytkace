@@ -705,6 +705,8 @@ static void YTKACESpeedmasterActivated(id receiver, SEL selector, BOOL active) {
     YTKACEApplyHoldRate(@"activated");
 }
 
+extern void YTKACETraceSeekFeedback(UIView *source, NSString *event);
+
 static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
                                        UILongPressGestureRecognizer *recognizer) {
     if (recognizer.state == UIGestureRecognizerStateBegan) YTKACEHoldPillActive = YES;
@@ -713,6 +715,7 @@ static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
                                                               recognizer);
     }
     if (recognizer.state == UIGestureRecognizerStateBegan) {
+        YTKACETraceSeekFeedback(recognizer.view, @"hold");
         YTKACEUpdateHoldBadge(recognizer.view, YES);
         YTKACEHoldStartY = [recognizer locationInView:recognizer.view].y;
         YTKACEApplyHoldRate(@"longpress");

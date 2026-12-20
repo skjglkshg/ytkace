@@ -603,6 +603,82 @@ static void YTKACESetOverlayForcedVisible(UIView *view, BOOL forced) {
     }
 }
 
+// Debug only: observe existing gestures without introducing a recognizer.
+void YTKACETraceSeekFeedback(UIView *source, NSString *event);
+void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
+    if (!YTKACEDebugLogsEnabled() || !NSThread.isMainThread || !source.window) return;
+    __weak UIView *weakSource = source;
+    const int delays[] = {40, 220, 450};
+    for (int ms : delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *view = weakSource;
+            if (!view.window || !YTKACEDebugLogsEnabled()) return;
+            UIView *root = view;
+            for (UIView *p = view; p && p != view.window; p = p.superview) {
+                if (p.bounds.size.height > view.window.bounds.size.height * .85 &&
+                    root.bounds.size.height >= 140) break;
+                root = p;
+                if (p.bounds.size.height >= 140 &&
+                    [NSStringFromClass(p.class) containsString:@"PlayerView"]) break;
+            }
+            NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:root.layer];
+            NSMutableString *items = [NSMutableString string];
+            static NSRegularExpression *pattern;
+            if (!pattern) pattern = [NSRegularExpression regularExpressionWithPattern:
+                @"seek|scrub|skip|rewind|forward|doubletap|speed|progress|feedback|indicator"
+                options:NSRegularExpressionCaseInsensitive error:nil];
+            for (NSUInteger i = 0; i < layers.count; ++i) {
+                CALayer *l = layers[i];
+                if (l.hidden || l.opacity < .01) continue;
+                for (CALayer *child in l.sublayers) {
+                    if (layers.count >= 420) break;
+                    [layers addObject:child];
+                }
+                NSString *name = NSStringFromClass([l.delegate class] ?: l.class);
+                CGSize size = l.bounds.size;
+                BOOL badge = size.width >= 32 && size.width <= 165 && size.height >= 12 &&
+                    size.height <= 46 && (l.cornerRadius > 3 || [l.delegate isKindOfClass:UILabel.class] ||
+                                         [l isKindOfClass:CATextLayer.class]);
+                if (!badge && ![pattern firstMatchInString:name options:0 range:NSMakeRange(0, name.length)]) continue;
+                CGRect frame = [l convertRect:l.bounds toLayer:root.layer];
+                if (!CGRectIntersectsRect(CGRectInset(root.bounds, -12, -32), frame)) continue;
+                [items appendFormat:@" %@[%@]=%@", name,
+                    CGRectGetMidY(frame) >= CGRectGetMaxY(root.bounds)-40 ? @"bottom" :
+                    (CGRectGetMidY(frame) <= CGRectGetMinY(root.bounds)+65 ? @"top" : @"middle"),
+                    NSStringFromCGRect(CGRectIntegral(frame))];
+                if (items.length > 3000) break;
+            }
+            YTKACEDebugLog(@"seek-ui", @"%@ +%dms root=%@ %@ layers=%lu candidates=%@", event, ms,
+                NSStringFromClass(root.class), NSStringFromCGSize(root.bounds.size), (unsigned long)layers.count, items);
+        });
+    }
+}
+
+@interface YTKACESeekTapProbe : NSObject
+@end
+@implementation YTKACESeekTapProbe
+- (void)observeTap:(UITapGestureRecognizer *)tap {
+    if (tap.state != UIGestureRecognizerStateRecognized || !YTKACEDebugLogsEnabled()) return;
+    UIView *v = tap.view;
+    YTKACETraceSeekFeedback(v, [tap locationInView:v].x < CGRectGetMidX(v.bounds) ? @"double-left" : @"double-right");
+}
+@end
+
+static void YTKACEWatchSeekTap(UIGestureRecognizer *tap) {
+    static char key;
+    if (![tap isKindOfClass:UITapGestureRecognizer.class] ||
+        ((UITapGestureRecognizer *)tap).numberOfTapsRequired != 2) return;
+    YTKACESeekTapProbe *probe = objc_getAssociatedObject(tap, &key);
+    if (YTKACEDebugLogsEnabled() && !probe) {
+        probe = [YTKACESeekTapProbe new];
+        objc_setAssociatedObject(tap, &key, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [tap addTarget:probe action:@selector(observeTap:)];
+    } else if (probe && !YTKACEDebugLogsEnabled()) {
+        [tap removeTarget:probe action:@selector(observeTap:)];
+        objc_setAssociatedObject(tap, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static void YTKACEApplyOverlayBehavior(UIView *view) {
     NSString *token = YTKACEOverlayToken(view);
     BOOL playPause = YTKACEOverlayTokenMatches(token, @[
@@ -680,6 +756,7 @@ static void YTKACEApplyOverlayBehavior(UIView *view) {
             ((UITapGestureRecognizer *)recognizer).numberOfTapsRequired < 2) {
             continue;
         }
+        YTKACEWatchSeekTap(recognizer);
         NSNumber *baseline = objc_getAssociatedObject(
             recognizer,
             YTKACEDoubleTapAssociation
@@ -2263,6 +2340,10 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               &OriginalFullscreenActionsSizeThatFits);
     YTKACERegisterOverlayConfigurator(@"visibility", ^(UIView *overlay,
                                                         UIStackView *stack) {
+        for (UIView *p = overlay; p && p != overlay.window; p = p.superview) {
+            for (UIGestureRecognizer *tap in p.gestureRecognizers) YTKACEWatchSeekTap(tap);
+            if (p == overlay.superview.superview) break;
+        }
         for (UIView *subview in overlay.subviews) {
             if (subview != stack) {
                 YTKACEApplyOverlayTree(subview);

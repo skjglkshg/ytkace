@@ -883,6 +883,8 @@ static void YTKACENoteActionBarLayout(NSString *kind) {
     if (![[defaults stringForKey:key] isEqualToString:kind]) [defaults setObject:kind forKey:key];
 }
 
+static void YTKACECheckAvatarCollection(UICollectionView *row);
+
 static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
                                           SEL selector) {
     if (OriginalASCollectionViewLayout != NULL) {
@@ -890,6 +892,7 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     }
     if (receiver.window == nil) return;
     if (CGRectGetHeight(receiver.bounds) > 160) YTKACEFeedDidLayout(receiver);
+    YTKACECheckAvatarCollection(receiver);
     YTKACEApplyLiveChatRows(receiver);
     if (YTKACEDebugLogsEnabled() && CGRectGetHeight(receiver.bounds) > 160)
         YTKACEObserveFeed(receiver, NO);
@@ -2934,6 +2937,28 @@ static NSString *YTKACEFeedName(id owner) {
     if ([key isEqualToString:@"FElibrary"] || [key isEqualToString:@"FEyou"] ||
         [key isEqualToString:@"FEaccount"] || [key isEqualToString:@"FEhistory"]) return @"library";
     return nil;
+}
+
+// Some builds mount the horizontal avatar collection beside the filter header.
+static void YTKACECheckAvatarCollection(UICollectionView *row) {
+    CGFloat h = row.bounds.size.height;
+    if (h < 58 || h > 124 || row.bounds.size.width < row.window.bounds.size.width * .55 ||
+        row.dragging || row.decelerating || !YTKACEOLEDActive(row.traitCollection)) return;
+    if (YTKACESurfaceAncestor(row, @"YTMySubsFilterHeaderView")) {
+        YTKACEStyleSubscriptionsHeader(row);
+        return;
+    }
+    if (row.contentSize.width <= row.bounds.size.width ||
+        CGRectGetMinY([row convertRect:row.bounds toView:row.window]) > 185 ||
+        ![YTKACEBrowseID(YTKACESurfaceAncestor(row, @"YTBrowseViewController")) isEqualToString:@"FEsubscriptions"]) return;
+    NSUInteger avatars = 0;
+    for (UICollectionViewCell *item in row.visibleCells) {
+        if (item.bounds.size.width >= 44 && item.bounds.size.width <= 104 &&
+            item.bounds.size.height >= 58 && ++avatars >= 3) {
+            YTKACEStyleSubscriptionsHeader(row);
+            break;
+        }
+    }
 }
 
 static NSString *YTKACEVisibleFeedName(UICollectionView *feed) {

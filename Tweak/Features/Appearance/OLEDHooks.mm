@@ -884,24 +884,30 @@ static void YTKACEApplyDarkStripLayers(UIView *cell, NSMutableSet<CALayer *> *he
              (layer.bounds.size.width >= minimumWidth && layer.bounds.size.height <= 240))) {
             [headerLayers addObject:layer];
         }
-        if (CGRectGetWidth(layer.bounds) < minimumWidth) continue;
+        // The filter bar collapses to 52pt independently of the avatar row.
+        // Follow row-sized cells and their backgrounds, never the avatar image.
+        CGFloat h = layer.bounds.size.height, w = layer.bounds.size.width;
+        BOOL avatar = headerLayers && h >= 58 && h <= 124 && w >= 44 && w <= 120 && h >= w * 0.76;
+        if (w < minimumWidth && !avatar) continue;
         if (headerLayers && layer != cell.layer) {
             // The subscriptions drawer also hosts the scrolling list mid-transition.
-            if (CGRectGetHeight(layer.bounds) > CGRectGetHeight(cell.bounds) + 1.0 ||
-                [layer.delegate isKindOfClass:UICollectionViewCell.class]) continue;
+            if (h > MAX(152.0, cell.bounds.size.height + 1.0) ||
+                (!avatar && [layer.delegate isKindOfClass:UICollectionViewCell.class] && h > 124)) continue;
             [headerLayers addObject:layer];
         }
         if (layer.hidden) continue;
         if (layer.sublayers.count != 0) [pending addObjectsFromArray:layer.sublayers];
 
+        if (headerLayers && (layer.contents || layer.cornerRadius > 12 ||
+            [layer.delegate isKindOfClass:UIImageView.class] || [layer.delegate isKindOfClass:UIControl.class])) continue;
         CGColorRef background = layer.backgroundColor;
         if (background == NULL || CGColorEqualToColor(background, UIColor.blackColor.CGColor)) continue;
         UIColor *original = [UIColor colorWithCGColor:background];
         CGFloat red, green, blue, alpha;
-        if (![original getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < 0.95) continue;
+        if (![original getRed:&red green:&green blue:&blue alpha:&alpha] || alpha < (headerLayers ? 0.35 : 0.95)) continue;
         const CGFloat lightest = MAX(red, MAX(green, blue));
         const CGFloat darkest = MIN(red, MIN(green, blue));
-        if (lightest < 0.025 || lightest > 0.10 || lightest - darkest > 0.01) continue;
+        if (lightest < 0.025 || lightest > (headerLayers ? 0.16 : 0.10) || lightest - darkest > 0.01) continue;
         if (colors == nil) {
             colors = [NSMapTable weakToStrongObjectsMapTable];
             objc_setAssociatedObject(cell, &YTKACEDarkStripLayerColorsKey, colors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
