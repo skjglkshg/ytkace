@@ -855,6 +855,7 @@ static BOOL DurationString(NSString *text) {
     return [clock firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
 }
 
+static char badgeOpaque;
 static char durationOriginal, durationTarget, durationEffects, durationApplied;
 
 static void RestoreDuration(CALayer *badge) {
@@ -863,6 +864,10 @@ static void RestoreDuration(CALayer *badge) {
     UIColor *applied = objc_getAssociatedObject(badge, &durationApplied);
     if (badge.backgroundColor && CGColorEqualToColor(badge.backgroundColor, applied.CGColor))
         badge.backgroundColor = saved == NSNull.null ? NULL : [(UIColor *)saved CGColor];
+    if (objc_getAssociatedObject(badge, &badgeOpaque)) {
+        badge.opaque = YES;
+        objc_setAssociatedObject(badge, &badgeOpaque, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     NSHashTable *effects = objc_getAssociatedObject(badge, &durationEffects);
     for (CALayer *effect in effects) effect.hidden = NO;
     [effects removeAllObjects];
@@ -870,24 +875,81 @@ static void RestoreDuration(CALayer *badge) {
     objc_setAssociatedObject(badge, &durationApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static CALayer *ThumbnailBadge(CALayer *text) {
+static char badgeNodes, badgePending, badgeLinked;
+
+static BOOL BadgeLive(NSString *label) {
+    return [label isEqualToString:@"ライブ"] || [label.uppercaseString isEqualToString:@"LIVE"] ||
+           [label isEqualToString:@"ライブ配信中"];
+}
+
+static NSString *BadgeLabel(NSString *raw) {
+    static NSCharacterSet *trim;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *set = [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
+        [set addCharactersInString:@"\uFFFC\u200E\u200F\u200B"];
+        trim = set;
+    });
+    return [raw stringByTrimmingCharactersInSet:trim];
+}
+
+// A text layer may be installed before the thumbnail has a frame. Keep
+// weak references on its nearest containers for subsequent image callbacks.
+static void LinkBadge(id node, CALayer *text) {
+    CALayer *p = text.superlayer;
+    for (int i = 0; p && i < 12; ++i, p = p.superlayer) {
+        if ([p.delegate isKindOfClass:UIWindow.class] ||
+            [p.delegate isKindOfClass:UIScrollView.class]) break;
+        NSHashTable *nodes = objc_getAssociatedObject(p, &badgeNodes);
+        if (!nodes) {
+            nodes = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(p, &badgeNodes, nodes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (![nodes containsObject:node]) [nodes addObject:node];
+        if ([p.delegate isKindOfClass:UICollectionViewCell.class]) break;
+    }
+}
+
+static BOOL LiveSurface(CALayer *part) {
+    CGColorRef color = part.backgroundColor;
+    if (!color || CGColorGetNumberOfComponents(color) != 4) return NO;
+    const CGFloat *v = CGColorGetComponents(color);
+    return v && v[0] > .65 && v[1] < .5 && v[2] < .65 && v[3] > .1;
+}
+
+static CALayer *ThumbnailBadge(CALayer *text, id node, BOOL live) {
     CALayer *badge = nil;
+    NSString *uri = YTKACEElementsTemplateURI(node).lowercaseString;
+    BOOL status = [uri containsString:@"time_status"] || [uri containsString:@"thumbnail_badge"] ||
+                  [uri containsString:@"thumbnail_overlay"];
     CALayer *part = text;
     for (int depth = 0; part && depth < 12; ++depth, part = part.superlayer) {
         CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
         UIView *view = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
         NSString *key = view.accessibilityIdentifier.lowercaseString;
         if ([key containsString:@"player_overlay"] || [key containsString:@"reel_"]) return nil;
-        if (w >= 18 && w <= 124 && h >= 9 && h <= 40 &&
+        if ([key containsString:@"avatar"] || [key containsString:@"channel_icon"]) return nil;
+        if (w >= 16 && w <= 136 && h >= 9 && h <= 42 &&
             (part != text || part.backgroundColor || part.cornerRadius > 0) &&
-            (!badge || !badge.cornerRadius || part.cornerRadius)) badge = part;
+            (!badge || (live && LiveSurface(part)) ||
+             (!(live && LiveSurface(badge)) && (!badge.cornerRadius || part.cornerRadius ||
+             (live && w > badge.bounds.size.width + 8))))) badge = part;
         if (!badge) continue;
         if ([key containsString:@"time_status"]) return badge;
-        if (w < 76 || h < 44 || w < h * 1.18 || w > h * 2.6) continue;
+        if (w < 72 || h < 40 || part == badge) continue;
         CGRect r = [badge convertRect:badge.bounds toLayer:part];
         CGFloat dx = CGRectGetMaxX(part.bounds) - CGRectGetMaxX(r);
         CGFloat dy = CGRectGetMaxY(part.bounds) - CGRectGetMaxY(r);
-        if (dx >= -1 && dx <= 24 && dy >= -1 && dy <= 24) return badge;
+        BOOL wide = w >= h * 1.15 && w <= h * 2.7;
+        BOOL media = [key containsString:@"thumbnail"] || status ||
+                      [NSStringFromClass(view.class).lowercaseString containsString:@"thumbnail"];
+        if (dx >= -2 && dx <= 26 && dy >= -2 && dy <= 26 && (wide || media)) return badge;
+        // Some feed cards attach the overlay directly to the whole cell.
+        CGFloat videoBottom = CGRectGetMinY(part.bounds) + w * 9.0 / 16.0;
+        CGFloat inset = videoBottom - CGRectGetMaxY(r);
+        if (w >= 150 && dx >= -2 && dx <= 28 && inset >= -4 && inset <= 24 &&
+            h >= w * .55 && h <= w * 1.7) return badge;
+        if ([view isKindOfClass:UICollectionViewCell.class]) break;
     }
     return nil;
 }
@@ -916,19 +978,35 @@ static void RemoveBadgeEffects(CALayer *layer, CALayer *text, CALayer *badge,
     }
 }
 
+static void QueueBadge(id node);
+
 static void ApplyDuration(id node, CALayer *text, NSString *string) {
     NSHashTable<CALayer *> *targets = objc_getAssociatedObject(node, &durationTarget);
     CALayer *old = targets.anyObject;
-    NSString *label = [string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    BOOL live = [label isEqualToString:@"ライブ"] || [label.uppercaseString isEqualToString:@"LIVE"];
+    NSString *label = BadgeLabel(string);
+    BOOL live = BadgeLive(label);
     BOOL match = text && (live || DurationString(label)) && YTKACEMasterEnabled();
-    CALayer *badge = match ? ThumbnailBadge(text) : nil;
-    static unsigned int samples[2];
-    if (match && samples[badge ? 1 : 0] < 10 && (!badge || badge != old)) {
-        ++samples[badge ? 1 : 0];
-        YTKACEDebugLog(@"thumb-badge", @"live=%d text=%@ badge=%@ size=%@",
-            live, NSStringFromClass([node class]), NSStringFromClass(badge.class),
-            NSStringFromCGSize(badge.bounds.size));
+    if (match) {
+        LinkBadge(node, text);
+        if (!objc_getAssociatedObject(node, &badgeLinked)) {
+            objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            QueueBadge(node);
+        }
+    } else {
+        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CALayer *badge = match ? ThumbnailBadge(text, node, live) : nil;
+    static unsigned int samples[4];
+    unsigned int index = (live ? 2 : 0) + (badge ? 1 : 0);
+    if (match && YTKACEDebugLogsEnabled() && samples[index] < 16 && (!badge || badge != old)) {
+        ++samples[index];
+        NSMutableString *trail = [NSMutableString string];
+        CALayer *p = text;
+        for (int i = 0; p && i < 9; i++, p = p.superlayer)
+            [trail appendFormat:@" %@:%@%@",
+                NSStringFromClass([p.delegate class]) ?: NSStringFromClass(p.class),
+                NSStringFromCGRect(p.frame), p == badge ? @"*" : @""];
+        YTKACEDebugLog(@"thumb-badge", @"live=%d found=%d layers=%@", live, badge != nil, trail);
     }
     if (!old && !badge) return;
     [CATransaction begin];
@@ -939,7 +1017,11 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
     }
     if (badge) {
         UIColor *fill = live ? [UIColor colorWithRed:0.902 green:0 blue:0.137 alpha:1]
-                             : [UIColor colorWithWhite:0 alpha:0.40];
+                             : [UIColor colorWithWhite:0 alpha:0.50];
+        if (!live && badge.opaque) {
+            objc_setAssociatedObject(badge, &badgeOpaque, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            badge.opaque = NO;
+        }
         if (!targets) {
             targets = [NSHashTable weakObjectsHashTable];
             objc_setAssociatedObject(node, &durationTarget, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -963,10 +1045,76 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
     [CATransaction commit];
 }
 
+static void RefreshBadgeNode(id node, CALayer *ancestor) {
+    if (!node || !NSThread.isMainThread) return;
+    SEL loaded = NSSelectorFromString(@"isNodeLoaded");
+    if ([node respondsToSelector:loaded] && !((BOOL (*)(id, SEL))objc_msgSend)(node, loaded)) return;
+    CALayer *layer = YTKACEElementsValue(node, @"layer");
+    if (!layer.superlayer) return;
+    if (ancestor) {
+        CALayer *p = layer;
+        while (p && p != ancestor) p = p.superlayer;
+        if (!p) return;
+    }
+    id value = YTKACEElementsValue(node, @"attributedText");
+    NSString *raw = [value isKindOfClass:NSAttributedString.class] ? [value string] : nil;
+    if (!raw && [node isKindOfClass:UILabel.class]) raw = ((UILabel *)node).text;
+    if (raw.length <= 14 || objc_getAssociatedObject(node, &durationTarget))
+        ApplyDuration(node, layer, raw);
+}
+
+static void QueueBadge(id node) {
+    if (objc_getAssociatedObject(node, &badgePending)) return;
+    objc_setAssociatedObject(node, &badgePending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id weakNode = node;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id target = weakNode;
+        if (!target) return;
+        objc_setAssociatedObject(target, &badgePending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (objc_getAssociatedObject(target, &badgeLinked)) RefreshBadgeNode(target, nil);
+    });
+}
+
+void YTKACEBadgeImageChanged(id node) {
+    if (!NSThread.isMainThread) {
+        __weak id weakImage = node;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (weakImage) YTKACEBadgeImageChanged(weakImage); });
+        return;
+    }
+    SEL loaded = NSSelectorFromString(@"isNodeLoaded");
+    if (![node respondsToSelector:loaded] || !((BOOL (*)(id, SEL))objc_msgSend)(node, loaded)) return;
+    CALayer *layer = YTKACEElementsValue(node, @"layer");
+    if (layer.bounds.size.width < 72 || layer.bounds.size.height < 40) return;
+    NSMutableSet *seen = nil;
+    CALayer *p = layer;
+    for (int i = 0; p && i < 8; i++, p = p.superlayer) {
+        if ([p.delegate isKindOfClass:UIScrollView.class]) break;
+        NSHashTable *nodes = objc_getAssociatedObject(p, &badgeNodes);
+        for (id target in nodes.allObjects) {
+            if (!objc_getAssociatedObject(target, &badgeLinked) || [seen containsObject:target]) continue;
+            if (!seen) seen = [NSMutableSet set];
+            [seen addObject:target];
+            RefreshBadgeNode(target, p);
+            QueueBadge(target);
+        }
+        if ([p.delegate isKindOfClass:UICollectionViewCell.class]) break;
+    }
+}
+
+static IMP originalBadgeVisible, originalBadgeLayout;
+static void BadgeVisible(id node, SEL cmd) {
+    ((void (*)(id, SEL))originalBadgeVisible)(node, cmd);
+    RefreshBadgeNode(node, nil);
+}
+static void BadgeLayout(id node, SEL cmd) {
+    ((void (*)(id, SEL))originalBadgeLayout)(node, cmd);
+    RefreshBadgeNode(node, nil);
+}
+
 static void RefreshVideoText(id node, CALayer *layer) {
     id value = YTKACEElementsValue(node, @"attributedText");
     NSAttributedString *text = [value isKindOfClass:NSAttributedString.class] ? value : nil;
-    if (text.length <= 9 || objc_getAssociatedObject(node, &durationTarget))
+    if (text.length <= 14 || objc_getAssociatedObject(node, &durationTarget))
         ApplyDuration(node, layer, text.string);
     if (!text.length || ![node respondsToSelector:@selector(setAttributedText:)]) return;
     UIFont *font = [text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
@@ -1048,7 +1196,7 @@ static void EnterVideoText(id node, SEL cmd) {
 }
 
 static void ExitVideoText(id node, SEL cmd) {
-    if (NSThread.isMainThread && objc_getAssociatedObject(node, &durationTarget))
+    if (NSThread.isMainThread && objc_getAssociatedObject(node, &badgeLinked))
         ApplyDuration(node, nil, nil);
     ((void (*)(id, SEL))originalTextExit)(node, cmd);
 }
@@ -1924,6 +2072,8 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
     YTKACEInstallInstanceHook(@"YTEngagementPanelViewControllerManager",
                               @"createNavigationControllerWithRootShowCommand:parentResponder:delegate:",
                               (IMP)YTKACECreatePanelNavigation, &OriginalCreatePanelNavigation);
+    YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterVisibleState", (IMP)BadgeVisible, &originalBadgeVisible);
+    YTKACEInstallInstanceHook(@"ELMTextNode", @"layoutDidFinish", (IMP)BadgeLayout, &originalBadgeLayout);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterHierarchy", (IMP)EnterVideoText, &originalTextEntry);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didExitHierarchy", (IMP)ExitVideoText, &originalTextExit);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"__setNodeController:",

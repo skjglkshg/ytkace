@@ -730,11 +730,13 @@ static void YTKACEThumbBarApply(id node) {
 
 }
 
+extern void YTKACEBadgeImageChanged(id node);
 static void YTKACEThumbBarLayout(id node, SEL selector) {
     if (OriginalThumbBarLayout != NULL) {
         ((void (*)(id, SEL))OriginalThumbBarLayout)(node, selector);
     }
     YTKACEThumbBarApply(node);
+    YTKACEBadgeImageChanged(node);
 }
 
 static IMP OriginalThumbVisible;
@@ -745,6 +747,7 @@ static void YTKACEThumbDisplayWillStart(id node, SEL selector) {
         ((void (*)(id, SEL))OriginalThumbDisplayWillStart)(node, selector);
     }
     YTKACEThumbBarApply(node);
+    YTKACEBadgeImageChanged(node);
 }
 
 static void YTKACEThumbDidEnterVisible(id node, SEL selector) {
@@ -752,6 +755,7 @@ static void YTKACEThumbDidEnterVisible(id node, SEL selector) {
         ((void (*)(id, SEL))OriginalThumbVisible)(node, selector);
     }
     YTKACEThumbBarApply(node);
+    YTKACEBadgeImageChanged(node);
 }
 
 static void YTKACEThumbContainerLayout(id node, SEL selector) {
@@ -949,6 +953,7 @@ static void YTKACEThumbSetImage(id node, SEL selector, UIImage *image) {
     if (OriginalThumbSetImage != NULL) {
         ((void (*)(id, SEL, id))OriginalThumbSetImage)(node, selector, use);
     }
+    if (image) YTKACEBadgeImageChanged(node);
 }
 
 static IMP OriginalGridCellLayout;

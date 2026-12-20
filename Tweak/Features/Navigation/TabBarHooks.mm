@@ -3770,6 +3770,35 @@ static NSString *BadgeColor(CGColorRef value) {
     return value ? YTKACEColorText([UIColor colorWithCGColor:value]) : @"-";
 }
 
+// Only sample the small indicator, never the screen or the rest of the tab.
+static NSString *IndicatorPixels(CALayer *layer) {
+    CGSize size = layer.bounds.size;
+    if (size.width <= 0 || size.height <= 0 || size.width > 24 || size.height > 24) return @"-";
+    static BOOL sampling;
+    if (sampling || !NSThread.isMainThread) return @"-";
+    unsigned char pixels[32 * 32 * 4] = {};
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, 32, 32, 8, 128, rgb,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(rgb);
+    if (!context) return @"-";
+    CGContextScaleCTM(context, 32 / size.width, 32 / size.height);
+    CGContextTranslateCTM(context, -layer.bounds.origin.x, -layer.bounds.origin.y);
+    sampling = YES;
+    [layer renderInContext:context];
+    sampling = NO;
+    CGContextRelease(context);
+    unsigned red = 0, green = 0, other = 0;
+    for (int i = 0; i < 32 * 32; ++i) {
+        const unsigned char *p = pixels + 4 * i;
+        if (p[3] < 48) continue;
+        if (p[0] > p[1] + 32 && p[0] > p[2] + 32) ++red;
+        else if (p[1] > p[0] + 32 && p[1] > p[2] + 32) ++green;
+        else ++other;
+    }
+    return [NSString stringWithFormat:@"red:%u green:%u other:%u", red, green, other];
+}
+
 static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutableString *result) {
     if (!layer || depth > 9 || --*budget < 0 || result.length > 1400) return;
     CGFloat width = layer.bounds.size.width, height = layer.bounds.size.height;
@@ -3786,6 +3815,10 @@ static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutable
         }
         if ([layer.delegate isKindOfClass:UIView.class])
             [result appendFormat:@" tint=%@", YTKACEColorText(((UIView *)layer.delegate).tintColor)];
+        if ([kind containsString:@"PivotBarIndicator"]) {
+            [result appendFormat:@" contents=%d children=%lu pixels=%@", layer.contents != nil,
+                (unsigned long)layer.sublayers.count, IndicatorPixels(layer)];
+        }
         [result appendString:@"]"];
     }
     for (CALayer *child in layer.sublayers) {
