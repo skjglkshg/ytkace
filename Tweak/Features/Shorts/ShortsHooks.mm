@@ -73,10 +73,22 @@ static BOOL IsRemixButton(UIView *view) {
            YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.RemixHidden");
 }
 
+static UIView *RailHost(UIView *view) {
+    for (UIView *p = view; p; p = p.superview) {
+        if ([p isKindOfClass:NSClassFromString(@"YTReelWatchPlaybackOverlayView")] ||
+            [p isKindOfClass:NSClassFromString(@"YTReelContainerView")]) return p;
+    }
+    return nil;
+}
+
+static void ArrangeRail(UIView *root);
+
 void YTKACEUpdateRemixButton(UIView *view) {
     if (IsRemixButton(view)) {
-        if (!objc_getAssociatedObject(view, &remixOwned))
+        if (!objc_getAssociatedObject(view, &remixOwned)) {
+            [RailHost(view) setNeedsLayout];
             objc_setAssociatedObject(view, &remixOwned, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         YTKACESetShortsHidden(view, YES);
     } else if (objc_getAssociatedObject(view, &remixOwned)) {
         objc_setAssociatedObject(view, &remixOwned, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -97,7 +109,10 @@ static void UpdateRemixTree(UIView *view) {
 
 static void ReelElementMove(UIView *view, SEL cmd) {
     ((void (*)(id, SEL))originalElementMove)(view, cmd);
-    if (view.window) UpdateRemixTree(view);
+    if (view.window) {
+        UpdateRemixTree(view);
+        ArrangeRail(RailHost(view));
+    }
 }
 
 static BOOL YTKACEAnyShortsActionHidden(void) {
@@ -228,7 +243,7 @@ static BOOL YTKACEIsShortsActionView(UIView *view, UIView *root,
                                      const YTKACERailMetrics *metrics) {
     NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
     if (identifier.length != 0) {
-        return YTKACEIsShortsActionIdentifier(identifier);
+        return YTKACEIsShortsActionIdentifier(identifier) || IsRemixButton(view);
     }
     return YTKACEShortsIsSaveButton(view, root, metrics);
 }
@@ -349,12 +364,19 @@ static UIView *YTKACECurrentShortsPlaybackOverlay(UIView *root) {
 }
 
 static void YTKACECompactShortsRail(UIView *root) {
-    if (!YTKACEAnyShortsActionHidden()) return;
+    BOOL compact = YTKACEAnyShortsActionHidden();
     NSMutableArray<UIView *> *actions = [NSMutableArray array];
     YTKACECollectShortsActions(root, root, YES, actions);
     for (UIView *action in actions) {
         NSValue *baselineValue = objc_getAssociatedObject(
             action, YTKACEShortsRailTransformAssociation);
+        if (!compact) {
+            if (baselineValue) {
+                action.transform = baselineValue.CGAffineTransformValue;
+                objc_setAssociatedObject(action, YTKACEShortsRailTransformAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            continue;
+        }
         if (baselineValue == nil) {
             baselineValue = [NSValue valueWithCGAffineTransform:action.transform];
             objc_setAssociatedObject(action,
@@ -363,6 +385,7 @@ static void YTKACECompactShortsRail(UIView *root) {
         }
         action.transform = baselineValue.CGAffineTransformValue;
     }
+    if (!compact) return;
     for (UIView *action in actions) {
         NSValue *baselineValue = objc_getAssociatedObject(
             action, YTKACEShortsRailTransformAssociation);
@@ -371,7 +394,9 @@ static void YTKACECompactShortsRail(UIView *root) {
             CGFloat actionY = CGRectGetMinY(
                 [action convertRect:action.bounds toView:root]);
             for (UIView *candidate in actions) {
-                if (!candidate.hidden) continue;
+                if (!candidate.hidden || RailHost(candidate) != RailHost(action)) continue;
+                if (!objc_getAssociatedObject(candidate, YTKACEShortsHiddenAssociation) &&
+                    !objc_getAssociatedObject(candidate, &remixOwned)) continue;
                 CGFloat hiddenY = CGRectGetMinY(
                     [candidate convertRect:candidate.bounds toView:root]);
                 if (hiddenY > actionY) {
@@ -382,6 +407,18 @@ static void YTKACECompactShortsRail(UIView *root) {
         action.transform = CGAffineTransformTranslate(
             baselineValue.CGAffineTransformValue, 0.0, offset);
     }
+}
+
+static void ArrangeRail(UIView *root) {
+    if (!root || !root.window || root.bounds.size.width < 120) return;
+    static BOOL arranging;
+    if (arranging) return;
+    arranging = YES;
+    [UIView performWithoutAnimation:^{
+        YTKACEApplyShortsActionVisibility(root);
+        YTKACECompactShortsRail(root);
+    }];
+    arranging = NO;
 }
 
 static void YTKACEPositionShortsDownload(UIView *host,
@@ -818,7 +855,10 @@ static IMP OriginalReelElementLayout;
 
 static void YTKACEReelElementLayout(UIView *receiver, SEL selector) {
     if (OriginalReelElementLayout != NULL) ((void (*)(id, SEL))OriginalReelElementLayout)(receiver, selector);
-    if (receiver.window) UpdateRemixTree(receiver);
+    if (receiver.window) {
+        UpdateRemixTree(receiver);
+        ArrangeRail(RailHost(receiver));
+    }
     if (!YTKACEShortsNewFullscreenActive() || receiver.alpha <= 0.01 || receiver.window == nil) return;
     Class containerClass = NSClassFromString(@"YTReelContainerView");
     UIView *container = receiver.superview;
@@ -849,10 +889,7 @@ static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
     if ([receiver isKindOfClass:NSClassFromString(@"YTReelContainerView")]) {
         YTKACEConfigureReelProgress(receiver);
     }
-    if (showDownload) {
-        YTKACEApplyShortsActionVisibility(receiver);
-        YTKACECompactShortsRail(receiver);
-    }
+    if (showDownload || RailHost(receiver) == receiver) ArrangeRail(receiver);
     BOOL visibleHost = receiver.window != nil && !receiver.hidden &&
         receiver.alpha > 0.05 && CGRectGetWidth(receiver.bounds) > 200.0 &&
         CGRectGetHeight(receiver.bounds) > 300.0;

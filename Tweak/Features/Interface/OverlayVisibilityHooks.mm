@@ -855,69 +855,111 @@ static BOOL DurationString(NSString *text) {
     return [clock firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
 }
 
-static char durationOriginal, durationTarget;
+static char durationOriginal, durationTarget, durationEffects, durationApplied;
 
 static void RestoreDuration(CALayer *badge) {
-    UIColor *saved = objc_getAssociatedObject(badge, &durationOriginal);
+    id saved = objc_getAssociatedObject(badge, &durationOriginal);
     if (!saved) return;
-    CGColorRef current = badge.backgroundColor;
-    if (current && CGColorEqualToColor(current, [UIColor colorWithWhite:0 alpha:0.40].CGColor)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        badge.backgroundColor = saved.CGColor;
-        [CATransaction commit];
-    }
+    UIColor *applied = objc_getAssociatedObject(badge, &durationApplied);
+    if (badge.backgroundColor && CGColorEqualToColor(badge.backgroundColor, applied.CGColor))
+        badge.backgroundColor = saved == NSNull.null ? NULL : [(UIColor *)saved CGColor];
+    NSHashTable *effects = objc_getAssociatedObject(badge, &durationEffects);
+    for (CALayer *effect in effects) effect.hidden = NO;
+    [effects removeAllObjects];
     objc_setAssociatedObject(badge, &durationOriginal, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(badge, &durationApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// Keep the label, corner radius and progress bar intact. The bottom-right
-// position is relative to the thumbnail, not the screen (also works on iPad).
 static CALayer *ThumbnailBadge(CALayer *text) {
     CALayer *badge = nil;
     CALayer *part = text;
-    for (int depth = 0; part && depth < 9; ++depth, part = part.superlayer) {
+    for (int depth = 0; part && depth < 12; ++depth, part = part.superlayer) {
         CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
         UIView *view = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
         NSString *key = view.accessibilityIdentifier.lowercaseString;
-        if ([key containsString:@"live_badge"] || [key containsString:@"player_overlay"] ||
-            [key containsString:@"reel_"]) return nil;
-        if (!badge && w >= 20 && w <= 112 && h >= 10 && h <= 40 &&
-            part.backgroundColor && CGColorGetAlpha(part.backgroundColor) > 0.01) {
-            badge = part;
-        }
+        if ([key containsString:@"player_overlay"] || [key containsString:@"reel_"]) return nil;
+        if (w >= 18 && w <= 124 && h >= 9 && h <= 40 &&
+            (part != text || part.backgroundColor || part.cornerRadius > 0) &&
+            (!badge || !badge.cornerRadius || part.cornerRadius)) badge = part;
         if (!badge) continue;
-        if ([key containsString:@"thumbnail"] || [key containsString:@"time_status"] ||
-            [NSStringFromClass(view.class).lowercaseString containsString:@"thumbnail"]) return badge;
-        if (w < 80 || h < 48 || w < h * 1.25 || w > h * 2.4) continue;
+        if ([key containsString:@"time_status"]) return badge;
+        if (w < 76 || h < 44 || w < h * 1.18 || w > h * 2.6) continue;
         CGRect r = [badge convertRect:badge.bounds toLayer:part];
         CGFloat dx = CGRectGetMaxX(part.bounds) - CGRectGetMaxX(r);
         CGFloat dy = CGRectGetMaxY(part.bounds) - CGRectGetMaxY(r);
-        if (dx >= -1 && dx <= 20 && dy >= -1 && dy <= 20) return badge;
+        if (dx >= -1 && dx <= 24 && dy >= -1 && dy <= 24) return badge;
     }
     return nil;
+}
+
+// Walk only the badge. Never hide the path to the text or a small live glyph.
+static void RemoveBadgeEffects(CALayer *layer, CALayer *text, CALayer *badge,
+                               NSHashTable *effects, int depth) {
+    if (!depth || layer == text) return;
+    for (CALayer *child in layer.sublayers) {
+        BOOL path = NO;
+        for (CALayer *p = text; p && p != layer; p = p.superlayer)
+            if (p == child) { path = YES; break; }
+        BOOL covers = child.bounds.size.width >= badge.bounds.size.width * .78 &&
+                      child.bounds.size.height >= badge.bounds.size.height * .72;
+        BOOL backdrop = [child.delegate isKindOfClass:UIVisualEffectView.class] ||
+            [child isKindOfClass:CAGradientLayer.class] ||
+            [NSStringFromClass(child.class) containsString:@"Backdrop"] ||
+            (!child.sublayers.count && (child.backgroundColor || child.contents ||
+                                       [child isKindOfClass:CAShapeLayer.class]));
+        if (!path && covers && backdrop && !child.hidden) {
+            [effects addObject:child];
+            child.hidden = YES;
+        } else if (!child.hidden) {
+            RemoveBadgeEffects(child, text, badge, effects, depth - 1);
+        }
+    }
 }
 
 static void ApplyDuration(id node, CALayer *text, NSString *string) {
     NSHashTable<CALayer *> *targets = objc_getAssociatedObject(node, &durationTarget);
     CALayer *old = targets.anyObject;
-    CALayer *badge = text && DurationString(string) && YTKACEMasterEnabled() ? ThumbnailBadge(text) : nil;
+    NSString *label = [string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL live = [label isEqualToString:@"ライブ"] || [label.uppercaseString isEqualToString:@"LIVE"];
+    BOOL match = text && (live || DurationString(label)) && YTKACEMasterEnabled();
+    CALayer *badge = match ? ThumbnailBadge(text) : nil;
+    static unsigned int samples[2];
+    if (match && samples[badge ? 1 : 0] < 10 && (!badge || badge != old)) {
+        ++samples[badge ? 1 : 0];
+        YTKACEDebugLog(@"thumb-badge", @"live=%d text=%@ badge=%@ size=%@",
+            live, NSStringFromClass([node class]), NSStringFromClass(badge.class),
+            NSStringFromCGSize(badge.bounds.size));
+    }
+    if (!old && !badge) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if (old && old != badge) {
         RestoreDuration(old);
         [targets removeAllObjects];
     }
-    if (!badge) return;
-    UIColor *black = [UIColor colorWithWhite:0 alpha:0.40];
-    if (CGColorEqualToColor(badge.backgroundColor, black.CGColor)) return;
-    objc_setAssociatedObject(badge, &durationOriginal, [UIColor colorWithCGColor:badge.backgroundColor],
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!targets) {
-        targets = [NSHashTable weakObjectsHashTable];
-        objc_setAssociatedObject(node, &durationTarget, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (badge) {
+        UIColor *fill = live ? [UIColor colorWithRed:0.902 green:0 blue:0.137 alpha:1]
+                             : [UIColor colorWithWhite:0 alpha:0.40];
+        if (!targets) {
+            targets = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(node, &durationTarget, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (badge != old) [targets addObject:badge];
+        NSHashTable *effects = objc_getAssociatedObject(badge, &durationEffects);
+        if (!effects) {
+            effects = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(badge, &durationEffects, effects, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        RemoveBadgeEffects(badge, text, badge, effects, 4);
+        UIColor *previous = objc_getAssociatedObject(badge, &durationApplied);
+        CGColorRef bg = badge.backgroundColor;
+        if (!previous || !bg || !CGColorEqualToColor(bg, previous.CGColor)) {
+            id original = bg ? (id)[UIColor colorWithCGColor:bg] : (id)NSNull.null;
+            objc_setAssociatedObject(badge, &durationOriginal, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!bg || !CGColorEqualToColor(bg, fill.CGColor)) badge.backgroundColor = fill.CGColor;
+        objc_setAssociatedObject(badge, &durationApplied, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [targets addObject:badge];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    badge.backgroundColor = black.CGColor;
     [CATransaction commit];
 }
 
@@ -949,7 +991,14 @@ static void RefreshVideoText(id node, CALayer *layer) {
 
 void YTKACEUpdateVideoText(UIView *view) {
     id node = YTKACEElementsValue(view, @"asyncdisplaykit_node");
-    if ([node isKindOfClass:NSClassFromString(@"ELMTextNode")]) RefreshVideoText(node, view.layer);
+    if ([node isKindOfClass:NSClassFromString(@"ELMTextNode")]) {
+        RefreshVideoText(node, view.layer);
+    } else if (view.bounds.size.width <= 124 && view.bounds.size.height <= 42) {
+        for (UIView *child in view.subviews) {
+            if ([child isKindOfClass:UILabel.class])
+                ApplyDuration(child, child.layer, ((UILabel *)child).text);
+        }
+    }
 }
 
 // The optimistic title can precede the Elements metadata controller. Only
@@ -990,12 +1039,12 @@ void YTKACERefreshInitialTitle(UIView *wrapper) {
 
 static IMP originalTextEntry, originalTextExit;
 static void EnterVideoText(id node, SEL cmd) {
+    ((void (*)(id, SEL))originalTextEntry)(node, cmd);
     // ASDisplayNode also supports layer-backed text without a UIView.
     if (NSThread.isMainThread) {
         id layer = YTKACEElementsValue(node, @"layer");
         if ([layer isKindOfClass:CALayer.class]) RefreshVideoText(node, layer);
     }
-    ((void (*)(id, SEL))originalTextEntry)(node, cmd);
 }
 
 static void ExitVideoText(id node, SEL cmd) {

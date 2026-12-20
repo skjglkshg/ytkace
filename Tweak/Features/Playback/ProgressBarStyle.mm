@@ -178,7 +178,7 @@ UIImage *YTKACEProgressFillImage(CGFloat width, CGFloat height) {
         end = YTKACEStoredColor(YTKACEProgressGradientColorKey, start);
     } else {
         start = [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:1.0];
-        end = [UIColor colorWithRed:1.0 green:0.29 blue:0.16 alpha:1.0];
+        end = YTKACEMasterEnabled() ? start : [UIColor colorWithRed:1.0 green:0.29 blue:0.16 alpha:1.0];
     }
     NSString *key = [NSString stringWithFormat:@"fill|%.0f|%.0f|%ld|%@|%@",
                      size.width, size.height, (long)style, start, end];
@@ -424,10 +424,22 @@ static BOOL YTKACEDrawGradientInRect(id receiver, CGRect rect) {
     return YES;
 }
 
+static BOOL NativeRed(CGColorRef color) {
+    if (!color || CGColorGetNumberOfComponents(color) != 4) return NO;
+    const CGFloat *v = CGColorGetComponents(color);
+    return v && v[0] > .85 && v[1] < .26 && v[2] < .66 && v[3] > .9;
+}
+
+static UIColor *TrackRed(void) {
+    return [UIColor colorWithRed:1 green:0 blue:.2 alpha:1];
+}
+
 static void YTKACEDrawProgressRectWithColor(id receiver, SEL selector,
                                             CGRect rect, id color) {
     if (YTKACEDrawGradientInRect(receiver, rect)) return;
     id replacement = YTKACEProgressStyle() != 0 ? YTKACEMainColor() : color;
+    if (!YTKACEProgressStyle() && [color isKindOfClass:UIColor.class] &&
+        NativeRed([(UIColor *)color CGColor]) && YTKACEMasterEnabled()) replacement = TrackRed();
     if (OriginalDrawProgressRectWithColor != NULL) {
         ((void (*)(id, SEL, CGRect, id))OriginalDrawProgressRectWithColor)(
             receiver, selector, rect, replacement);
@@ -533,7 +545,7 @@ void YTKACEStyleProgressLayer(CALayer *layer, CGFloat trackWidth) {
 }
 
 void YTKACEApplyProgressStyleToBar(UIView *bar) {
-    if (YTKACEProgressStyle() == 0 || ![bar isKindOfClass:UIView.class]) return;
+    if (![bar isKindOfClass:UIView.class] || (!YTKACEProgressStyle() && !YTKACEMasterEnabled())) return;
     UIView *progress = YTKACEFindProgressView(bar, 0);
     if (progress == nil) return;
 
@@ -542,6 +554,7 @@ void YTKACEApplyProgressStyleToBar(UIView *bar) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(progress, brand, NO);
     }
 
+    if (!YTKACEProgressStyle()) return; // Keep the native quiet/scrubbing colors.
     UIColor *color = YTKACEMainColor();
     CGFloat width = CGRectGetWidth(bar.bounds);
     CGFloat height = MAX(CGRectGetHeight(progress.bounds), 2.0);
@@ -608,7 +621,7 @@ static UIImage *YTKACEThumbBarImage(CGFloat width, CGFloat height,
         YTKACEStripCache[sliceKey] = slice;
         return slice;
     }
-    UIColor *main = YTKACEMainColor();
+    UIColor *main = YTKACEProgressStyle() ? YTKACEMainColor() : TrackRed();
     NSString *key = [NSString stringWithFormat:@"solid|%.0f|%.0f|%@",
                      width, height, main];
     UIImage *cached = YTKACEStripCache[key];
@@ -632,8 +645,10 @@ static UIImage *YTKACEThumbBarImage(CGFloat width, CGFloat height,
     return image;
 }
 
+static BOOL YTKACECGImageIsRed(CGImageRef bitmap);
+
 static void YTKACEThumbBarApply(id node) {
-    if (YTKACEProgressStyle() == 0) return;
+    if (!YTKACEProgressStyle() && !YTKACEMasterEnabled()) return;
 
     CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(
         node, NSSelectorFromString(@"bounds"));
@@ -651,6 +666,14 @@ static void YTKACEThumbBarApply(id node) {
     if (![node respondsToSelector:imageSetter]) return;
     if (current == nil) return;
 
+    if (!YTKACEProgressStyle()) {
+        if (!objc_getAssociatedObject(current, YTKACEThumbGeneratedAssociation) &&
+            width >= 24 && YTKACECGImageIsRed(current.CGImage)) {
+            UIImage *solid = YTKACEThumbBarImage(width, height, width);
+            ((void (*)(id, SEL, id))objc_msgSend)(node, imageSetter, solid);
+        }
+        return;
+    }
     BOOL ours = objc_getAssociatedObject(
         current, YTKACEThumbGeneratedAssociation) != nil;
     NSNumber *appliedWidth = objc_getAssociatedObject(
@@ -936,6 +959,14 @@ static void YTKACEBrandGradientDraw(UIView *receiver, SEL selector, CGRect rect)
     CGFloat width = CGRectGetWidth(bounds);
     CGFloat height = CGRectGetHeight(bounds);
     CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context && height >= 0.5 && height <= 6 && width > 0 &&
+        !YTKACEProgressStyle() && YTKACEMasterEnabled()) {
+        CGContextSaveGState(context);
+        [TrackRed() setFill];
+        CGContextFillRect(context, bounds);
+        CGContextRestoreGState(context);
+        return;
+    }
     BOOL eligible = YTKACEProgressStyle() != 0 && context != NULL &&
                     height >= 1.0 && height <= 6.0 && width >= 4.0;
 
@@ -1004,9 +1035,59 @@ static void YTKACEGridCellLayout(UIView *receiver, SEL selector) {
                           NSStringFromClass(receiver.class));
 }
 
+// Colors may arrive before bounds. Filter only thin red-to-pink tracks.
+static IMP originalTrackColors, originalTrackLayout;
+static NSArray *TrackColors(CAGradientLayer *layer, NSArray *colors) {
+    CGSize size = layer.bounds.size;
+    if (size.height <= 0 || size.height > 10 || size.width < 2 ||
+        colors.count < 2 || colors.count > 8 || !NSThread.isMainThread) return colors;
+    CGFloat low = 1, high = 0;
+    for (id value in colors) {
+        CGColorRef color = (__bridge CGColorRef)value;
+        if (CFGetTypeID(color) != CGColorGetTypeID() || !NativeRed(color)) return colors;
+        CGFloat blue = CGColorGetComponents(color)[2];
+        low = MIN(low, blue);
+        high = MAX(high, blue);
+    }
+    if (high - low < .03 || YTKACEProgressStyle() || !YTKACEMasterEnabled()) return colors;
+    BOOL track = NO;
+    CALayer *p = layer;
+    for (int i = 0; p && i < 10; i++, p = p.superlayer) {
+        NSString *name = NSStringFromClass([p.delegate class]).lowercaseString;
+        if ([name containsString:@"progress"] || [name containsString:@"scrubber"] ||
+            [name containsString:@"playerbar"] || [name containsString:@"seekbar"] ||
+            [name containsString:@"brandgradient"] || [name containsString:@"thumbnail"]) {
+            track = YES;
+            break;
+        }
+    }
+    if (!track) return colors;
+    NSMutableArray *flat = [NSMutableArray arrayWithCapacity:colors.count];
+    for (NSUInteger i = 0; i < colors.count; ++i) [flat addObject:(__bridge id)TrackRed().CGColor];
+    return flat;
+}
+
+static void SetTrackColors(CAGradientLayer *layer, SEL cmd, NSArray *colors) {
+    ((void (*)(id, SEL, id))originalTrackColors)(layer, cmd, TrackColors(layer, colors));
+}
+
+static void LayoutTrack(CAGradientLayer *layer, SEL cmd) {
+    ((void (*)(id, SEL))originalTrackLayout)(layer, cmd);
+    NSArray *colors = layer.colors;
+    NSArray *flat = TrackColors(layer, colors);
+    if (flat != colors) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.colors = flat;
+        [CATransaction commit];
+    }
+}
+
 void YTKACEInstallProgressBarHooks(void) {
     static dispatch_once_t sweepToken;
     dispatch_once(&sweepToken, ^{
+        YTKACEInstallInstanceHook(@"CAGradientLayer", @"setColors:", (IMP)SetTrackColors, &originalTrackColors);
+        YTKACEInstallInstanceHook(@"CAGradientLayer", @"layoutSublayers", (IMP)LayoutTrack, &originalTrackLayout);
         BOOL grid = YTKACEInstallInstanceHook(@"YTGridVideoCell", @"layoutSubviews",
                                               (IMP)YTKACEGridCellLayout,
                                               &OriginalGridCellLayout);
