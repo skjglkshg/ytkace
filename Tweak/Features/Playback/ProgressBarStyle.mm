@@ -1064,6 +1064,12 @@ static void YTKACEThumbSetImage(id node, SEL selector, UIImage *image) {
 static IMP OriginalThumbDidDisplay;
 static void YTKACEThumbDidDisplay(id node, SEL selector) {
     if (OriginalThumbDidDisplay) ((void (*)(id, SEL))OriginalThumbDidDisplay)(node, selector);
+    // The last image pass can replace the backing material of a compact icon.
+    if (NSThread.isMainThread) {
+        CGSize size = LoadedThumbnailLayer(node).bounds.size;
+        if (size.width >= 9 && size.width <= 24 && size.height >= 9 && size.height <= 24)
+            YTKACEBadgeImageChanged(node);
+    }
     if (NSThread.isMainThread && !YTKACEProgressStyle()) YTKACEThumbBarApply(node);
 }
 

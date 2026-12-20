@@ -2951,6 +2951,28 @@ static NSString *YTKACEVisibleFeedName(UICollectionView *feed) {
     return name;
 }
 
+// History can be a horizontal collection nested in the library feed.
+// Only resolve the screen after finding a thumbnail-sized badge candidate.
+BOOL YTKACEIsLibraryThumbnail(CALayer *layer) {
+    for (int i = 0; layer && i < 32; ++i, layer = layer.superlayer) {
+        id owner = layer.delegate;
+        if (![owner isKindOfClass:UIView.class]) continue;
+        UIResponder *responder = owner;
+        for (int depth = 0; responder && depth < 48; ++depth, responder = responder.nextResponder) {
+            if ([responder isKindOfClass:UICollectionView.class]) {
+                NSString *name = objc_getAssociatedObject(responder, &feedNameKey);
+                if (name) return [name isEqualToString:@"library"];
+            } else if ([responder isKindOfClass:UIViewController.class]) {
+                NSString *name = YTKACEFeedName(responder);
+                if (name) return [name isEqualToString:@"library"];
+                if ([YTKACEBrowseID(responder) isEqualToString:@"FEplaylist_aggregation"]) return YES;
+            }
+        }
+        break;
+    }
+    return NO;
+}
+
 // Bounded sampling of rendered content. No images, titles or URLs are saved.
 static int YTKACEFeedImages(CALayer *layer, int *budget) {
     if (*budget <= 0 || layer.hidden || layer.opacity < 0.05f) return 0;

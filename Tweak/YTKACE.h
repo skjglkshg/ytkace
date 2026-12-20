@@ -97,6 +97,8 @@ NSInteger YTKACERealUserInterfaceIdiom(void);
 void YTKACEInstallProgressBarHooks(void);
 void YTKACEStyleProgressLayer(CALayer *layer, CGFloat trackWidth);
 void YTKACERefreshVisibleBadge(id node);
+BOOL YTKACEIsLibraryThumbnail(CALayer *layer);
+BOOL YTKACEOpeningOverlayQuality(void);
 void YTKACEApplyProgressStyleToBar(UIView *bar);
 UIImage *YTKACEProgressFillImage(CGFloat width, CGFloat height);
 UIColor *YTKACEProgressScrubberTint(void);

@@ -82,6 +82,11 @@ static NSString *YTKACECurrentQualityLabel(UIView *overlay) {
     return nil;
 }
 
+// Scope the signal to this synchronous command. Deferred presentations
+// are recognized by the menu rows, never by a timer spanning unrelated taps.
+static __thread unsigned int overlayQualityDepth;
+BOOL YTKACEOpeningOverlayQuality(void) { return overlayQualityDepth != 0; }
+
 @interface YTKACEQualityButtonTarget : NSObject
 + (instancetype)sharedTarget;
 - (void)openQuality:(UIButton *)sender;
@@ -103,7 +108,12 @@ static NSString *YTKACECurrentQualityLabel(UIView *overlay) {
     SEL open = NSSelectorFromString(@"didPressVideoQuality:");
     for (UIResponder *responder = sender; responder != nil; responder = responder.nextResponder) {
         if ([responder respondsToSelector:open]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(responder, open, sender);
+            ++overlayQualityDepth;
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(responder, open, sender);
+            } @finally {
+                --overlayQualityDepth;
+            }
             return;
         }
     }

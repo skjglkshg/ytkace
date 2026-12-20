@@ -358,6 +358,31 @@ static BOOL YTKACEMakeNativeSheet(UIViewController *sheet) {
     return NO;
 }
 
+// These two menus need the original, live row hierarchy. Account entries can
+// arrive after presentation, and the quality picker owns its dismissal state.
+typedef NS_ENUM(NSInteger, YTKACELivePanel) {
+    YTKACELivePanelNone, YTKACELivePanelAccounts, YTKACELivePanelQuality
+};
+static char livePanelKey;
+
+// Use the actual panel bounds. A full-width outer sheet can surround a
+// narrower YouTube panel; never shift the dimmer or the swipe recognizer.
+static void YTKACECenterQualityPanel(UIView *panel) {
+    UIWindow *window = panel.window;
+    UIView *host = panel.superview;
+    if (!window || !host || window.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPhone ||
+        !CGAffineTransformIsIdentity(panel.transform)) return;
+    CGRect safe = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
+    CGRect available = [host convertRect:safe fromView:window];
+    if (CGRectGetWidth(window.bounds) <= CGRectGetHeight(window.bounds)) return;
+    CGFloat width = MIN(540.0, CGRectGetWidth(available) - 24.0);
+    CGRect frame = panel.frame;
+    if (width < 280.0 || CGRectIsEmpty(frame) || CGRectGetWidth(host.bounds) < width) return;
+    frame.size.width = MIN(width, CGRectGetWidth(frame));
+    frame.origin.x = round(CGRectGetMidX(available) - frame.size.width / 2.0);
+    if (!CGRectEqualToRect(panel.frame, frame)) panel.frame = frame;
+}
+
 static void YTKACEApplySheetGlass(UIViewController *controller) {
     if (!YTKACESheetGlassEnabled() || !controller.isViewLoaded) return;
     if (YTKACEIsNativeSheet(controller)) {
@@ -382,7 +407,14 @@ static void YTKACEApplySheetGlass(UIViewController *controller) {
             }
         }
     }
+    NSInteger kind = [objc_getAssociatedObject(controller, &livePanelKey) integerValue];
+    if (!sheet && kind != YTKACELivePanelNone && controller.popoverPresentationController &&
+        controller.view.window && CGRectGetWidth(controller.view.bounds) < CGRectGetWidth(controller.view.window.bounds))
+        sheet = controller.view;
     if (sheet == nil || CGRectIsEmpty(sheet.bounds)) return;
+    if (kind == YTKACELivePanelQuality &&
+        (sheet == YTKACESheetPanel(controller) || [NSStringFromClass(sheet.class) isEqualToString:@"YTDraggableView"]))
+        YTKACECenterQualityPanel(sheet);
     YTKACEApplyPanelGlass(sheet, 24.0);
     // With glass on, YouTube lays out its contextual card (iPad speed) with extra space at the bottom.
     // Move it back to where it sits with glass off and trim the glass to the same size.
@@ -1367,6 +1399,76 @@ static void YTKACEReadHeaderTexts(id node, NSMutableArray<NSString *> *texts, NS
     for (id child in ((id (*)(id, SEL))objc_msgSend)(node, subnodes)) YTKACEReadHeaderTexts(child, texts, depth + 1);
 }
 
+static YTKACELivePanel YTKACEPanelForTitle(NSString *text, NSString **firstResolution) {
+    if (text.length == 0) return YTKACELivePanelNone;
+    static NSRegularExpression *resolution;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        resolution = [NSRegularExpression regularExpressionWithPattern:
+            @"^\\s*\\d{3,4}p\\d{0,3}(?:\\s|$)" options:NSRegularExpressionCaseInsensitive error:NULL];
+    });
+    NSString *label = text.lowercaseString;
+    if ([label containsString:@"アカウントを切り替え"] || [label containsString:@"アカウントを追加"] ||
+        [label containsString:@"アカウントを管理"] || [label containsString:@"switch account"] ||
+        [label containsString:@"add account"] || [label containsString:@"manage accounts"])
+        return YTKACELivePanelAccounts;
+    NSTextCheckingResult *match = [resolution firstMatchInString:label options:0 range:NSMakeRange(0, label.length)];
+    if (match) {
+        NSString *value = [[label substringWithRange:match.range]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ((*firstResolution) && ![value isEqualToString:(*firstResolution)]) return YTKACELivePanelQuality;
+        (*firstResolution) = value;
+    }
+    return YTKACELivePanelNone;
+}
+
+// This check runs only for the three YouTube menu controllers. Do not
+// collect or log account identities. Read the menu header and action names.
+static YTKACELivePanel YTKACELivePanelKind(UIViewController *sheet, UIView *source) {
+    NSString *sourceID = source.accessibilityIdentifier.lowercaseString;
+    if ([sourceID containsString:@"account_switch"] || [sourceID containsString:@"switch_account"] ||
+        [source.accessibilityLabel isEqualToString:@"アカウント"] ||
+        [source.accessibilityLabel isEqualToString:@"Account"]) return YTKACELivePanelAccounts;
+    NSString *firstResolution = nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:sheet.view];
+    for (NSUInteger i = 0; i < queue.count && i < 180; i++) {
+        UIView *v = queue[i];
+        NSString *name = NSStringFromClass(v.class).lowercaseString;
+        if ([name containsString:@"accountswitch"] || [name containsString:@"accountpicker"] ||
+            [name containsString:@"identitychooser"]) return YTKACELivePanelAccounts;
+        if ([name containsString:@"videoquality"]) return YTKACELivePanelQuality;
+        NSMutableArray<NSString *> *texts = [NSMutableArray array];
+        NSString *title = [v isKindOfClass:UILabel.class] ? ((UILabel *)v).text :
+            ([v isKindOfClass:UIButton.class] ? ((UIButton *)v).currentTitle : nil);
+        if (title.length) [texts addObject:title];
+        if ([v isKindOfClass:UIControl.class] && v.accessibilityLabel.length)
+            [texts addObject:v.accessibilityLabel];
+        id node = YTKACENodeForView(v);
+        if (node) YTKACEReadHeaderTexts(node, texts, 0);
+        for (NSString *text in texts) {
+            YTKACELivePanel kind = YTKACEPanelForTitle(text, &firstResolution);
+            if (kind != YTKACELivePanelNone) return kind;
+        }
+        if (!node) [queue addObjectsFromArray:v.subviews];
+    }
+    return YTKACELivePanelNone;
+}
+
+// Some controllers populate their buttons only after the presentation
+// transition. Leave the original card visible if it is now recognizable.
+static BOOL YTKACEKeepLatePanel(UIViewController *sheet, NSArray<UIAction *> *actions) {
+    NSString *firstResolution = nil;
+    for (UIAction *action in actions) {
+        YTKACELivePanel kind = YTKACEPanelForTitle(action.title, &firstResolution);
+        if (kind != YTKACELivePanelNone) {
+            objc_setAssociatedObject(sheet, &livePanelKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEApplySheetGlassLater(sheet);
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL YTKACEPresentNativeMenuForSheet(UIViewController *sheet, UIView *source) {
     UIWindow *window = source.window ?: sheet.view.window;
     // The card as drawn (the controller's view has padding around it).
@@ -1387,6 +1489,7 @@ static BOOL YTKACEPresentNativeMenuForSheet(UIViewController *sheet, UIView *sou
         weakButton.picked = YES;
         weakButton.presentCountAtPick = YTKACEPresentCount;
     });
+    if (YTKACEKeepLatePanel(sheet, (NSArray<UIAction *> *)elements)) return NO;
     // iOS hangs a menu under its button, so the (invisible) button is a strip along the
     // top of YouTube's card; iOS draws the menu 8pt above the button's bottom.
     // Line our first row up with YouTube's (iOS puts 8pt above the first row).
@@ -1989,7 +2092,7 @@ static BOOL YTKACEPresentRowSheet(UIViewController *receiver, SEL selector, UIVi
         // so a row's index points at the same row when it's pressed.
         NSArray<UIButton *> *rows = YTKACESortedRows(sheet.view, YES);
         NSArray<UIAction *> *actions = YTKACEMenuActionsForRows(sheet, rows, CGRectGetWidth(UIScreen.mainScreen.bounds) - 98.0, nil);
-        if (actions.count == 0) {
+        if (actions.count == 0 || YTKACEKeepLatePanel(sheet, actions)) {
             sheet.view.alpha = 1.0;
             container.alpha = 1.0;
             container.userInteractionEnabled = YES;
@@ -2117,20 +2220,40 @@ static void YTKACEPresentController(UIViewController *receiver, SEL selector, UI
     if (contextual == Nil) contextual = NSClassFromString(@"YTContextualSheetViewController");
     if (popover == Nil) popover = NSClassFromString(@"YTPopoverViewController");
     if (bottomSheet == Nil) bottomSheet = NSClassFromString(@"YTBottomSheetController");
+    BOOL isBottom = bottomSheet && [controller isKindOfClass:bottomSheet];
+    BOOL isPopover = popover && [controller isKindOfClass:popover];
+    BOOL isContextual = contextual && [controller isKindOfClass:contextual];
+    if ((isBottom || isPopover || isContextual) && YTKACESheetGlassEnabled()) {
+        UIView *anchor = YTKACENativeMenuPending() ? YTKACENativeMenuSource : nil;
+        if (!anchor && isPopover) anchor = controller.popoverPresentationController.sourceView;
+        if (!anchor && isContextual && [controller respondsToSelector:@selector(sourceView)])
+            anchor = ((id (*)(id, SEL))objc_msgSend)(controller, @selector(sourceView));
+        [controller loadViewIfNeeded];
+        [controller.view layoutIfNeeded];
+        YTKACELivePanel kind = YTKACEOpeningOverlayQuality() ? YTKACELivePanelQuality :
+            YTKACELivePanelKind(controller, [anchor isKindOfClass:UIView.class] ? anchor : nil);
+        objc_setAssociatedObject(controller, &livePanelKey, kind ? @(kind) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (kind != YTKACELivePanelNone) {
+            YTKACENativeMenuRequested = 0.0;
+            YTKACENativeMenuSource = nil;
+            ((void (*)(id, SEL, id, BOOL, id))OriginalPresentController)(receiver, selector, controller, animated, completion);
+            YTKACEApplySheetGlassLater(controller);
+            return;
+        }
+    }
     // iPhone (portrait): our own native sheet with YouTube's rows, so it moves and stretches like iOS's.
-    if (bottomSheet != Nil && [controller isKindOfClass:bottomSheet] && YTKACESheetGlassEnabled() &&
+    if (isBottom && YTKACESheetGlassEnabled() &&
         YTKACEPresentRowSheet(receiver, selector, controller, completion)) {
         return;
     }
-    if (bottomSheet != Nil && [controller isKindOfClass:bottomSheet] && YTKACESheetGlassEnabled() &&
+    if (isBottom && YTKACESheetGlassEnabled() &&
         YTKACEMakeNativeSheet(controller)) {
         ((void (*)(id, SEL, id, BOOL, id))OriginalPresentController)(receiver, selector, controller, animated, completion);
         // Narrow it now so the sheet rises at its final width instead of shrinking mid-way.
         YTKACENarrowNativeSheet(controller);
         return;
     }
-    BOOL isPopover = popover != Nil && [controller isKindOfClass:popover];
-    if (((contextual != Nil && [controller isKindOfClass:contextual]) || isPopover) && YTKACESheetGlassEnabled()) {
+    if ((isContextual || isPopover) && YTKACESheetGlassEnabled()) {
         // YouTube's card goes up hidden so it places itself (its spot depends on the screen,
         // the ⋯ and the tab bar) and stays alive under the menu; picking a row presses it.
         SEL sourceGetter = NSSelectorFromString(@"sourceView");
@@ -2176,6 +2299,8 @@ static void YTKACEPresentController(UIViewController *receiver, SEL selector, UI
                 BOOL built = sheet != nil && YTKACEPresentNativeMenuForSheet(sheet, source);
                 YTKACEAllowCellRows = NO;
                 if (sheet != nil && !built) {
+                    if (objc_getAssociatedObject(sheet, &livePanelKey) && [sheet respondsToSelector:overlay])
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(sheet, overlay, YES);
                     sheet.view.alpha = 1.0;
                     frame.alpha = 1.0;
                     if (isPopover) YTKACESetPopoverFrameAlpha(sheet, 1.0);

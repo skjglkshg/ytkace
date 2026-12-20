@@ -1057,34 +1057,9 @@ static void RemoveBadgeEffects(CALayer *layer, CALayer *text, CALayer *badge,
 
 static void QueueBadge(id node);
 
-static void ApplyDuration(id node, CALayer *text, NSString *string) {
+static void ApplyThumbnailFill(id node, CALayer *foreground, CALayer *badge, BOOL live) {
     NSHashTable<CALayer *> *targets = objc_getAssociatedObject(node, &durationTarget);
     CALayer *old = targets.anyObject;
-    NSString *label = BadgeLabel(string);
-    BOOL live = BadgeLive(label);
-    BOOL match = text && (live || DurationString(label)) && YTKACEMasterEnabled();
-    if (match) {
-        LinkBadge(node, text);
-        if (!objc_getAssociatedObject(node, &badgeLinked)) {
-            objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            QueueBadge(node);
-        }
-    } else {
-        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CALayer *badge = match ? ThumbnailBadge(text, node, live) : nil;
-    static unsigned int samples[4];
-    unsigned int index = (live ? 2 : 0) + (badge ? 1 : 0);
-    if (match && YTKACEDebugLogsEnabled() && samples[index] < 16 && (!badge || badge != old)) {
-        ++samples[index];
-        NSMutableString *trail = [NSMutableString string];
-        CALayer *p = text;
-        for (int i = 0; p && i < 9; i++, p = p.superlayer)
-            [trail appendFormat:@" %@:%@%@",
-                NSStringFromClass([p.delegate class]) ?: NSStringFromClass(p.class),
-                NSStringFromCGRect(p.frame), p == badge ? @"*" : @""];
-        YTKACEDebugLog(@"thumb-badge", @"live=%d found=%d layers=%@", live, badge != nil, trail);
-    }
     if (!old && !badge) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1110,8 +1085,8 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
             objc_setAssociatedObject(badge, &durationEffects, effects, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (!live) RemoveLivePlate(badge);
-        RemoveBadgeEffects(badge, text, badge, effects, 4);
-        if (live) UpdateLivePlate(badge, text, fill);
+        RemoveBadgeEffects(badge, foreground, badge, effects, 4);
+        if (live) UpdateLivePlate(badge, foreground, fill);
         UIColor *previous = objc_getAssociatedObject(badge, &durationApplied);
         CGColorRef bg = badge.backgroundColor;
         if (!previous || !bg || !CGColorEqualToColor(bg, previous.CGColor)) {
@@ -1124,6 +1099,97 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
     [CATransaction commit];
 }
 
+static void ApplyDuration(id node, CALayer *text, NSString *string) {
+    NSString *label = BadgeLabel(string);
+    BOOL live = BadgeLive(label);
+    BOOL match = text && (live || DurationString(label)) && YTKACEMasterEnabled();
+    if (match) {
+        LinkBadge(node, text);
+        if (!objc_getAssociatedObject(node, &badgeLinked)) {
+            objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            QueueBadge(node);
+        }
+    } else {
+        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CALayer *badge = match ? ThumbnailBadge(text, node, live) : nil;
+    static unsigned int samples[4];
+    unsigned int index = (live ? 2 : 0) + (badge ? 1 : 0);
+    if (match && YTKACEDebugLogsEnabled() && samples[index] < 16 &&
+        (!badge || badge != [objc_getAssociatedObject(node, &durationTarget) anyObject])) {
+        ++samples[index];
+        NSMutableString *trail = [NSMutableString string];
+        CALayer *p = text;
+        for (int i = 0; p && i < 9; i++, p = p.superlayer)
+            [trail appendFormat:@" %@:%@%@",
+                NSStringFromClass([p.delegate class]) ?: NSStringFromClass(p.class),
+                NSStringFromCGRect(p.frame), p == badge ? @"*" : @""];
+        YTKACEDebugLog(@"thumb-badge", @"live=%d found=%d layers=%@", live, badge != nil, trail);
+    }
+    ApplyThumbnailFill(node, text, badge, live);
+}
+
+// Library shelves use a single centered glyph instead of a time label.
+// Check the padded container, not the glyph or the entire thumbnail.
+static CALayer *LibraryIconBadge(id node, CALayer *icon) {
+    CGSize size = icon.bounds.size;
+    if (size.width < 9 || size.width > 24 || size.height < 9 || size.height > 24 ||
+        fabs(size.width - size.height) > 5 || !YTKACEMasterEnabled()) return nil;
+    CALayer *badge = nil;
+    BOOL library = NO;
+    CALayer *part = icon.superlayer;
+    for (int i = 0; part && i < 12; ++i, part = part.superlayer) {
+        if ([part.delegate isKindOfClass:UIScrollView.class]) break;
+        CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
+        if (w >= 20 && w <= 44 && h >= 14 && h <= 30 && w >= h * 1.12 && w <= h * 1.85) {
+            if (LiveSurface(part) || objc_getAssociatedObject(part, &livePlateKey)) return nil;
+            CGRect glyph = [icon convertRect:icon.bounds toLayer:part];
+            if (CGRectGetWidth(glyph) + 4 <= w && CGRectGetHeight(glyph) <= h + 1 &&
+                fabs(CGRectGetMidX(glyph) - CGRectGetMidX(part.bounds)) <= 2 &&
+                fabs(CGRectGetMidY(glyph) - CGRectGetMidY(part.bounds)) <= 2 &&
+                (!badge || part.cornerRadius > 0 ||
+                 (part.backgroundColor && CGColorGetAlpha(part.backgroundColor) > 0))) badge = part;
+        }
+        // Bind before the first thumbnail frame is known. The existing
+        // image callbacks then retry only icons inside that thumbnail.
+        if (badge == part && !objc_getAssociatedObject(node, &badgeLinked)) {
+            library = YTKACEIsLibraryThumbnail(part);
+            if (!library) return nil;
+            LinkBadge(node, icon);
+            objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            QueueBadge(node);
+        }
+        if (badge && w >= 72 && h >= 40) {
+            CGRect r = [badge convertRect:badge.bounds toLayer:part];
+            CGFloat dx = CGRectGetMaxX(part.bounds) - CGRectGetMaxX(r);
+            CGFloat dy = CGRectGetMaxY(part.bounds) - CGRectGetMaxY(r);
+            // A history card may include the title below its 16:9 image.
+            CGFloat inset = CGRectGetMinY(part.bounds) + w * 9.0 / 16.0 - CGRectGetMaxY(r);
+            BOOL thumbnail = w >= h * 1.35 && w <= h * 2.2 && dy >= -1 && dy <= 18;
+            BOOL card = h >= w * 0.55 && h <= w * 1.6 && inset >= -1 && inset <= 18;
+            if (dx >= -1 && dx <= 18 && (thumbnail || card))
+                return (library || YTKACEIsLibraryThumbnail(part)) ? badge : nil;
+        }
+        if ([part.delegate isKindOfClass:UICollectionViewCell.class]) break;
+    }
+    return nil;
+}
+
+static IMP originalIconExit;
+static void ExitThumbnailIcon(id node, SEL cmd) {
+    if (NSThread.isMainThread && objc_getAssociatedObject(node, &badgeLinked)) {
+        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ApplyThumbnailFill(node, nil, nil, NO);
+    }
+    ((void (*)(id, SEL))originalIconExit)(node, cmd);
+}
+
+static void RefreshThumbnailIcon(id node, CALayer *icon) {
+    CALayer *badge = icon.superlayer ? LibraryIconBadge(node, icon) : nil;
+    if (badge || objc_getAssociatedObject(node, &durationTarget))
+        ApplyThumbnailFill(node, icon, badge, NO);
+}
+
 static void RefreshBadgeNode(id node, CALayer *ancestor) {
     if (!node || !NSThread.isMainThread) return;
     SEL loaded = NSSelectorFromString(@"isNodeLoaded");
@@ -1134,6 +1200,10 @@ static void RefreshBadgeNode(id node, CALayer *ancestor) {
         CALayer *p = layer;
         while (p && p != ancestor) p = p.superlayer;
         if (!p) return;
+    }
+    if ([node isKindOfClass:NSClassFromString(@"ELMImageNode")] || [node isKindOfClass:UIImageView.class]) {
+        RefreshThumbnailIcon(node, layer);
+        return;
     }
     id value = YTKACEElementsValue(node, @"attributedText");
     NSString *raw = [value isKindOfClass:NSAttributedString.class] ? [value string] : nil;
@@ -1163,7 +1233,14 @@ void YTKACEBadgeImageChanged(id node) {
     SEL loaded = NSSelectorFromString(@"isNodeLoaded");
     if (![node respondsToSelector:loaded] || !((BOOL (*)(id, SEL))objc_msgSend)(node, loaded)) return;
     CALayer *layer = YTKACEElementsValue(node, @"layer");
-    if (layer.bounds.size.width < 72 || layer.bounds.size.height < 40) return;
+    if (layer.bounds.size.width < 72 || layer.bounds.size.height < 40) {
+        RefreshThumbnailIcon(node, layer);
+        return;
+    }
+    if (objc_getAssociatedObject(node, &badgeLinked)) {
+        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ApplyThumbnailFill(node, nil, nil, NO);
+    }
     NSMutableSet *seen = nil;
     CALayer *p = layer;
     for (int i = 0; p && i < 8; i++, p = p.superlayer) {
@@ -1220,9 +1297,13 @@ void YTKACEUpdateVideoText(UIView *view) {
     if ([node isKindOfClass:NSClassFromString(@"ELMTextNode")]) {
         RefreshVideoText(node, view.layer);
     } else if (view.bounds.size.width <= 124 && view.bounds.size.height <= 42) {
+        if ([node isKindOfClass:NSClassFromString(@"ELMImageNode")])
+            RefreshThumbnailIcon(node, view.layer);
         for (UIView *child in view.subviews) {
             if ([child isKindOfClass:UILabel.class])
                 ApplyDuration(child, child.layer, ((UILabel *)child).text);
+            else if ([child isKindOfClass:UIImageView.class] && view.bounds.size.width <= 44)
+                RefreshThumbnailIcon(child, child.layer);
         }
     }
 }
@@ -2161,6 +2242,7 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
     YTKACEInstallInstanceHook(@"ELMTextNode", @"layoutDidFinish", (IMP)BadgeLayout, &originalBadgeLayout);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didEnterHierarchy", (IMP)EnterVideoText, &originalTextEntry);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"didExitHierarchy", (IMP)ExitVideoText, &originalTextExit);
+    YTKACEInstallInstanceHook(@"ELMImageNode", @"didExitHierarchy", (IMP)ExitThumbnailIcon, &originalIconExit);
     YTKACEInstallInstanceHook(@"ELMTextNode", @"__setNodeController:",
                               (IMP)YTKACETextNodeSetNodeController,
                               &OriginalTextNodeSetNodeController);

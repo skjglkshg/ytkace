@@ -183,6 +183,78 @@ static void YTKACERefreshWatchSurfaces(void) {
     }
 }
 
+// Observe only layers owned by the compact subscriptions header or the
+// expanded player's status area. Coalesce changes onto the main queue.
+static char surfaceObserverKey;
+static void YTKACEPaintStrip(UIView *strip);
+static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
+
+@interface YTKACEOLEDSurfaceObserver : NSObject
+@property(nonatomic, weak) UIView *owner;
+@property(nonatomic, weak) UIView *statusBar;
+@property(nonatomic) BOOL watchStatus;
+@property(nonatomic) BOOL painting;
+- (void)trackLayers:(NSSet<CALayer *> *)layers;
+@end
+
+@implementation YTKACEOLEDSurfaceObserver {
+    NSHashTable<CALayer *> *_observed;
+    BOOL _queued;
+}
+
+- (void)trackLayers:(NSSet<CALayer *> *)layers {
+    if (!_observed && !layers.count) return;
+    if (!_observed) _observed = [NSHashTable weakObjectsHashTable];
+    for (CALayer *layer in _observed.allObjects) {
+        if ([layers containsObject:layer]) continue;
+        [layer removeObserver:self forKeyPath:@"backgroundColor" context:&surfaceObserverKey];
+        [layer removeObserver:self forKeyPath:@"sublayers" context:&surfaceObserverKey];
+        [layer removeObserver:self forKeyPath:@"hidden" context:&surfaceObserverKey];
+        [_observed removeObject:layer];
+    }
+    for (CALayer *layer in layers) {
+        if ([_observed containsObject:layer]) continue;
+        [layer addObserver:self forKeyPath:@"backgroundColor" options:0 context:&surfaceObserverKey];
+        [layer addObserver:self forKeyPath:@"sublayers" options:0 context:&surfaceObserverKey];
+        [layer addObserver:self forKeyPath:@"hidden" options:0 context:&surfaceObserverKey];
+        [_observed addObject:layer];
+    }
+}
+
+- (void)scheduleUpdate {
+    if (_painting || _queued || !_owner.window) return;
+    _queued = YES;
+    __weak YTKACEOLEDSurfaceObserver *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        YTKACEOLEDSurfaceObserver *observer = weakSelf;
+        if (!observer) return;
+        observer->_queued = NO;
+        UIView *owner = observer.owner;
+        if (!owner.window || objc_getAssociatedObject(owner, &surfaceObserverKey) != observer) return;
+        if (observer.watchStatus) {
+            YTKACEOLEDWatchStatusBackground(owner, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
+        } else {
+            YTKACEPaintStrip(owner);
+        }
+    });
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (context != &surfaceObserverKey) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    } else if (NSThread.isMainThread) {
+        [self scheduleUpdate];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self scheduleUpdate]; });
+    }
+}
+
+- (void)dealloc {
+    [self trackLayers:nil];
+}
+@end
+
 static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
     id controller = YTKACEOLEDObject(layerView, NSSelectorFromString(@"watchViewController"));
     UIView *watch = YTKACEOLEDObject(controller, NSSelectorFromString(@"watchView"));
@@ -193,9 +265,49 @@ static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
 static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
     BOOL black = YTKACEOLEDEmbeddedStatus(layerView);
     UIView *statusBar = YTKACEOLEDObject(layerView, NSSelectorFromString(@"statusBarView"));
+    YTKACEOLEDSurfaceObserver *observer = objc_getAssociatedObject(layerView, &surfaceObserverKey);
+    if (observer.painting) return;
+    if (black && !observer) {
+        observer = [YTKACEOLEDSurfaceObserver new];
+        observer.owner = layerView;
+        observer.watchStatus = YES;
+        objc_setAssociatedObject(layerView, &surfaceObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    observer.painting = YES;
+    UIView *previous = observer.statusBar;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (previous && previous != statusBar) {
+        YTKACEApplyOLEDBackground(previous, NO, YES);
+        YTKACEWatchEffects(layerView, previous, NO);
+    }
+    observer.statusBar = statusBar;
     YTKACEApplyOLEDBackground(statusBar, black, YES);
     YTKACEWatchEffects(layerView, statusBar, black);
-    if (!black) ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
+    if (black) {
+        // A later ambient update can write to the CALayer without changing
+        // the UIView's cached background or triggering layout.
+        CALayer *layer = statusBar.layer;
+        NSMutableSet<CALayer *> *layers = [NSMutableSet setWithObject:layerView.layer];
+        if (layer && layer != layerView.layer) {
+            [layers addObject:layer];
+            if ([layer animationForKey:@"backgroundColor"]) [layer removeAnimationForKey:@"backgroundColor"];
+            if (!layer.backgroundColor || !CGColorEqualToColor(layer.backgroundColor, UIColor.blackColor.CGColor))
+                layer.backgroundColor = UIColor.blackColor.CGColor;
+        }
+        NSHashTable<CALayer *> *lighting = objc_getAssociatedObject(layerView, &watchEffectsKey);
+        for (CALayer *effect in lighting) {
+            if (effect.superlayer == layerView.layer || effect.superlayer == layer) [layers addObject:effect];
+        }
+        [observer trackLayers:layers];
+    } else {
+        [observer trackLayers:nil];
+        objc_setAssociatedObject(layerView, &surfaceObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction commit];
+    observer.painting = NO;
+    if (!black && OriginalWatchStatusBackground)
+        ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
     objc_setAssociatedObject(layerView, &YTKACEBlackWatchStatusKey, black ? @YES : nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -204,8 +316,7 @@ static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
     YTKACETrackWatch(layerView);
     SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
-    if (OriginalWatchStatusBackground != NULL &&
-        (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey))) {
+    if (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey)) {
         YTKACEOLEDWatchStatusBackground(layerView, update);
     }
 }
@@ -789,72 +900,6 @@ void YTKACERestoreLiveChatRow(UIView *row) {
     YTKACERestoreDarkStripLayers(row);
 }
 
-// A refresh may finish after the last header layout. Observe only the wide
-// backing layers of the compact strip, including replacement renderer layers.
-static char stripObserverKey;
-static void YTKACEPaintStrip(UIView *strip);
-
-@interface YTKACEStripObserver : NSObject
-@property(nonatomic, weak) UIView *strip;
-@property(nonatomic) BOOL painting;
-- (void)trackLayers:(NSSet<CALayer *> *)layers;
-@end
-
-@implementation YTKACEStripObserver {
-    NSHashTable<CALayer *> *_observed;
-    BOOL _queued;
-}
-
-- (void)trackLayers:(NSSet<CALayer *> *)layers {
-    if (!_observed && !layers.count) return;
-    if (!_observed) _observed = [NSHashTable weakObjectsHashTable];
-    for (CALayer *layer in _observed.allObjects) {
-        if ([layers containsObject:layer]) continue;
-        [layer removeObserver:self forKeyPath:@"backgroundColor" context:&stripObserverKey];
-        [layer removeObserver:self forKeyPath:@"sublayers" context:&stripObserverKey];
-        [layer removeObserver:self forKeyPath:@"hidden" context:&stripObserverKey];
-        [_observed removeObject:layer];
-    }
-    for (CALayer *layer in layers) {
-        if ([_observed containsObject:layer]) continue;
-        [layer addObserver:self forKeyPath:@"backgroundColor" options:0 context:&stripObserverKey];
-        [layer addObserver:self forKeyPath:@"sublayers" options:0 context:&stripObserverKey];
-        [layer addObserver:self forKeyPath:@"hidden" options:0 context:&stripObserverKey];
-        [_observed addObject:layer];
-    }
-}
-
-- (void)scheduleUpdate {
-    if (_painting || _queued || !_strip.window) return;
-    _queued = YES;
-    __weak YTKACEStripObserver *weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        YTKACEStripObserver *observer = weakSelf;
-        if (!observer) return;
-        observer->_queued = NO;
-        UIView *strip = observer.strip;
-        if (strip.window && objc_getAssociatedObject(strip, &stripObserverKey) == observer) {
-            YTKACEPaintStrip(strip);
-        }
-    });
-}
-
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
-                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
-    if (context != &stripObserverKey) {
-        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
-    } else if (NSThread.isMainThread) {
-        [self scheduleUpdate];
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self scheduleUpdate]; });
-    }
-}
-
-- (void)dealloc {
-    [self trackLayers:nil];
-}
-@end
-
 // Track only compact subscription surfaces, never a whole feed or window.
 static NSHashTable<UIView *> *subscriptionStrips;
 static char stripStateKey, stripRetryKey;
@@ -875,18 +920,18 @@ static void YTKACEPaintStrip(UIView *strip) {
             objc_setAssociatedObject(strip, &stripStateKey, @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    YTKACEStripObserver *observer = objc_getAssociatedObject(strip, &stripObserverKey);
+    YTKACEOLEDSurfaceObserver *observer = objc_getAssociatedObject(strip, &surfaceObserverKey);
     if (active && !observer) {
-        observer = [YTKACEStripObserver new];
-        observer.strip = strip;
-        objc_setAssociatedObject(strip, &stripObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        observer = [YTKACEOLEDSurfaceObserver new];
+        observer.owner = strip;
+        objc_setAssociatedObject(strip, &surfaceObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (observer.painting) return;
     observer.painting = YES;
     [UIView performWithoutAnimation:^{
         if (!active) {
             [observer trackLayers:nil];
-            objc_setAssociatedObject(strip, &stripObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(strip, &surfaceObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             YTKACERestoreDarkStripLayers(strip);
         }
         YTKACEApplyOLEDBackground(strip, active, YES);
