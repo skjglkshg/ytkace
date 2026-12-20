@@ -746,9 +746,10 @@ static void YTKACERestoreDarkStripLayers(UIView *row) {
     objc_setAssociatedObject(row, &YTKACEDarkStripLayerColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void YTKACEApplyDarkStripLayers(UIView *cell, BOOL headerOnly = NO) {
+static void YTKACEApplyDarkStripLayers(UIView *cell, NSMutableSet<CALayer *> *headerLayers = nil) {
     // Layer-backed renderers can paint the surface below the UIKit view.
-    CGFloat minimumWidth = CGRectGetWidth(cell.bounds) * 0.9;
+    // The horizontally scrolling avatar list can end before the "All" button.
+    CGFloat minimumWidth = CGRectGetWidth(cell.bounds) * (headerLayers ? 0.65 : 0.9);
     if (minimumWidth <= 0.0) return;
     NSMapTable<CALayer *, UIColor *> *colors = objc_getAssociatedObject(cell, &YTKACEDarkStripLayerColorsKey);
     NSMutableArray<CALayer *> *pending = [NSMutableArray arrayWithObject:cell.layer];
@@ -756,12 +757,14 @@ static void YTKACEApplyDarkStripLayers(UIView *cell, BOOL headerOnly = NO) {
     [CATransaction setDisableActions:YES];
     for (NSUInteger i = 0; i < pending.count; i++) {
         CALayer *layer = pending[i];
-        if (layer.hidden || CGRectGetWidth(layer.bounds) < minimumWidth) continue;
-        if (headerOnly && layer != cell.layer) {
+        if (CGRectGetWidth(layer.bounds) < minimumWidth) continue;
+        if (headerLayers && layer != cell.layer) {
             // The subscriptions drawer also hosts the scrolling list mid-transition.
             if (CGRectGetHeight(layer.bounds) > CGRectGetHeight(cell.bounds) + 1.0 ||
                 [layer.delegate isKindOfClass:UICollectionViewCell.class]) continue;
+            [headerLayers addObject:layer];
         }
+        if (layer.hidden) continue;
         if (layer.sublayers.count != 0) [pending addObjectsFromArray:layer.sublayers];
 
         CGColorRef background = layer.backgroundColor;
@@ -786,11 +789,77 @@ void YTKACERestoreLiveChatRow(UIView *row) {
     YTKACERestoreDarkStripLayers(row);
 }
 
+// A refresh may finish after the last header layout. Observe only the wide
+// backing layers of the compact strip, including replacement renderer layers.
+static char stripObserverKey;
+static void YTKACEPaintStrip(UIView *strip);
+
+@interface YTKACEStripObserver : NSObject
+@property(nonatomic, weak) UIView *strip;
+@property(nonatomic) BOOL painting;
+- (void)trackLayers:(NSSet<CALayer *> *)layers;
+@end
+
+@implementation YTKACEStripObserver {
+    NSHashTable<CALayer *> *_observed;
+    BOOL _queued;
+}
+
+- (void)trackLayers:(NSSet<CALayer *> *)layers {
+    if (!_observed && !layers.count) return;
+    if (!_observed) _observed = [NSHashTable weakObjectsHashTable];
+    for (CALayer *layer in _observed.allObjects) {
+        if ([layers containsObject:layer]) continue;
+        [layer removeObserver:self forKeyPath:@"backgroundColor" context:&stripObserverKey];
+        [layer removeObserver:self forKeyPath:@"sublayers" context:&stripObserverKey];
+        [layer removeObserver:self forKeyPath:@"hidden" context:&stripObserverKey];
+        [_observed removeObject:layer];
+    }
+    for (CALayer *layer in layers) {
+        if ([_observed containsObject:layer]) continue;
+        [layer addObserver:self forKeyPath:@"backgroundColor" options:0 context:&stripObserverKey];
+        [layer addObserver:self forKeyPath:@"sublayers" options:0 context:&stripObserverKey];
+        [layer addObserver:self forKeyPath:@"hidden" options:0 context:&stripObserverKey];
+        [_observed addObject:layer];
+    }
+}
+
+- (void)scheduleUpdate {
+    if (_painting || _queued || !_strip.window) return;
+    _queued = YES;
+    __weak YTKACEStripObserver *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        YTKACEStripObserver *observer = weakSelf;
+        if (!observer) return;
+        observer->_queued = NO;
+        UIView *strip = observer.strip;
+        if (strip.window && objc_getAssociatedObject(strip, &stripObserverKey) == observer) {
+            YTKACEPaintStrip(strip);
+        }
+    });
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (context != &stripObserverKey) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    } else if (NSThread.isMainThread) {
+        [self scheduleUpdate];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self scheduleUpdate]; });
+    }
+}
+
+- (void)dealloc {
+    [self trackLayers:nil];
+}
+@end
+
 // Track only compact subscription surfaces, never a whole feed or window.
 static NSHashTable<UIView *> *subscriptionStrips;
-static char stripLayersKey, stripStateKey, stripRetryKey;
+static char stripStateKey, stripRetryKey;
 
-static void YTKACEPaintStrip(UIView *strip, BOOL includeLayers) {
+static void YTKACEPaintStrip(UIView *strip) {
     if (strip == nil) return;
     // A drawer wrapper may briefly fill the viewport as the header collapses.
     // Never turn such a wrapper into an opaque sheet above the video list.
@@ -806,11 +875,28 @@ static void YTKACEPaintStrip(UIView *strip, BOOL includeLayers) {
             objc_setAssociatedObject(strip, &stripStateKey, @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
+    YTKACEStripObserver *observer = objc_getAssociatedObject(strip, &stripObserverKey);
+    if (active && !observer) {
+        observer = [YTKACEStripObserver new];
+        observer.strip = strip;
+        objc_setAssociatedObject(strip, &stripObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (observer.painting) return;
+    observer.painting = YES;
     [UIView performWithoutAnimation:^{
-        if (!active) YTKACERestoreDarkStripLayers(strip);
+        if (!active) {
+            [observer trackLayers:nil];
+            objc_setAssociatedObject(strip, &stripObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACERestoreDarkStripLayers(strip);
+        }
         YTKACEApplyOLEDBackground(strip, active, YES);
-        if (active && includeLayers) YTKACEApplyDarkStripLayers(strip, YES);
+        if (active) {
+            NSMutableSet<CALayer *> *layers = [NSMutableSet setWithObject:strip.layer];
+            YTKACEApplyDarkStripLayers(strip, layers);
+            [observer trackLayers:layers];
+        }
     }];
+    observer.painting = NO;
 }
 
 // Async renderers can replace the background after layout. Coalesce callbacks
@@ -825,7 +911,7 @@ static void YTKACERecheckStrip(UIView *strip) {
             UIView *current = weakStrip;
             if (!current) return;
             if (delay == 600) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (current.window) YTKACEPaintStrip(current, [objc_getAssociatedObject(current, &stripLayersKey) boolValue]);
+            if (current.window) YTKACEPaintStrip(current);
         });
     }
 }
@@ -833,22 +919,29 @@ static void YTKACERecheckStrip(UIView *strip) {
 void YTKACERefreshSubscriptionStrips(UICollectionView *feed) {
     if (!feed.window) return;
     for (UIView *strip in subscriptionStrips.allObjects) {
-        if (strip.window == feed.window) YTKACERecheckStrip(strip);
+        if (strip.window != feed.window) continue;
+        YTKACEPaintStrip(strip);
+        YTKACERecheckStrip(strip);
     }
 }
 
-static void YTKACEApplySubscriptionsStrip(UIView *strip, BOOL includeLayers = YES) {
+static void YTKACEApplySubscriptionsStrip(UIView *strip) {
     if (!strip) return;
     if (!subscriptionStrips) subscriptionStrips = [NSHashTable weakObjectsHashTable];
     BOOL first = ![subscriptionStrips containsObject:strip];
     if (first) [subscriptionStrips addObject:strip];
-    objc_setAssociatedObject(strip, &stripLayersKey, @(includeLayers), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL reset = ![strip.backgroundColor isEqual:UIColor.blackColor] && YTKACEOLEDActive(strip.traitCollection);
-    YTKACEPaintStrip(strip, includeLayers);
-    if (first || reset) YTKACERecheckStrip(strip);
+    YTKACEPaintStrip(strip);
+    if (strip.window && (first || reset)) YTKACERecheckStrip(strip);
 }
 
 void YTKACEStyleSubscriptionsHeader(UIView *header) {
+    if (!header) return;
+    if (!NSThread.isMainThread) {
+        __weak UIView *weakHeader = header;
+        dispatch_async(dispatch_get_main_queue(), ^{ YTKACEApplySubscriptionsStrip(weakHeader); });
+        return;
+    }
     YTKACEApplySubscriptionsStrip(header);
 }
 
@@ -928,6 +1021,9 @@ void YTKACEInstallOLEDHooks(void) {
             [NSNotificationCenter.defaultCenter addObserverForName:event object:nil
                 queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
                     YTKACERefreshWatchSurfaces();
+                    for (UIView *strip in subscriptionStrips.allObjects) {
+                        if (strip.window) YTKACEPaintStrip(strip);
+                    }
                 }];
         }
     });

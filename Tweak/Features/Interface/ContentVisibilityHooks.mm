@@ -3895,6 +3895,7 @@ static char YTKACESubsChipRowKey;
 static IMP OriginalSubsLoadElement;
 static IMP OriginalSubsHeaderSize;
 static IMP OriginalSubsHeaderLayout;
+static IMP OriginalSubsHeaderMoved;
 
 static NSArray *YTKACESubsElementViews(id header) {
     Ivar ivar = header != nil ? class_getInstanceVariable(object_getClass(header), "_elementViews") : NULL;
@@ -3903,12 +3904,14 @@ static NSArray *YTKACESubsElementViews(id header) {
 }
 
 static void YTKACESubsLoadElement(id receiver, SEL selector, id renderer) {
-    UIView *header = [receiver isKindOfClass:UIViewController.class] && [(UIViewController *)receiver isViewLoaded]
-        ? [(UIViewController *)receiver view] : nil;
-    NSArray *before = YTKACESubsElementViews(header);
+    UIViewController *controller = [receiver isKindOfClass:UIViewController.class] ? receiver : nil;
+    NSArray *before = YTKACESubsElementViews(controller.viewIfLoaded);
     if (OriginalSubsLoadElement != NULL) {
         ((void (*)(id, SEL, id))OriginalSubsLoadElement)(receiver, selector, renderer);
     }
+    // The renderer can create or replace the entire header during a refresh.
+    UIView *header = controller.viewIfLoaded;
+    YTKACEStyleSubscriptionsHeader(header);
     NSData *bytes = YTKACESectionBytes(renderer);
     static const char marker[] = "subscriptions_chip_bar";
     if (bytes.length == 0 || memmem(bytes.bytes, bytes.length, marker, sizeof(marker) - 1) == NULL) return;
@@ -3936,12 +3939,19 @@ static CGSize YTKACESubsHeaderSize(id receiver, SEL selector, CGSize size) {
     return result;
 }
 
+static void YTKACESubsHeaderMoved(UIView *header, SEL selector) {
+    ((void (*)(id, SEL))OriginalSubsHeaderMoved)(header, selector);
+    YTKACEStyleSubscriptionsHeader(header);
+}
+
 static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
     if (OriginalSubsHeaderLayout != NULL) {
         ((void (*)(id, SEL))OriginalSubsHeaderLayout)(receiver, selector);
     }
-    YTKACEStyleSubscriptionsHeader(receiver);
-    if (!YTKACEHideTopics()) return;
+    if (!YTKACEHideTopics()) {
+        YTKACEStyleSubscriptionsHeader(receiver);
+        return;
+    }
     BOOL found = NO;
     for (UIView *view in YTKACESubsElementViews(receiver)) {
         if (objc_getAssociatedObject(view, &YTKACESubsChipRowKey) == nil) {
@@ -3968,6 +3978,7 @@ static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
             y += CGRectGetHeight(frame);
         }
     }
+    YTKACEStyleSubscriptionsHeader(receiver);
     if (!found) return;
     // The header's height was measured with the chips; measure it again.
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -4418,6 +4429,8 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               (IMP)YTKACESubsLoadElement, &OriginalSubsLoadElement);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"sizeThatFits:",
                               (IMP)YTKACESubsHeaderSize, &OriginalSubsHeaderSize);
+    YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"didMoveToWindow",
+                              (IMP)YTKACESubsHeaderMoved, &OriginalSubsHeaderMoved);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"layoutSubviews",
                               (IMP)YTKACESubsHeaderLayout, &OriginalSubsHeaderLayout);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView",
