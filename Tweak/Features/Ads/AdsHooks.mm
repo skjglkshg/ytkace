@@ -345,8 +345,11 @@ static id YTKACENilParameter(IMP original, id receiver, SEL selector) {
 }
 
 static id YTKACEAdBreakParams(id receiver, SEL selector) {
-    BOOL blocked = YTKACEFeatureEnabled(YTKACENoAdsKey);
-    YTKACELiveAdEvent(NO, blocked);
+    // Keep timing metadata for this live response only. Do not exempt
+    // unrelated VOD responses while a live mini-player is open.
+    BOOL live = YTKACELiveResponse(receiver);
+    BOOL blocked = YTKACEFeatureEnabled(YTKACENoAdsKey) && !live;
+    YTKACELiveAdEvent(NO, blocked, live);
     return blocked ? nil : YTKACECallObjectGetter(OriginalAdBreakParams, receiver, selector);
 }
 
@@ -395,10 +398,14 @@ static BOOL YTKACEIsPlayingAd(id receiver, SEL selector) {
 }
 
 static BOOL YTKACEIsPlayingAdSurvey(id receiver, SEL selector) {
+    if (YTKACEActiveLiveController(receiver))
+        return YTKACECallBooleanGetter(OriginalIsPlayingAdSurvey, receiver, selector);
     return YTKACENotPlayingAd(OriginalIsPlayingAdSurvey, receiver, selector);
 }
 
 static BOOL YTKACEIsPlayingAdIntro(id receiver, SEL selector) {
+    if (YTKACEActiveLiveController(receiver))
+        return YTKACECallBooleanGetter(OriginalIsPlayingAdIntro, receiver, selector);
     return YTKACENotPlayingAd(OriginalIsPlayingAdIntro, receiver, selector);
 }
 
@@ -410,8 +417,9 @@ static id YTKACENoAdsPlaybackCoordinator(id receiver, SEL selector) {
     );
     // Keep the live player's own break/end transitions. Ad responses,
     // placements and ad requests remain filtered as before.
-    BOOL suppress = YTKACEFeatureEnabled(YTKACENoAdsKey) && !YTKACELiveController(receiver);
-    YTKACELiveAdEvent(YES, suppress);
+    BOOL live = YTKACELiveController(receiver);
+    BOOL suppress = YTKACEFeatureEnabled(YTKACENoAdsKey) && !live;
+    YTKACELiveAdEvent(YES, suppress, live);
     return suppress ? nil : coordinator;
 }
 

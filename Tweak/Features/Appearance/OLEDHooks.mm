@@ -895,7 +895,18 @@ static void YTKACEApplyDarkStripLayers(UIView *cell, NSMutableSet<CALayer *> *he
         // Follow row-sized cells and their backgrounds, never the avatar image.
         CGFloat h = layer.bounds.size.height, w = layer.bounds.size.width;
         BOOL avatar = headerLayers && h >= 58 && h <= 124 && w >= 44 && w <= 120 && h >= w * 0.76;
-        if (w < minimumWidth && !avatar) continue;
+        // The fixed All button is about 52x100pt on a 402pt header.
+        // Keep narrow wrappers traversable as well, but never recolor glyphs.
+        BOOL trailing = NO;
+        if (headerLayers && layer != cell.layer && cell.bounds.size.width >= 180 &&
+            w >= 28 && w <= 120 && h >= 44 && h <= 124) {
+            CGRect r = [layer convertRect:layer.bounds toLayer:cell.layer];
+            BOOL rtl = cell.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+            CGFloat inset = rtl ? CGRectGetMinX(r)-CGRectGetMinX(cell.bounds)
+                                : CGRectGetMaxX(cell.bounds)-CGRectGetMaxX(r);
+            trailing = fabs(inset) <= 8 && CGRectIntersectsRect(r, cell.bounds);
+        }
+        if (w < minimumWidth && !avatar && !trailing) continue;
         if (headerLayers && layer != cell.layer) {
             // The subscriptions drawer also hosts the scrolling list mid-transition.
             if (h > MAX(152.0, cell.bounds.size.height + 1.0) ||
@@ -906,7 +917,8 @@ static void YTKACEApplyDarkStripLayers(UIView *cell, NSMutableSet<CALayer *> *he
         if (layer.sublayers.count != 0) [pending addObjectsFromArray:layer.sublayers];
 
         if (headerLayers && (layer.contents || layer.cornerRadius > 12 ||
-            [layer.delegate isKindOfClass:UIImageView.class] || [layer.delegate isKindOfClass:UIControl.class])) continue;
+            [layer.delegate isKindOfClass:UIImageView.class] ||
+            ([layer.delegate isKindOfClass:UIControl.class] && !trailing))) continue;
         CGColorRef background = layer.backgroundColor;
         if (background == NULL || CGColorEqualToColor(background, UIColor.blackColor.CGColor)) continue;
         UIColor *original = [UIColor colorWithCGColor:background];

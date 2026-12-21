@@ -2939,13 +2939,30 @@ static NSString *YTKACEFeedName(id owner) {
     return nil;
 }
 
+// The fixed All control can be a sibling of the horizontal collection.
+// Include only a compact row wrapper, never the feed or its scroll view.
+static void YTKACEStyleAvatarRow(UICollectionView *row) {
+    YTKACEStyleSubscriptionsHeader(row);
+    UIView *parent = row.superview;
+    for (int i = 0; parent && i < 3; ++i, parent = parent.superview) {
+        if ([parent isKindOfClass:UIScrollView.class] || [parent isKindOfClass:UIWindow.class] ||
+            parent.bounds.size.height > row.bounds.size.height + 6) break;
+        if (parent.bounds.size.height < row.bounds.size.height - 6 ||
+            parent.bounds.size.width < 180) continue;
+        if (parent.subviews.count > 1) {
+            YTKACEStyleSubscriptionsHeader(parent);
+            break;
+        }
+    }
+}
+
 // Some builds mount the horizontal avatar collection beside the filter header.
 static void YTKACECheckAvatarCollection(UICollectionView *row) {
     CGFloat h = row.bounds.size.height;
     if (h < 58 || h > 124 || row.bounds.size.width < row.window.bounds.size.width * .55 ||
         row.dragging || row.decelerating || !YTKACEOLEDActive(row.traitCollection)) return;
     if (YTKACESurfaceAncestor(row, @"YTMySubsFilterHeaderView")) {
-        YTKACEStyleSubscriptionsHeader(row);
+        YTKACEStyleAvatarRow(row);
         return;
     }
     if (row.contentSize.width <= row.bounds.size.width ||
@@ -2955,7 +2972,7 @@ static void YTKACECheckAvatarCollection(UICollectionView *row) {
     for (UICollectionViewCell *item in row.visibleCells) {
         if (item.bounds.size.width >= 44 && item.bounds.size.width <= 104 &&
             item.bounds.size.height >= 58 && ++avatars >= 3) {
-            YTKACEStyleSubscriptionsHeader(row);
+            YTKACEStyleAvatarRow(row);
             break;
         }
     }

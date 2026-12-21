@@ -6,7 +6,8 @@ void YTKACELiveActivated(id player, id controller, id video, id data);
 BOOL YTKACELiveController(id controller);
 void YTKACELiveSponsorSeek(id player);
 void YTKACELiveTask(NSURLSessionTask *task, NSURL *url, BOOL adBlocked, BOOL heartbeatBlocked);
-void YTKACELiveAdEvent(BOOL coordinator, BOOL suppressed);
+BOOL YTKACELiveResponse(id response);
+void YTKACELiveAdEvent(BOOL coordinator, BOOL suppressed, BOOL live);
 void YTKACELiveAdState(id controller, BOOL playing);
 
 BOOL YTKACEActiveLivePlayer(id player);

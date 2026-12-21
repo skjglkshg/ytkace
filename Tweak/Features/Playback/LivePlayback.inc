@@ -8,7 +8,7 @@
 
 static std::atomic<unsigned> liveTraceID{0};
 static std::atomic<int> liveLastAd{-1};
-static std::atomic<unsigned> liveBreakReads{0};
+static std::atomic<unsigned> liveBreakReads{0}, liveNativeBreaks{0};
 static std::atomic<unsigned> liveBreakBlocks{0};
 static std::atomic<unsigned> liveFiltered[LiveFieldCount]{};
 static unsigned liveNextID;
@@ -52,6 +52,10 @@ static BOOL LiveData(id response) {
     id data = LiveObject(response, @"playerData") ?: response;
     return LiveNumber(LiveObject(data, @"streamingData"), @"isLivePlayback") == 1 ||
            LiveNumber(LiveObject(data, @"videoDetails"), @"isLive") == 1;
+}
+
+BOOL YTKACELiveResponse(id response) {
+    return LiveData(response);
 }
 
 static BOOL LiveConfirmed(id player) {
@@ -107,6 +111,9 @@ static double LiveRangeAhead(NSArray<NSValue *> *ranges, double now) {
     unsigned generation;
     double started, until, lastActive, captureStart;
     BOOL sought, didTimeOut, stallNotice;
+    NSMapTable<NSURLSessionTask *, NSNumber *> *mediaBytes;
+    double lastMediaByte;
+    unsigned droppedTasks;
     __weak id player;
     __weak id video;
     __weak AVPlayerItem *observedItem;
@@ -200,7 +207,9 @@ static void LiveEvent(id owner, NSString *line) {
     }
     if (active || [(UIViewController *)pvc viewIfLoaded].window) lastActive = now;
     unsigned reads = liveBreakReads.exchange(0), blocks = liveBreakBlocks.exchange(0);
-    if (reads || blocks) [self record:[NSString stringWithFormat:@"ad break param reads=%u suppressed=%u", reads, blocks]];
+    unsigned nativeReads = liveNativeBreaks.exchange(0);
+    if (reads || blocks || nativeReads) [self record:[NSString stringWithFormat:
+        @"ad break params (app) reads=%u suppressed=%u livePassed=%u", reads, blocks, nativeReads]];
     unsigned counts[LiveFieldCount] = {};
     unsigned totalFiltered = 0;
     for (int i = 0; i < LiveFieldCount; ++i) {
@@ -245,6 +254,23 @@ static void LiveEvent(id owner, NSString *line) {
         if (buffering < 0) buffering = LiveNumber(source, @"isBuffering");
         if (rate < 0) rate = LiveNumber(source, @"playbackRate");
     }
+    // Some native players expose only per-track buffer durations.
+    double audioAhead = -1, videoAhead = -1, nativeBps = -1;
+    if (!item) {
+        for (id source in @[media ?: NSNull.null, engine ?: NSNull.null, active ?: NSNull.null, local ?: NSNull.null, pvc]) {
+            if (source == NSNull.null) continue;
+            if (audioAhead < 0) audioAhead = LiveNumber(source, @"audioBufferedDuration");
+            if (videoAhead < 0) videoAhead = LiveNumber(source, @"videoBufferedDuration");
+            if (nativeBps < 0) nativeBps = LiveNumber(source, @"estimatedBandwidthBps");
+            if (ahead < 0) ahead = LiveNumber(source, @"bufferedDurationSeconds");
+            if (ahead < 0) {
+                double end = LiveNumber(source, @"bufferedTimeEnd");
+                if (position >= 0 && end >= position) ahead = end - position;
+            }
+            if (buffering < 0) buffering = LiveNumber(source, @"isWaitingForData");
+        }
+        if (ahead < 0 && audioAhead >= 0 && videoAhead >= 0) ahead = MIN(audioAhead, videoAhead);
+    }
     double state = LiveNumber(pvc, @"playerState");
     id format = LiveObject(active, @"selectedVideoFormat");
     double height = LiveNumber(format, @"height");
@@ -253,11 +279,12 @@ static void LiveEvent(id owner, NSString *line) {
         if ([label isKindOfClass:NSString.class]) height = [label integerValue];
     }
     double bitrate = LiveNumber(format, @"bitrate");
-    double throughput = -1, transfer = -1, stalls = -1;
+    double throughput = nativeBps, transfer = -1, stalls = -1;
     if (item) {
         double t = CMTimeGetSeconds(item.currentTime);
         if (position < 0 || !std::isfinite(position)) position = t;
-        ahead = item.playbackBufferEmpty ? 0 : LiveRangeAhead(item.loadedTimeRanges, t);
+        double loaded = item.playbackBufferEmpty ? 0 : LiveRangeAhead(item.loadedTimeRanges, t);
+        if (loaded >= 0) ahead = loaded;
         delay = LiveRangeAhead(item.seekableTimeRanges, t);
         buffering = av.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
         paused = av.timeControlStatus == AVPlayerTimeControlStatusPaused;
@@ -274,13 +301,26 @@ static void LiveEvent(id owner, NSString *line) {
         double total = LiveNumber(pvc, @"currentVideoTotalMediaTime");
         if (total > 0 && total >= position) delay = total - position;
     }
-    unsigned done = 0;
+    unsigned done = 0, mediaDone = 0;
+    long long mediaDelta = 0;
     long long responseBytes = 0;
     double oldest = 0;
     double longest = -1;
     for (NSURLSessionTask *task in requests.keyEnumerator.allObjects) {
         double age = now - [requests objectForKey:task].doubleValue;
-        if (task.state == NSURLSessionTaskStateCompleted) {
+        BOOL completed = task.state == NSURLSessionTaskStateCompleted;
+        NSNumber *prior = [mediaBytes objectForKey:task];
+        if (prior) {
+            long long received = task.countOfBytesReceived;
+            if (received > prior.longLongValue) {
+                mediaDelta += received - prior.longLongValue;
+                lastMediaByte = now;
+                [mediaBytes setObject:@(received) forKey:task];
+            }
+            if (completed) ++mediaDone;
+            if (completed || age > 60) [mediaBytes removeObjectForKey:task];
+        }
+        if (completed) {
             NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ?
                 ((NSHTTPURLResponse *)task.response).statusCode : 0;
             if (task.error || status >= 400) {
@@ -298,6 +338,13 @@ static void LiveEvent(id owner, NSString *line) {
             [requests removeObjectForKey:task];
         }
     }
+    // No observed requests means this transport might not use NSURLSession.
+    // Never log a URL, query parameters, tokens, headers or video identifiers.
+    [self record:[NSString stringWithFormat:
+        @"data (app) mediaDone=%u inFlight=%lu newBytes=%lld lastByteAge=%.2f untracked=%u audioAhead=%.2f videoAhead=%.2f nativeAd=%d",
+        mediaDone, (unsigned long)mediaBytes.count, mediaDelta, lastMediaByte ? now-lastMediaByte : -1.0,
+        droppedTasks, audioAhead, videoAhead, liveLastAd.load()]];
+    droppedTasks = 0;
     // On this player state 4 also occurs when dismissing the mini player.
     // Do not report it as a stall without independent buffering evidence.
     bool waitingForData = buffering == 1 || stallNotice;
@@ -351,9 +398,11 @@ static void LiveStart(id player, id controller) {
     session->history = [NSMutableArray array];
     session->times = [NSMutableArray array];
     session->requests = [NSMapTable strongToStrongObjectsMapTable];
+    session->mediaBytes = [NSMapTable strongToStrongObjectsMapTable];
     trace = session;
     liveLastAd.store(-1);
     for (auto &counter : liveFiltered) counter.store(0);
+    liveNativeBreaks.store(0);
     liveBreakReads.store(0);
     liveBreakBlocks.store(0);
     liveTraceID.store(session->generation);
@@ -420,12 +469,15 @@ void YTKACELiveTask(NSURLSessionTask *task, NSURL *url, BOOL adBlocked, BOOL hea
     NSString *host = url.host.lowercaseString;
     BOOL media = [host hasSuffix:@".googlevideo.com"] || [host isEqualToString:@"googlevideo.com"];
     if (!media && !adBlocked && !heartbeatBlocked && ![url.path hasSuffix:@"/player/heartbeat"]) return;
+    BOOL segment = media && [url.path containsString:@"videoplayback"];
     double start = CACurrentMediaTime();
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!trace || trace->generation != token) return;
         if (adBlocked || heartbeatBlocked) {
             [trace record:adBlocked ? @"ad request blocked" : @"heartbeat blocked"];
-        } else if (trace->requests.count < 16 && ![trace->requests objectForKey:task]) {
+        } else if (task && ![trace->requests objectForKey:task]) {
+            if (trace->requests.count >= 16) { ++trace->droppedTasks; return; }
+            if (segment) [trace->mediaBytes setObject:@0 forKey:task];
             // Bounded observation, no change to delegates or transfer behavior.
             // Only aggregate times, status and error codes ever enter the log.
             [trace->requests setObject:@(start) forKey:task];
@@ -433,17 +485,18 @@ void YTKACELiveTask(NSURLSessionTask *task, NSURL *url, BOOL adBlocked, BOOL hea
     });
 }
 
-void YTKACELiveAdEvent(BOOL coordinator, BOOL suppressed) {
+void YTKACELiveAdEvent(BOOL coordinator, BOOL suppressed, BOOL live) {
     unsigned token = liveTraceID.load();
     if (!token) return;
     if (!coordinator) {
         liveBreakReads.fetch_add(1);
+        if (live) liveNativeBreaks.fetch_add(1);
         if (suppressed) liveBreakBlocks.fetch_add(1);
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (trace && trace->generation == token)
-            [trace record:[NSString stringWithFormat:@"ad coordinator suppressed=%d", suppressed]];
+            [trace record:[NSString stringWithFormat:@"ad coordinator suppressed=%d live=%d", suppressed, live]];
     });
 }
 
