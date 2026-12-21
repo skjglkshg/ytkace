@@ -2939,6 +2939,8 @@ static NSString *YTKACEFeedName(id owner) {
     return nil;
 }
 
+#include "SubscriptionRecovery.inc"
+
 // The fixed All control can be a sibling of the horizontal collection.
 // Include only a compact row wrapper, never the feed or its scroll view.
 static char subsRowsKey;
@@ -2951,8 +2953,10 @@ static UIView *SubsStripHit(UIView *host, SEL cmd, CGPoint point, UIEvent *event
     NSHashTable *rows = objc_getAssociatedObject(host, &subsRowsKey);
     if (!rows || !host.window || host.hidden || !host.userInteractionEnabled || host.alpha <= .01 ||
         !YTKACEMasterEnabled() || [hit isKindOfClass:UIControl.class]) return hit;
-    for (UIView *row in rows.allObjects) {
-        if (row.window != host.window || ![row isDescendantOfView:host] ||
+    for (UIView *row in rows) {
+        // A recycled wrapper can expand to cover the entire vertical feed.
+        if (row.bounds.size.height < 58 || row.bounds.size.height > 130 ||
+            row.window != host.window || ![row isDescendantOfView:host] ||
             [hit isDescendantOfView:row]) continue;
         CGPoint local = [row convertPoint:point fromView:host];
         if (!CGRectContainsPoint(row.bounds, local)) continue;
@@ -2972,7 +2976,11 @@ static UIView *SubsStripHit(UIView *host, SEL cmd, CGPoint point, UIEvent *event
             common = common.superview;
         }
         UIView *target = [row hitTest:local withEvent:event];
-        if (target && (target != row || [row isKindOfClass:UIScrollView.class])) return target;
+        // Never substitute an inert background for a feed touch.
+        for (UIView *v = target; v && v != row.superview; v = v.superview) {
+            if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UICollectionView.class] ||
+                v.gestureRecognizers.count) return target;
+        }
     }
     return hit;
 }
@@ -2986,15 +2994,17 @@ static UIView *SubsHeaderHit(UIView *host, SEL cmd, CGPoint p, UIEvent *event) {
 }
 
 static void TrackSubsRow(UIView *row) {
+    Class drawer = NSClassFromString(@"YTSectionListDrawerView");
+    Class header = NSClassFromString(@"YTMySubsFilterHeaderView");
     for (UIView *v = row.superview; v; v = v.superview) {
-        if (![v isKindOfClass:NSClassFromString(@"YTSectionListDrawerView")] &&
-            ![v isKindOfClass:NSClassFromString(@"YTMySubsFilterHeaderView")]) continue;
+        if (![v isKindOfClass:drawer] && ![v isKindOfClass:header]) continue;
         NSHashTable *rows = objc_getAssociatedObject(v, &subsRowsKey);
         if (!rows) {
             rows = [NSHashTable weakObjectsHashTable];
             objc_setAssociatedObject(v, &subsRowsKey, rows, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        [rows addObject:row];
+        if (![rows containsObject:row]) [rows addObject:row];
+        if ([v isKindOfClass:drawer]) break;
     }
 }
 
@@ -3350,7 +3360,10 @@ static void YTKACEFeedReload(UICollectionView *feed, SEL selector) {
     [UIView performWithoutAnimation:^{
         ((void (*)(id, SEL))OriginalFeedReload)(feed, selector);
     }];
-    if ([name isEqualToString:@"subs"]) YTKACERefreshSubscriptionStrips(feed);
+    if ([name isEqualToString:@"subs"]) {
+        YTKACERefreshSubscriptionStrips(feed);
+        if ([subsFeeds containsObject:feed]) SubsScheduleCheck();
+    }
     YTKACEObserveFeed(feed, YES);
 }
 
@@ -3395,7 +3408,14 @@ static id YTKACESectionControllers(id receiver, SEL selector,
         if ([feed isKindOfClass:UICollectionView.class]) {
             objc_setAssociatedObject(feed, &feedNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
             YTKACEStageFeed(feed, @"sections");
-            if ([name isEqualToString:@"subs"]) YTKACERefreshSubscriptionStrips(feed);
+            if ([name isEqualToString:@"subs"]) {
+                if ([receiver isKindOfClass:NSClassFromString(@"YTAppCollectionViewController")])
+                    SubsRememberFeed(feed);
+                YTKACERefreshSubscriptionStrips(feed);
+            } else if ([subsFeeds containsObject:feed]) {
+                [subsFeeds removeObject:feed];
+                objc_setAssociatedObject(feed, &subsWasScrollable, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             YTKACEObserveFeed(feed, YES);
         }
         if (name)
@@ -4066,6 +4086,13 @@ static CGSize YTKACESubsHeaderSize(id receiver, SEL selector, CGSize size) {
 
 static void YTKACESubsHeaderMoved(UIView *header, SEL selector) {
     ((void (*)(id, SEL))OriginalSubsHeaderMoved)(header, selector);
+    if (header.window) {
+        if (!subsHeaders) subsHeaders = [NSHashTable weakObjectsHashTable];
+        [subsHeaders addObject:header];
+        SubsScheduleCheck();
+    } else {
+        [subsHeaders removeObject:header];
+    }
     YTKACEStyleSubscriptionsHeader(header);
 }
 
@@ -4107,13 +4134,7 @@ static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
     if (!found) return;
     // The header's height was measured with the chips; measure it again.
     dispatch_async(dispatch_get_main_queue(), ^{
-        for (UIResponder *r = receiver; r != nil; r = r.nextResponder) {
-            SEL refresh = NSSelectorFromString(@"refreshHeaderHeight");
-            if ([r respondsToSelector:refresh]) {
-                ((void (*)(id, SEL))objc_msgSend)(r, refresh);
-                break;
-            }
-        }
+        SubsRefreshHeader(receiver);
     });
 }
 
@@ -4552,6 +4573,12 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               (IMP)YTKACESearchBarLayout, &OriginalSearchBarLayout);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderViewController", @"loadElementRenderer:",
                               (IMP)YTKACESubsLoadElement, &OriginalSubsLoadElement);
+    YTKACEInstallInstanceHook(@"YTBrowseViewController", @"viewDidAppear:",
+                              (IMP)SubsBrowseAppeared, &originalSubsBrowseAppeared);
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            SubsScheduleCheck();
+        }];
     YTKACEInstallInstanceHook(@"YTSectionListDrawerView", @"hitTest:withEvent:",
                               (IMP)SubsDrawerHit, &subsDrawerHit);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"hitTest:withEvent:",

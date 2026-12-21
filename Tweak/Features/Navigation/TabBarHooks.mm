@@ -2801,21 +2801,7 @@ static UIImageView *YTKACEFindPhotoView(UIView *view) {
     return nil;
 }
 
-static UIImageView *YTKACEAvatarView(UIView *bar) {
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
-        if ([YTKACEPivotItemIdentifier(item) isEqualToString:@"FElibrary"]) return YTKACEFindPhotoView(item);
-    }
-    return nil;
-}
-
 static const void *YTKACEStencilSlicesAssociation = &YTKACEStencilSlicesAssociation;
-
-static UIView *YTKACEItemContaining(UIView *view, UIView *bar) {
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
-        if ([view isDescendantOfView:item]) return item;
-    }
-    return nil;
-}
 
 static void YTKACESyncStencilSlices(UIView *copy) {
     NSMapTable<UIView *, UIView *> *slices = objc_getAssociatedObject(copy, YTKACEStencilSlicesAssociation);
@@ -3034,21 +3020,30 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
     SEL setSelected = NSSelectorFromString(@"setSelected:");
     YTKACEStencilRendering = YES;
     UIView *bar = items.superview;
-    UIImageView *avatar = YTKACEAvatarView(bar);
+    NSArray<UIView *> *pivots = YTKACESortedPivotItems(bar);
+    UIView *library = nil;
+    for (UIView *item in pivots) {
+        NSString *key = YTKACEPivotItemIdentifier(item);
+        if ([key isEqualToString:@"FElibrary"] || [key isEqualToString:@"FEyou"]) {
+            library = item;
+            break;
+        }
+    }
+    UIImageView *avatar = library ? YTKACEFindPhotoView(library) : nil;
     // Capture before temporary selection can swap the native image view.
     UIImage *faceImage = [avatar.image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     BOOL avatarHidden = avatar.hidden;
     avatar.hidden = YES;
     NSMutableArray<UIView *> *draggedOut = [NSMutableArray array];
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
+    for (UIView *item in pivots) {
         if ([objc_getAssociatedObject(item, YTKACETabDragOutAssociation) boolValue]) {
             objc_setAssociatedObject(item, YTKACETabDragOutAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [draggedOut addObject:item];
         }
     }
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
+    for (UIView *item in pivots) {
         // The colored face and its selected ring are drawn separately.
-        if (faceImage && [avatar isDescendantOfView:item]) continue;
+        if (faceImage && item == library) continue;
         if (YTKACEPivotItemSelected(item) || ![item respondsToSelector:setSelected]) continue;
         ((void (*)(id, SEL, BOOL))objc_msgSend)(item, setSelected, YES);
         [item layoutIfNeeded];
@@ -3080,34 +3075,31 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
     BOOL brightIcons = weight == 0.0 || total / weight > 0.5;
     // Layer-backed photos may not have a UIImageView. Keep the original
     // library slice in that case instead of thresholding it into a mask.
-    UIView *colorItem = nil;
-    if (!faceImage) {
-        for (UIView *item in YTKACESortedPivotItems(bar)) {
-            if ([YTKACEPivotItemIdentifier(item) isEqualToString:@"FElibrary"]) {
-                colorItem = item;
-                break;
-            }
-        }
-    }
+    UIView *colorItem = faceImage ? nil : library;
     CGRect colorFrame = colorItem ? [colorItem convertRect:colorItem.bounds toView:items] : CGRectZero;
     size_t left = (size_t)MAX(0.0, floor(CGRectGetMinX(colorFrame) * scale));
     size_t right = (size_t)MAX(0.0, ceil(CGRectGetMaxX(colorFrame) * scale));
     BOOL keepColor = YTKACETintMode != 0;
-    for (size_t index = 0; !keepColor && index < width * height; index++) {
-        if (colorItem && index % width >= left && index % width < right) continue;
-        uint8_t *pixel = pixels + index * 4;
-        uint8_t alpha = pixel[3];
-        uint8_t level = 0;
-        if (alpha > 0) {
-            CGFloat color = (CGFloat)MAX(pixel[0], MAX(pixel[1], pixel[2])) / (CGFloat)alpha;
-            CGFloat contrast = brightIcons ? color : 1.0 - color;
-            CGFloat ratio = MAX(0.0, MIN(1.0, (contrast - 0.5) / 0.35));
-            level = (uint8_t)(ratio * (CGFloat)alpha);
+    for (size_t y = 0; !keepColor && y < height; y++) {
+        for (size_t x = 0; x < width; x++) {
+            if (x == left && right > left) {
+                x = right - 1;
+                continue;
+            }
+            uint8_t *pixel = pixels + (y * width + x) * 4;
+            uint8_t alpha = pixel[3];
+            uint8_t level = 0;
+            if (alpha > 0) {
+                CGFloat color = (CGFloat)MAX(pixel[0], MAX(pixel[1], pixel[2])) / (CGFloat)alpha;
+                CGFloat contrast = brightIcons ? color : 1.0 - color;
+                CGFloat ratio = MAX(0.0, MIN(1.0, (contrast - 0.5) / 0.35));
+                level = (uint8_t)(ratio * (CGFloat)alpha);
+            }
+            pixel[0] = level;
+            pixel[1] = level;
+            pixel[2] = level;
+            pixel[3] = level;
         }
-        pixel[0] = level;
-        pixel[1] = level;
-        pixel[2] = level;
-        pixel[3] = level;
     }
     CGImageRef image = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
@@ -3116,7 +3108,7 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
     UIColor *tint = brightIcons ? UIColor.whiteColor : UIColor.blackColor;
     NSMapTable<UIView *, UIView *> *slices = [NSMapTable weakToStrongObjectsMapTable];
     CGRect whole = CGRectMake(0.0, 0.0, size.width, size.height);
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
+    for (UIView *item in pivots) {
         CGRect frame = CGRectIntersection([item convertRect:item.bounds toView:items], whole);
         if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) continue;
         CGRect pixels = CGRectMake(floor(frame.origin.x * scale), floor(frame.origin.y * scale),
@@ -3165,7 +3157,7 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
         UIImageView *photoSlice = [[UIImageView alloc] initWithImage:[photo imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]];
         photoSlice.frame = face;
         [view addSubview:photoSlice];
-        UIView *owner = YTKACEItemContaining(avatar, bar);
+        UIView *owner = library;
         if (owner != nil) {
             UIView *holder = [slices objectForKey:owner];
             if (holder != nil) {

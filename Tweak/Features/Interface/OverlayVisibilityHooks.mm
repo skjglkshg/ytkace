@@ -1220,12 +1220,18 @@ static void ApplyThumbnailFill(id node, CALayer *foreground, CALayer *badge, BOO
 
 static BOOL ThumbnailCaption(NSString *label) {
     if (!label.length || label.length > 32) return NO;
-    if (DurationString(label)) return YES;
+    // Most labels on a feed are unrelated to badges. Avoid running two
+    // regular expressions on each title or piece of metadata.
+    unichar first = [label characterAtIndex:0];
+    BOOL digits = (first >= '0' && first <= '9') || (first >= 0xff10 && first <= 0xff19);
+    if (!digits && first != 'M' && first != 'm' && first != 0x30df &&
+        first != 0x266b && first != 0x266a && first != 0xd83c) return NO;
+    if (digits && [label containsString:@":"]) return DurationString(label);
     static NSRegularExpression *caption;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         caption = [NSRegularExpression regularExpressionWithPattern:
-            @"^(?:[0-9０-９][0-9０-９,，. ]* *[+]?[ ]*(?:本 *の *動画|videos?|episodes?|曲|本|話|エピソード)|ミックス(?:リスト)?|mix(?: playlist)?|[♫♪🎵] *([0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9])$"
+            @"^(?:[0-9０-９][0-9０-９,，.]* *[+]? *(?:本 *の *動画|videos?|episodes?|曲|本|話|エピソード)|ミックス(?:リスト)?|mix(?: playlist)?|[♫♪🎵] *([0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9])$"
             options:NSRegularExpressionCaseInsensitive error:NULL];
     });
     return [caption firstMatchInString:label options:0 range:NSMakeRange(0, label.length)] != nil;
@@ -1236,6 +1242,8 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
     BOOL live = BadgeLive(label);
     BOOL match = text && (live || ThumbnailCaption(label)) && YTKACEMasterEnabled();
     if (match) {
+        // A recycled text layer can retain its immediate parent while
+        // moving to another cell. Keep the ancestor bindings current.
         LinkBadge(node, text);
         if (!objc_getAssociatedObject(node, &badgeLinked)) {
             objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1274,11 +1282,12 @@ static CALayer *ThumbnailIconBadge(id node, CALayer *icon) {
     CALayer *part = icon.superlayer;
     for (int i = 0; part && i < 12; ++i, part = part.superlayer) {
         if ([part.delegate isKindOfClass:UIScrollView.class]) break;
+        CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
+        if (!badge && w >= 72 && h >= 40) return nil;
         UIView *owner = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
         NSString *key = owner.accessibilityIdentifier.lowercaseString;
         if ([key containsString:@"player_overlay"] || [key containsString:@"avatar"] ||
             [key containsString:@"channel_icon"] || [key containsString:@"reel_player"]) return nil;
-        CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
         if (w >= 20 && w <= 44 && h >= 14 && h <= 30 && w >= h * 1.12 && w <= h * 1.85) {
             if (LiveSurface(part) || objc_getAssociatedObject(part, &livePlateKey)) return nil;
             CGRect glyph = [icon convertRect:icon.bounds toLayer:part];

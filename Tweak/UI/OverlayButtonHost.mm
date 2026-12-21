@@ -289,23 +289,23 @@ static void YTKACEPlayerBarScrubEnd(UIView *bar, SEL selector) {
 
 // Native visibility setters can synchronously lay out the overlay before
 // hosted buttons receive their alpha change. Scope this to the closing player.
-static char YTKACEClosingOverlayKey;
+// Visibility setters and layout run synchronously on the UI thread.
+// A normal visible layout need not walk the superview chain.
+static UIView *YTKACEClosingOverlay;
 static BOOL YTKACEHoldTopPosition(UIView *overlay, UIStackView *top) {
     if (!top || top.hidden || CGRectIsEmpty(top.bounds)) return NO;
-    BOOL closing = top.alpha <= 0.01;
-    for (UIView *v = overlay; !closing && v; v = v.superview) {
-        closing = objc_getAssociatedObject(v, &YTKACEClosingOverlayKey) != nil;
-    }
+    if (top.alpha > 0.01 && (!YTKACEClosingOverlay ||
+        ![overlay isDescendantOfView:YTKACEClosingOverlay])) return NO;
     NSValue *size = objc_getAssociatedObject(top, YTKACEOverlayPlacedAssociation);
-    return closing && size && CGSizeEqualToSize(size.CGSizeValue, overlay.bounds.size);
+    return size && CGSizeEqualToSize(size.CGSizeValue, overlay.bounds.size);
 }
 
 static void YTKACEForwardVisibility(UIView *receiver, SEL selector, IMP original, BOOL value, BOOL closing) {
     if (!original) return;
-    BOOL mark = closing && !objc_getAssociatedObject(receiver, &YTKACEClosingOverlayKey);
-    if (mark) objc_setAssociatedObject(receiver, &YTKACEClosingOverlayKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *outer = YTKACEClosingOverlay;
+    if (closing) YTKACEClosingOverlay = receiver;
     ((void (*)(id, SEL, BOOL))original)(receiver, selector, value);
-    if (mark) objc_setAssociatedObject(receiver, &YTKACEClosingOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (closing) YTKACEClosingOverlay = outer;
 }
 
 static void YTKACEControlsSetOverlayVisible(UIView *receiver, SEL selector, BOOL visible) {
