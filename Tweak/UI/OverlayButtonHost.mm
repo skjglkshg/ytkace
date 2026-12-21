@@ -287,43 +287,54 @@ static void YTKACEPlayerBarScrubEnd(UIView *bar, SEL selector) {
     }
 }
 
+// Native visibility setters can synchronously lay out the overlay before
+// hosted buttons receive their alpha change. Scope this to the closing player.
+static char YTKACEClosingOverlayKey;
+static BOOL YTKACEHoldTopPosition(UIView *overlay, UIStackView *top) {
+    if (!top || top.hidden || CGRectIsEmpty(top.bounds)) return NO;
+    BOOL closing = top.alpha <= 0.01;
+    for (UIView *v = overlay; !closing && v; v = v.superview) {
+        closing = objc_getAssociatedObject(v, &YTKACEClosingOverlayKey) != nil;
+    }
+    NSValue *size = objc_getAssociatedObject(top, YTKACEOverlayPlacedAssociation);
+    return closing && size && CGSizeEqualToSize(size.CGSizeValue, overlay.bounds.size);
+}
+
+static void YTKACEForwardVisibility(UIView *receiver, SEL selector, IMP original, BOOL value, BOOL closing) {
+    if (!original) return;
+    BOOL mark = closing && !objc_getAssociatedObject(receiver, &YTKACEClosingOverlayKey);
+    if (mark) objc_setAssociatedObject(receiver, &YTKACEClosingOverlayKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ((void (*)(id, SEL, BOOL))original)(receiver, selector, value);
+    if (mark) objc_setAssociatedObject(receiver, &YTKACEClosingOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void YTKACEControlsSetOverlayVisible(UIView *receiver, SEL selector, BOOL visible) {
     visible = visible || YTKACEKeepControlsVisible();
-    if (OriginalControlsSetOverlayVisible != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalControlsSetOverlayVisible)(receiver, selector, visible);
-    }
+    YTKACEForwardVisibility(receiver, selector, OriginalControlsSetOverlayVisible, visible, !visible);
     YTKACEUpdateHostedVisibility(receiver, visible);
 }
 
 static void YTKACEControlsSetControlsVisible(UIView *receiver, SEL selector, BOOL visible) {
     visible = visible || YTKACEKeepControlsVisible();
-    if (OriginalControlsSetControlsVisible != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalControlsSetControlsVisible)(receiver, selector, visible);
-    }
+    YTKACEForwardVisibility(receiver, selector, OriginalControlsSetControlsVisible, visible, !visible);
     YTKACEUpdateHostedVisibility(receiver, visible);
 }
 
 static void YTKACEVideoSetOverlayVisible(UIView *receiver, SEL selector, BOOL visible) {
     visible = visible || YTKACEKeepControlsVisible();
-    if (OriginalVideoSetOverlayVisible != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalVideoSetOverlayVisible)(receiver, selector, visible);
-    }
+    YTKACEForwardVisibility(receiver, selector, OriginalVideoSetOverlayVisible, visible, !visible);
     YTKACEUpdateHostedVisibility(receiver, visible);
 }
 
 static void YTKACEVideoSetControlsVisible(UIView *receiver, SEL selector, BOOL visible) {
     visible = visible || YTKACEKeepControlsVisible();
-    if (OriginalVideoSetControlsVisible != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalVideoSetControlsVisible)(receiver, selector, visible);
-    }
+    YTKACEForwardVisibility(receiver, selector, OriginalVideoSetControlsVisible, visible, !visible);
     YTKACEUpdateHostedVisibility(receiver, visible);
 }
 
 static void YTKACEControlsSetHidden(UIView *receiver, SEL selector, BOOL hidden) {
     hidden = hidden && !YTKACEKeepControlsVisible();
-    if (OriginalControlsSetHidden != NULL) {
-        ((void (*)(id, SEL, BOOL))OriginalControlsSetHidden)(receiver, selector, hidden);
-    }
+    YTKACEForwardVisibility(receiver, selector, OriginalControlsSetHidden, hidden, hidden);
     YTKACEUpdateHostedVisibility(receiver, !hidden);
 }
 
@@ -1728,12 +1739,13 @@ static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
     }
     YTKACECurrentOverlayGroup = nil;
     for (NSString *zone in stacks) YTKACESortZoneStack(stacks[zone], zone);
-    YTKACEOrderNativeTopRow(receiver, stacks.allValues, stacks[YTKACEOverlayZoneTop]);
+    UIStackView *top = stacks[YTKACEOverlayZoneTop];
+    BOOL holdTop = YTKACEHoldTopPosition(receiver, top);
+    if (!holdTop) YTKACEOrderNativeTopRow(receiver, stacks.allValues, top);
     BOOL aligned = YTKACEAlignOverlayStack(receiver, stack);
     stack.hidden = !YTKACEStackHasVisibleButton(stack) || !aligned;
 
-    UIStackView *top = stacks[YTKACEOverlayZoneTop];
-    top.hidden = !YTKACEStackHasVisibleButton(top) || !YTKACELayoutTopStack(receiver, stacks);
+    if (!holdTop) top.hidden = !YTKACEStackHasVisibleButton(top) || !YTKACELayoutTopStack(receiver, stacks);
     BOOL rowChanged = !top.hidden;
     for (UIView *item in YTKACEPinnedTopItems.allObjects) rowChanged = rowChanged || [item isDescendantOfView:receiver];
     YTKACEClipTitle(receiver, rowChanged);
