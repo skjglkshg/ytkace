@@ -203,7 +203,14 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
 }
 
 - (void)trackLayers:(NSSet<CALayer *> *)layers {
-    if (!_observed && !layers.count) return;
+    // Stable layouts need neither a snapshot array nor a second KVO pass.
+    if (_observed.count == layers.count) {
+        BOOL same = YES;
+        for (CALayer *layer in layers) {
+            if (![_observed containsObject:layer]) { same = NO; break; }
+        }
+        if (same) return;
+    }
     if (!_observed) _observed = [NSHashTable weakObjectsHashTable];
     for (CALayer *layer in _observed.allObjects) {
         if ([layers containsObject:layer]) continue;
@@ -986,7 +993,8 @@ static void YTKACEPaintStrip(UIView *strip) {
 // Async renderers can replace the background after layout. Coalesce callbacks
 // and read the current bounds/theme again, including when a view was recycled.
 static void YTKACERecheckStrip(UIView *strip) {
-    if (!strip || objc_getAssociatedObject(strip, &stripRetryKey)) return;
+    if (!strip.window || objc_getAssociatedObject(strip, &stripRetryKey) ||
+        !YTKACEOLEDActive(strip.traitCollection)) return;
     objc_setAssociatedObject(strip, &stripRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakStrip = strip;
     const int delays[] = {0, 60, 240, 600, 1500, 2500};

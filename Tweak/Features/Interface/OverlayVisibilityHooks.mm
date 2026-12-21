@@ -69,13 +69,14 @@ static BOOL YTKACEOverlayTokenMatches(NSString *token,
 }
 
 static NSArray<NSString *> *YTKACEPreviousNextTokens(void) {
-    return @[
+    static NSArray<NSString *> *const tokens = @[
         @"id.player.previous.button", @"id.player.next.button",
         @"previous.button", @"next.button",
         @"previousbutton", @"nextbutton", @"previous_button", @"next_button",
         @"previous button", @"next button", @"skipprevious", @"skipnext",
         @"replaynextbutton", @"replay_next_button"
     ];
+    return tokens;
 }
 
 static void YTKACESetPreviousNextContainerEnabled(UIView *view, BOOL enabled) {
@@ -173,54 +174,75 @@ static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
     return NO;
 }
 
-static BOOL YTKACEOverlayShouldHide(UIView *view) {
-    NSString *token = YTKACEOverlayToken(view);
-    if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved") &&
+// Read settings once for this layout. Do not retain preferences or accessibility
+// strings across layouts, since YouTube can reuse a control for another action.
+struct YTKACEOverlayOptions {
+    BOOL dimmingRemoved = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DimmingRemoved");
+    BOOL quickActionsHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.QuickActionsHidden");
+    BOOL continueWatchingDisabled = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.ContinueWatchingDisabled");
+    BOOL autoplayHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AutoplayHidden");
+    BOOL captionsButtonHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CaptionsButtonHidden");
+    BOOL castHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CastHidden");
+    BOOL watermarkHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.WatermarkHidden");
+    BOOL infoCardsHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.InfoCardsHidden");
+    BOOL endScreenHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.EndScreenHidden");
+    BOOL playPauseHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.PlayPauseHidden");
+    BOOL moreButtonHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.MoreButtonHidden");
+    BOOL alwaysShowPlayPause = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowPlayPause");
+    BOOL alwaysShowControls = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowControls");
+    BOOL previousNextDisabled = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.PreviousNextDisabled");
+    BOOL compactPreviousNext = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CompactPreviousNext");
+    BOOL doubleTapDisabled = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DoubleTapDisabled");
+};
+
+static BOOL YTKACEOverlayShouldHide(UIView *view, NSString *token,
+                                      const YTKACEOverlayOptions &options) {
+    if (options.dimmingRemoved &&
         YTKACEIsDarkOverlayView(view)) {
         return YES;
     }
-    if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.QuickActionsHidden") &&
+    if (options.quickActionsHidden &&
         YTKACEOverlayTokenMatches(token, @[
             @"quickaction", @"quick_action", @"actionbar", @"action_bar"
         ])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.ContinueWatchingDisabled") &&
+    if (options.continueWatchingDisabled &&
         YTKACEOverlayTokenMatches(token, @[
             @"continuewatching", @"continue_watching"
         ])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AutoplayHidden") &&
+    if (options.autoplayHidden &&
         YTKACEOverlayTokenMatches(token, @[@"autoplay", @"autonav"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CaptionsButtonHidden") &&
+    if (options.captionsButtonHidden &&
         YTKACEOverlayTokenMatches(token, @[@"caption", @"subtitle", @"closedcaption"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CastHidden") &&
+    if (options.castHidden &&
         (YTKACEOverlayTokenMatches(token, @[@"cast", @"airplay", @"routebutton"]) ||
          YTKACEMatchesAncestorButton(view, @"playbackRouteButton"))) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.WatermarkHidden") &&
+    if (options.watermarkHidden &&
         YTKACEOverlayTokenMatches(token, @[@"watermark", @"branding"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.InfoCardsHidden") &&
+    if (options.infoCardsHidden &&
         YTKACEOverlayTokenMatches(token, @[@"infocard", @"info_card", @"cardsbutton"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.EndScreenHidden") &&
+    if (options.endScreenHidden &&
         YTKACEOverlayTokenMatches(token, @[@"endscreen", @"end_screen"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.PlayPauseHidden") &&
+    if (options.playPauseHidden &&
         YTKACEOverlayTokenMatches(token, @[@"playpause", @"play_pause"])) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.MoreButtonHidden") &&
+    if (options.moreButtonHidden &&
         YTKACEOverlayTokenMatches(token, @[@"overflowbutton", @"settingsbutton", @"morebutton"])) {
         return YES;
     }
@@ -603,7 +625,7 @@ static void YTKACESetOverlayForcedVisible(UIView *view, BOOL forced) {
     }
 }
 
-// Debug only: observe existing gestures without introducing a recognizer.
+// Debug only. Never read labels or video titles into the diagnostic.
 void YTKACETraceSeekFeedback(UIView *source, NSString *event);
 void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
     if (!YTKACEDebugLogsEnabled() || !NSThread.isMainThread || !source.window) return;
@@ -635,6 +657,8 @@ void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
                     [layers addObject:child];
                 }
                 NSString *name = NSStringFromClass([l.delegate class] ?: l.class);
+                // The 24 individual arrow glyphs crowd out the scrubber. Keep their containers.
+                if ([name hasSuffix:@"DoubleTapChevronView"]) continue;
                 CGSize size = l.bounds.size;
                 BOOL badge = size.width >= 32 && size.width <= 165 && size.height >= 12 &&
                     size.height <= 46 && (l.cornerRadius > 3 || [l.delegate isKindOfClass:UILabel.class] ||
@@ -654,46 +678,61 @@ void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
     }
 }
 
-@interface YTKACESeekTapProbe : NSObject
+// Some builds use custom recognizers for skip. Sample a second touch on
+// the player, then reject every touch before UIKit can recognize or delay it.
+@interface YTKACESeekTapProbe : NSObject <UIGestureRecognizerDelegate>
+@property(nonatomic, strong) UITapGestureRecognizer *tap;
 @end
 @implementation YTKACESeekTapProbe
-- (void)observeTap:(UITapGestureRecognizer *)tap {
-    if (tap.state != UIGestureRecognizerStateRecognized || !YTKACEDebugLogsEnabled()) return;
-    UIView *v = tap.view;
-    YTKACETraceSeekFeedback(v, [tap locationInView:v].x < CGRectGetMidX(v.bounds) ? @"double-left" : @"double-right");
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (touch.tapCount == 2 && YTKACEDebugLogsEnabled()) {
+        UIView *view = gesture.view;
+        CGFloat x = [touch locationInView:view].x;
+        YTKACETraceSeekFeedback(view, x < CGRectGetMidX(view.bounds) ? @"double-left" : @"double-right");
+    }
+    return NO;
+}
+- (void)dealloc {
+    [_tap.view removeGestureRecognizer:_tap];
 }
 @end
 
-static void YTKACEWatchSeekTap(UIGestureRecognizer *tap) {
+static void YTKACEWatchSeekTap(UIView *overlay, BOOL enabled) {
     static char key;
-    if (![tap isKindOfClass:UITapGestureRecognizer.class] ||
-        ((UITapGestureRecognizer *)tap).numberOfTapsRequired != 2) return;
-    YTKACESeekTapProbe *probe = objc_getAssociatedObject(tap, &key);
-    if (YTKACEDebugLogsEnabled() && !probe) {
-        probe = [YTKACESeekTapProbe new];
-        objc_setAssociatedObject(tap, &key, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [tap addTarget:probe action:@selector(observeTap:)];
-    } else if (probe && !YTKACEDebugLogsEnabled()) {
-        [tap removeTarget:probe action:@selector(observeTap:)];
-        objc_setAssociatedObject(tap, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACESeekTapProbe *probe = objc_getAssociatedObject(overlay, &key);
+    if (!enabled || !overlay.window) {
+        if (probe) objc_setAssociatedObject(overlay, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
     }
+    UIView *root = overlay;
+    for (UIView *v = overlay.superview; v && v != overlay.window; v = v.superview) {
+        NSString *name = NSStringFromClass(v.class);
+        if ([name isEqualToString:@"YTPlayerView"]) { root = v; break; }
+        if ([name isEqualToString:@"YTMainAppVideoPlayerOverlayView"]) root = v;
+    }
+    if (!probe) {
+        probe = [YTKACESeekTapProbe new];
+        probe.tap = [[UITapGestureRecognizer alloc] initWithTarget:nil action:NULL];
+        probe.tap.cancelsTouchesInView = NO;
+        probe.tap.delaysTouchesBegan = NO;
+        probe.tap.delaysTouchesEnded = NO;
+        probe.tap.delegate = probe;
+        objc_setAssociatedObject(overlay, &key, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (probe.tap.view != root) [root addGestureRecognizer:probe.tap];
 }
 
-static void YTKACEApplyOverlayBehavior(UIView *view) {
-    NSString *token = YTKACEOverlayToken(view);
-    BOOL playPause = YTKACEOverlayTokenMatches(token, @[
+static void YTKACEApplyOverlayBehavior(UIView *view, NSString *token,
+                                       const YTKACEOverlayOptions &options) {
+    BOOL force = (options.alwaysShowPlayPause && YTKACEOverlayTokenMatches(token, @[
         @"playpause", @"play_pause", @"playbackbutton"
-    ]);
-    BOOL control = [view isKindOfClass:UIControl.class] ||
-        YTKACEOverlayTokenMatches(token, @[@"control", @"button"]);
-    BOOL force = (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.AlwaysShowPlayPause") && playPause) ||
-        (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.AlwaysShowControls") && control);
+    ])) || (options.alwaysShowControls && ([view isKindOfClass:UIControl.class] ||
+        YTKACEOverlayTokenMatches(token, @[@"control", @"button"])));
     YTKACESetOverlayForcedVisible(view, force);
 
     BOOL previousNext = YTKACEOverlayTokenMatches(
         token, YTKACEPreviousNextTokens());
-    BOOL disablePreviousNext = YTKACEOverlayPreference(
-        @"YTKACE.Preference.Overlay.PreviousNextDisabled");
+    BOOL disablePreviousNext = options.previousNextDisabled;
     if ([view isKindOfClass:UIControl.class]) {
         UIControl *controlView = (UIControl *)view;
         NSNumber *baseline = objc_getAssociatedObject(
@@ -731,7 +770,7 @@ static void YTKACEApplyOverlayBehavior(UIView *view) {
         view,
         YTKACEOverlayTransformAssociation
     );
-    if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.CompactPreviousNext") && previousNext) {
+    if (options.compactPreviousNext && previousNext) {
         if (transform == nil) {
             objc_setAssociatedObject(view,
                                      YTKACEOverlayTransformAssociation,
@@ -756,12 +795,11 @@ static void YTKACEApplyOverlayBehavior(UIView *view) {
             ((UITapGestureRecognizer *)recognizer).numberOfTapsRequired < 2) {
             continue;
         }
-        YTKACEWatchSeekTap(recognizer);
         NSNumber *baseline = objc_getAssociatedObject(
             recognizer,
             YTKACEDoubleTapAssociation
         );
-        if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DoubleTapDisabled")) {
+        if (options.doubleTapDisabled) {
             if (baseline == nil) {
                 objc_setAssociatedObject(recognizer,
                                          YTKACEDoubleTapAssociation,
@@ -779,16 +817,17 @@ static void YTKACEApplyOverlayBehavior(UIView *view) {
     }
 }
 
-static void YTKACEApplyOverlayTree(UIView *view) {
-    YTKACEApplyOverlayBehavior(view);
-    YTKACESetOverlayHidden(view, YTKACEOverlayShouldHide(view));
+static void YTKACEApplyOverlayTree(UIView *view, const YTKACEOverlayOptions &options) {
+    NSString *token = YTKACEOverlayToken(view);
+    YTKACEApplyOverlayBehavior(view, token, options);
+    YTKACESetOverlayHidden(view, YTKACEOverlayShouldHide(view, token, options));
     for (UIView *subview in view.subviews) {
-        YTKACEApplyOverlayTree(subview);
+        YTKACEApplyOverlayTree(subview, options);
     }
 }
 
 static void YTKACEApplyOverlaySelectors(id overlay) {
-    NSDictionary<NSString *, NSString *> *selectors = @{
+    static NSDictionary<NSString *, NSString *> *const selectors = @{
         @"autoplaySwitch": @"YTKACE.Preference.Overlay.AutoplayHidden",
         @"autoplayButton": @"YTKACE.Preference.Overlay.AutoplayHidden",
         @"captionsButton": @"YTKACE.Preference.Overlay.CaptionsButtonHidden",
@@ -995,17 +1034,19 @@ static void UpdateLivePlate(CALayer *badge, CALayer *text, UIColor *fill) {
     CGFloat radius = badge.cornerRadius > 0 ? badge.cornerRadius :
         MIN(4.0, CGRectGetHeight(badge.bounds) * .2);
     if (plate.cornerRadius != radius) plate.cornerRadius = radius;
-    plate.maskedCorners = badge.maskedCorners;
-    plate.cornerCurve = badge.cornerCurve;
+    if (plate.maskedCorners != badge.maskedCorners) plate.maskedCorners = badge.maskedCorners;
+    if (![plate.cornerCurve isEqualToString:badge.cornerCurve]) plate.cornerCurve = badge.cornerCurve;
     NSArray<CALayer *> *children = badge.sublayers;
     NSUInteger pos = [children indexOfObjectIdenticalTo:front];
     if (pos == NSNotFound) return;
     if (pos == 0 || children[pos - 1] != plate) {
         [plate removeFromSuperlayer];
         [badge insertSublayer:plate below:front];
-        YTKACEDebugLog(@"thumb-badge", @"live fill installed size=%@ contents=%d opacity=%.2f children=%lu",
-            NSStringFromCGSize(badge.bounds.size), badge.contents != nil, badge.opacity,
-            (unsigned long)badge.sublayers.count);
+        if (YTKACEDebugLogsEnabled()) {
+            YTKACEDebugLog(@"thumb-badge", @"live fill installed size=%@ contents=%d opacity=%.2f children=%lu",
+                NSStringFromCGSize(badge.bounds.size), badge.contents != nil, badge.opacity,
+                (unsigned long)badge.sublayers.count);
+        }
     }
 }
 
@@ -1145,8 +1186,9 @@ static void ApplyThumbnailFill(id node, CALayer *foreground, CALayer *badge, BOO
         [targets removeAllObjects];
     }
     if (badge) {
-        UIColor *fill = live ? [UIColor colorWithRed:230.0/255.0 green:0 blue:35.0/255.0 alpha:1]
-                             : [UIColor colorWithWhite:0 alpha:0.50];
+        static UIColor *const liveFill = [UIColor colorWithRed:230.0/255.0 green:0 blue:35.0/255.0 alpha:1];
+        static UIColor *const timeFill = [UIColor colorWithWhite:0 alpha:0.50];
+        UIColor *fill = live ? liveFill : timeFill;
         if (!live && badge.opaque) {
             objc_setAssociatedObject(badge, &badgeOpaque, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             badge.opaque = NO;
@@ -1171,7 +1213,7 @@ static void ApplyThumbnailFill(id node, CALayer *foreground, CALayer *badge, BOO
             objc_setAssociatedObject(badge, &durationOriginal, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (!bg || !CGColorEqualToColor(bg, fill.CGColor)) badge.backgroundColor = fill.CGColor;
-        objc_setAssociatedObject(badge, &durationApplied, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (previous != fill) objc_setAssociatedObject(badge, &durationApplied, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [CATransaction commit];
 }
@@ -1187,7 +1229,9 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
             QueueBadge(node);
         }
     } else {
-        objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (objc_getAssociatedObject(node, &badgeLinked))
+            objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(node, &durationTarget)) return;
     }
     CALayer *badge = match ? ThumbnailBadge(text, node, live) : nil;
     static unsigned int samples[4];
@@ -2340,13 +2384,11 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               &OriginalFullscreenActionsSizeThatFits);
     YTKACERegisterOverlayConfigurator(@"visibility", ^(UIView *overlay,
                                                         UIStackView *stack) {
-        for (UIView *p = overlay; p && p != overlay.window; p = p.superview) {
-            for (UIGestureRecognizer *tap in p.gestureRecognizers) YTKACEWatchSeekTap(tap);
-            if (p == overlay.superview.superview) break;
-        }
+        const YTKACEOverlayOptions options{};
+        YTKACEWatchSeekTap(overlay, YTKACEDebugLogsEnabled() && !options.doubleTapDisabled);
         for (UIView *subview in overlay.subviews) {
             if (subview != stack) {
-                YTKACEApplyOverlayTree(subview);
+                YTKACEApplyOverlayTree(subview, options);
             }
         }
         YTKACEApplyOverlaySelectors(overlay);

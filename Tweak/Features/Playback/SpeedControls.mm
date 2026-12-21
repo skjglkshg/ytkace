@@ -688,6 +688,8 @@ static void YTKACERestoreHoldRate(void) {
     });
 }
 
+static __weak UIView *holdSource;
+static NSString *const YTKACEHideHoldKey = @"YTKACE.Preference.Player.HoldIndicatorHidden";
 static void YTKACEUpdateHoldBadge(UIView *source, BOOL active);
 
 static void YTKACESpeedmasterActivated(id receiver, SEL selector, BOOL active) {
@@ -709,7 +711,10 @@ extern void YTKACETraceSeekFeedback(UIView *source, NSString *event);
 
 static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
                                        UILongPressGestureRecognizer *recognizer) {
-    if (recognizer.state == UIGestureRecognizerStateBegan) YTKACEHoldPillActive = YES;
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        holdSource = recognizer.view;
+        YTKACEHoldPillActive = YES;
+    }
     if (OriginalSpeedmasterLongPress != NULL) {
         ((void (*)(id, SEL, id))OriginalSpeedmasterLongPress)(receiver, selector,
                                                               recognizer);
@@ -766,10 +771,133 @@ static BOOL YTKACELooksLikeSpeedPill(NSString *text) {
 
 static id YTKACESpeedValue(id object, NSString *name);
 static __weak id holdBadgeText;
-static __weak UIView *holdSource;
 static __weak CALayer *holdBadgeLayer;
 static CALayer *holdMask, *savedHoldMask;
 static NSUInteger holdGeneration;
+
+// On newer players the existing 12 pt scrubber expands into the speed
+// label. Clip only its artwork. The native frame, touch handling and timing
+// stay intact, including when the user changes speed during a hold.
+static IMP OriginalHoldDotLayout, OriginalHoldDotFrame, OriginalHoldLabelLayout;
+static __weak UIView *holdDot, *holdLabel;
+static CALayer *dotMask, *dotFill, *nativeDotMask, *labelMask, *nativeLabelMask;
+static CGFloat holdDotDiameter, holdDotAnchor;
+
+static void YTKACEClearHoldDot(void) {
+    if (!dotMask && !labelMask) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (dotMask && holdDot.layer.mask == dotMask) holdDot.layer.mask = nativeDotMask;
+    if (labelMask && holdLabel.layer.mask == labelMask) holdLabel.layer.mask = nativeLabelMask;
+    [dotFill removeFromSuperlayer];
+    dotMask = dotFill = nativeDotMask = labelMask = nativeLabelMask = nil;
+    holdDot = holdLabel = nil;
+    [CATransaction commit];
+}
+
+static BOOL YTKACEExpandedSpeedDot(CGSize size) {
+    return size.height >= 15 && size.height <= 44 &&
+           size.width > size.height * 1.35 && size.width <= 180;
+}
+
+static CGFloat YTKACEHoldDotX(CGFloat origin, CGFloat width, CGFloat trackWidth,
+                               CGFloat anchor, CGFloat radius) {
+    // Near either end the wide pill is clamped against the track edge.
+    // Its center is no longer the position of the unexpanded thumb.
+    if (origin <= 0.5 || origin + width >= trackWidth - 0.5)
+        return MAX(radius, MIN(width - radius, anchor - origin));
+    return width * 0.5;
+}
+
+static void YTKACEUpdateHoldDot(UIView *dot, CGRect previous) {
+    if (!YTKACEExpandedSpeedDot(dot.bounds.size) || !dot.window) {
+        if (dot == holdDot) YTKACEClearHoldDot();
+        return;
+    }
+    UIView *source = holdSource;
+    if (!YTKACEHoldPillActive || !source.window || source.window != dot.window) return;
+    CALayer *layer = dot.layer;
+    if (dot != holdDot || layer.mask != dotMask) {
+        if (!YTKACEFeatureEnabled(YTKACEHideHoldKey)) return;
+        UIView *player = source;
+        while (player.superview && player.superview != source.window &&
+               ![NSStringFromClass(player.class) isEqualToString:@"YTPlayerView"]) {
+            player = player.superview;
+        }
+        if (![dot isDescendantOfView:player]) return;
+        YTKACEClearHoldDot();
+        if (CGRectIsNull(previous)) {
+            CALayer *visible = layer.presentationLayer;
+            previous = visible ? visible.frame : CGRectZero;
+        }
+        CGFloat size = CGRectGetHeight(previous);
+        BOOL normal = size >= 8 && size <= 16 && fabs(CGRectGetWidth(previous) - size) <= 2;
+        holdDotDiameter = normal ? size : 12.0;
+        holdDotAnchor = normal ? CGRectGetMidX(previous) : CGRectGetMidX(dot.frame);
+        if (!normal && CGRectGetMinX(dot.frame) <= CGRectGetMinX(dot.superview.bounds) + 0.5)
+            holdDotAnchor = CGRectGetMinX(dot.frame) + holdDotDiameter / 2;
+        else if (!normal && CGRectGetMaxX(dot.frame) >= CGRectGetMaxX(dot.superview.bounds) - 0.5)
+            holdDotAnchor = CGRectGetMaxX(dot.frame) - holdDotDiameter / 2;
+        holdDot = dot;
+        nativeDotMask = layer.mask;
+        dotMask = [CALayer layer];
+        dotMask.backgroundColor = UIColor.blackColor.CGColor;
+        dotFill = [CALayer layer];
+        dotFill.backgroundColor = YTKACEProgressScrubberTint().CGColor;
+        dotFill.zPosition = 100;
+        if (YTKACEDebugLogsEnabled()) YTKACEDebugLog(@"seek-ui", @"hold compact dot=%@ diameter=%.1f",
+            NSStringFromCGSize(dot.bounds.size), (double)holdDotDiameter);
+    }
+    CGFloat radius = holdDotDiameter / 2;
+    CGFloat x = YTKACEHoldDotX(CGRectGetMinX(dot.frame) - CGRectGetMinX(dot.superview.bounds),
+        CGRectGetWidth(dot.bounds), CGRectGetWidth(dot.superview.bounds),
+        holdDotAnchor - CGRectGetMinX(dot.superview.bounds), radius);
+    CGRect clip = CGRectMake(CGRectGetMinX(dot.bounds) + x - radius,
+        CGRectGetMidY(dot.bounds) - radius, holdDotDiameter, holdDotDiameter);
+    if (layer.mask == dotMask && dotFill.superlayer == layer &&
+        CGRectEqualToRect(dotMask.frame, clip) && CGRectEqualToRect(dotFill.frame, dot.bounds)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    dotMask.frame = clip;
+    dotMask.cornerRadius = radius;
+    dotFill.frame = dot.bounds;
+    if (dotFill.superlayer != layer) [layer addSublayer:dotFill];
+    if (layer.mask != dotMask) layer.mask = dotMask;
+    [CATransaction commit];
+}
+
+static void YTKACEHoldDotLayout(UIView *dot, SEL cmd) {
+    ((void (*)(id, SEL))OriginalHoldDotLayout)(dot, cmd);
+    if (YTKACEHoldPillActive || dotMask) YTKACEUpdateHoldDot(dot, CGRectNull);
+}
+
+static void YTKACEHoldDotFrame(UIView *dot, SEL cmd, CGRect frame) {
+    BOOL check = YTKACEHoldPillActive || dotMask != nil;
+    CGRect previous = check ? dot.frame : CGRectNull;
+    ((void (*)(id, SEL, CGRect))OriginalHoldDotFrame)(dot, cmd, frame);
+    if (check) YTKACEUpdateHoldDot(dot, previous);
+}
+
+static void YTKACEHoldLabelLayout(UIView *label, SEL cmd) {
+    ((void (*)(id, SEL))OriginalHoldLabelLayout)(label, cmd);
+    if (!YTKACEHoldPillActive || !YTKACEExpandedSpeedDot(label.bounds.size)) return;
+    // Usually the label is inside the clipped dot. Some layouts use siblings.
+    for (UIView *sibling in label.superview.subviews) {
+        if (![NSStringFromClass(sibling.class) isEqualToString:@"YTPlayerBarScrubberDotView"] ||
+            !CGRectIntersectsRect(sibling.frame, label.frame)) continue;
+        YTKACEUpdateHoldDot(sibling, CGRectNull);
+        if (sibling != holdDot || (label == holdLabel && label.layer.mask == labelMask)) return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (labelMask && holdLabel.layer.mask == labelMask) holdLabel.layer.mask = nativeLabelMask;
+        holdLabel = label;
+        nativeLabelMask = label.layer.mask;
+        labelMask = [CALayer layer];
+        label.layer.mask = labelMask;
+        [CATransaction commit];
+        return;
+    }
+}
 
 static BOOL YTKACEIsHoldCaption(NSString *text) {
     if (![text isKindOfClass:NSString.class] || text.length < 2 || text.length > 16) return NO;
@@ -825,7 +953,7 @@ static void YTKACEClearHoldMask(void) {
 }
 
 static void YTKACEMaskHoldBadge(void) {
-    if (!YTKACEHoldPillActive || !YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) return;
+    if (!YTKACEHoldPillActive || !YTKACEFeatureEnabled(YTKACEHideHoldKey)) return;
     CALayer *badge = nil;
     id node = holdBadgeText;
     SEL loaded = NSSelectorFromString(@"isNodeLoaded");
@@ -861,24 +989,36 @@ static void YTKACEMaskHoldBadge(void) {
 }
 
 static void YTKACEUpdateHoldBadge(UIView *source, BOOL active) {
+    // Activation and the gesture callback can report the same hold.
+    static __weak UIView *scheduledSource;
     if (source) holdSource = source;
+    if (active && holdSource && scheduledSource == holdSource) return;
+    scheduledSource = active ? holdSource : nil;
     NSUInteger generation = ++holdGeneration;
     if (!active) {
         holdSource = nil;
         holdBadgeText = nil;
-        if (holdMask) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
-            dispatch_get_main_queue(), ^{ if (generation == holdGeneration) YTKACEClearHoldMask(); });
+        if (holdMask || dotMask) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+            dispatch_get_main_queue(), ^{
+                if (generation != holdGeneration) return;
+                YTKACEClearHoldMask();
+                YTKACEClearHoldDot();
+            });
         return;
     }
-    if (!YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) {
+    if (!YTKACEFeatureEnabled(YTKACEHideHoldKey)) {
+        YTKACEClearHoldDot();
         YTKACEClearHoldMask();
         return;
     }
+    if (!holdSource) return;
     YTKACEMaskHoldBadge();
-    for (NSNumber *delay in @[@0, @45, @160, @350]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.longLongValue * NSEC_PER_MSEC),
+    const int delays[] = {0, 45, 160, 350};
+    for (int delay : delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
-            if (generation == holdGeneration) YTKACEMaskHoldBadge();
+            if (generation == holdGeneration && !dotMask &&
+                (!holdMask || holdBadgeLayer.mask != holdMask)) YTKACEMaskHoldBadge();
         });
     }
 }
@@ -891,7 +1031,7 @@ static void YTKACETextNodeSetAttributedText(id receiver, SEL selector,
     NSString *text = [value isKindOfClass:NSAttributedString.class]
         ? value.string : nil;
     if (YTKACEHoldPillActive && text.length && YTKACEIsHoldCaption(text) &&
-        YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldIndicatorHidden")) {
+        YTKACEFeatureEnabled(YTKACEHideHoldKey)) {
         __weak id weakNode = receiver;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!YTKACEHoldPillActive) return;
@@ -942,6 +1082,12 @@ static BOOL YTKACESpeedmasterEligible(id receiver, SEL selector) {
 }
 
 static void YTKACEInstallHoldSpeedHooks(void) {
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"layoutSubviews",
+        (IMP)YTKACEHoldDotLayout, &OriginalHoldDotLayout);
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"setFrame:",
+        (IMP)YTKACEHoldDotFrame, &OriginalHoldDotFrame);
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberLabelView", @"layoutSubviews",
+        (IMP)YTKACEHoldLabelLayout, &OriginalHoldLabelLayout);
     YTKACEInstallInstanceHook(
         @"YTMainAppVideoPlayerOverlayViewController", @"currentVideoIsEligibleToActivateSpeedmaster",
         (IMP)YTKACESpeedmasterEligible, &OriginalSpeedmasterEligible);

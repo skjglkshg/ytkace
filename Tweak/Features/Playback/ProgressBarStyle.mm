@@ -257,17 +257,7 @@ static UIColor *YTKACEScrubberColor(void) {
 }
 
 UIColor *YTKACEProgressScrubberTint(void) {
-    UIColor *tint = YTKACEProgressStyle() != 0 ? YTKACEScrubberColor()
-        : [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:1.0];
-    static NSString *logged;
-    NSString *state = [NSString stringWithFormat:@"style=%ld main=%@ highlight=%@ scrubber=%@",
-                       (long)YTKACEProgressStyle(), YTKACEPreferenceObject(YTKACEProgressMainColorKey),
-                       YTKACEPreferenceObject(YTKACEProgressGradientColorKey),
-                       YTKACEPreferenceObject(YTKACEProgressScrubberColorKey)];
-    if (![state isEqualToString:logged]) {
-        logged = state;
-    }
-    return tint;
+    return YTKACEProgressStyle() != 0 ? YTKACEScrubberColor() : UIColor.redColor;
 }
 
 
@@ -744,31 +734,33 @@ static CALayer *LoadedThumbnailLayer(id node) {
     return ((CALayer *(*)(id, SEL))objc_msgSend)(node, @selector(layer));
 }
 
+static void YTKACERefreshThumbnailTrack(CALayer *layer) {
+    if (!layer) return;
+    YTKACEUpdateThumbnailTrack(layer);
+    for (CALayer *child in layer.sublayers) YTKACEUpdateThumbnailTrack(child);
+}
+
 static void YTKACEThumbBarApply(id node) {
-    if (!YTKACEProgressStyle() && !YTKACEMasterEnabled()) return;
+    const NSInteger style = YTKACEProgressStyle();
+    if (!style && !YTKACEMasterEnabled()) return;
 
     CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(
         node, NSSelectorFromString(@"bounds"));
     CGFloat width = CGRectGetWidth(bounds);
     CGFloat height = CGRectGetHeight(bounds);
 
-    if (!YTKACEProgressStyle()) {
+    if (!style) {
         if (height <= 0 || height > 6 || width < 1) return;
-        CALayer *layer = LoadedThumbnailLayer(node);
-        if (!layer) return;
-        YTKACEUpdateThumbnailTrack(layer);
-        for (CALayer *child in layer.sublayers) YTKACEUpdateThumbnailTrack(child);
+        YTKACERefreshThumbnailTrack(LoadedThumbnailLayer(node));
         return;
     }
-    NSString *name = NSStringFromClass([node class]);
-    SEL imageGetter = NSSelectorFromString(@"image");
-    SEL imageSetter = NSSelectorFromString(@"setImage:");
+    if (height < 1.0 || height > 4.0 || width < 8.0) return;
+    if (![NSStringFromClass([node class]) isEqualToString:@"ELMImageNode"]) return;
+    SEL imageGetter = @selector(image);
+    SEL imageSetter = @selector(setImage:);
+    if (![node respondsToSelector:imageSetter]) return;
     UIImage *current = [node respondsToSelector:imageGetter]
         ? ((id (*)(id, SEL))objc_msgSend)(node, imageGetter) : nil;
-
-    if (height < 1.0 || height > 4.0 || width < 8.0) return;
-    if (![name isEqualToString:@"ELMImageNode"]) return;
-    if (![node respondsToSelector:imageSetter]) return;
     if (current == nil) return;
 
     BOOL ours = objc_getAssociatedObject(
@@ -1065,12 +1057,14 @@ static IMP OriginalThumbDidDisplay;
 static void YTKACEThumbDidDisplay(id node, SEL selector) {
     if (OriginalThumbDidDisplay) ((void (*)(id, SEL))OriginalThumbDidDisplay)(node, selector);
     // The last image pass can replace the backing material of a compact icon.
-    if (NSThread.isMainThread) {
-        CGSize size = LoadedThumbnailLayer(node).bounds.size;
-        if (size.width >= 9 && size.width <= 24 && size.height >= 9 && size.height <= 24)
-            YTKACEBadgeImageChanged(node);
-    }
-    if (NSThread.isMainThread && !YTKACEProgressStyle()) YTKACEThumbBarApply(node);
+    CALayer *layer = LoadedThumbnailLayer(node);
+    if (!layer) return;
+    CGSize size = layer.bounds.size;
+    if (size.width >= 9 && size.width <= 24 && size.height >= 9 && size.height <= 24)
+        YTKACEBadgeImageChanged(node);
+    // Most completed images are full thumbnails, not thin progress bars.
+    if (size.height > 0 && size.height <= 6 && size.width >= 1 &&
+        !YTKACEProgressStyle() && YTKACEMasterEnabled()) YTKACERefreshThumbnailTrack(layer);
 }
 
 static IMP OriginalGridCellLayout;

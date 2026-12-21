@@ -1630,13 +1630,13 @@ static const void *YTKACEClassTokenAssociation = &YTKACEClassTokenAssociation;
 
 static NSString *YTKACEClassToken(id object) {
     if (object == nil) return @"";
-    NSString *cached = objc_getAssociatedObject(object,
-                                                YTKACEClassTokenAssociation);
+    // The lowercased name is shared by all instances, including recycled rows.
+    Class cls = [object class];
+    if (!cls) return @"";
+    NSString *cached = objc_getAssociatedObject(cls, YTKACEClassTokenAssociation);
     if (cached != nil) return cached;
-    NSString *value = NSStringFromClass([object class]).lowercaseString;
-    if (value == nil) value = @"";
-    objc_setAssociatedObject(object, YTKACEClassTokenAssociation, value,
-                             OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSString *value = NSStringFromClass(cls).lowercaseString ?: @"";
+    objc_setAssociatedObject(cls, YTKACEClassTokenAssociation, value, OBJC_ASSOCIATION_COPY);
     return value;
 }
 

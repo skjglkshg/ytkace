@@ -462,9 +462,10 @@ static BOOL YTKACEReelObjectLooksLikeAd(id object, NSUInteger depth) {
         return YES;
     }
 
-    for (NSString *selectorName in @[
+    static NSArray<NSString *> *const flags = @[
         @"isAd", @"isAdVideo", @"isVideoAd", @"hasAdLoggingData"
-    ]) {
+    ];
+    for (NSString *selectorName in flags) {
         if (YTKACEObjectBool(object, selectorName)) return YES;
     }
 
@@ -477,19 +478,21 @@ static BOOL YTKACEReelObjectLooksLikeAd(id object, NSUInteger depth) {
         if (videoType == 3) return YES;
     }
 
-    for (NSString *selectorName in @[
+    static NSArray<NSString *> *const fields = @[
         @"adLoggingData",
         @"adSlotRenderer",
         @"reelNonVideoAdRenderer",
         @"nonVideoAdRenderer",
         @"sequenceItemAdSelectionRenderer"
-    ]) {
+    ];
+    for (NSString *selectorName in fields) {
         if (YTKACEObjectValue(object, selectorName) != nil) return YES;
     }
 
-    for (NSString *selectorName in @[
+    static NSArray<NSString *> *const children = @[
         @"reelModel", @"command", @"watchModel", @"parentWatchModel"
-    ]) {
+    ];
+    for (NSString *selectorName in children) {
         id child = YTKACEObjectValue(object, selectorName);
         if (child != object && YTKACEReelObjectLooksLikeAd(child, depth + 1)) {
             return YES;
@@ -553,7 +556,7 @@ NSArray *YTKACEFilterAdSections(NSArray *sections) {
         ![sections isKindOfClass:NSArray.class] || sections.count == 0) {
         return sections;
     }
-    NSMutableIndexSet *drop = [NSMutableIndexSet indexSet];
+    NSMutableIndexSet *drop = nil;
     for (NSUInteger index = 0; index < sections.count; index++) {
         id section = sections[index];
         SEL contentsSelector = @selector(contentsArray);
@@ -563,6 +566,7 @@ NSArray *YTKACEFilterAdSections(NSArray *sections) {
         if (![contents isKindOfClass:NSArray.class]) contents = nil;
         if (contents.count == 0) {
             if (YTKACEObjectHasAd(section)) {
+                if (!drop) drop = [NSMutableIndexSet indexSet];
                 [drop addIndex:index];
             }
             continue;
@@ -591,6 +595,7 @@ NSArray *YTKACEFilterAdSections(NSArray *sections) {
         if (contentDrop.count != 0) {
             if (![contents isKindOfClass:NSMutableArray.class]) {
                 if (contentDrop.count == contentCount) {
+                    if (!drop) drop = [NSMutableIndexSet indexSet];
                     [drop addIndex:index];
                 }
                 objc_setAssociatedObject(section,
@@ -614,6 +619,7 @@ NSArray *YTKACEFilterAdSections(NSArray *sections) {
                                  @(contents.count),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (contents.count == 0) {
+            if (!drop) drop = [NSMutableIndexSet indexSet];
             [drop addIndex:index];
         }
     }
