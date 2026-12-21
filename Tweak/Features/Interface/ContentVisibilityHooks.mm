@@ -2941,7 +2941,65 @@ static NSString *YTKACEFeedName(id owner) {
 
 // The fixed All control can be a sibling of the horizontal collection.
 // Include only a compact row wrapper, never the feed or its scroll view.
+static char subsRowsKey;
+static IMP subsDrawerHit, subsHeaderHit;
+
+// Only retry a miss over the visible strip. UIKit still selects the actual
+// cell and handles horizontal pans through its normal gesture recognizers.
+static UIView *SubsStripHit(UIView *host, SEL cmd, CGPoint point, UIEvent *event, IMP original) {
+    UIView *hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))original)(host, cmd, point, event);
+    NSHashTable *rows = objc_getAssociatedObject(host, &subsRowsKey);
+    if (!rows || !host.window || host.hidden || !host.userInteractionEnabled || host.alpha <= .01 ||
+        !YTKACEMasterEnabled() || [hit isKindOfClass:UIControl.class]) return hit;
+    for (UIView *row in rows.allObjects) {
+        if (row.window != host.window || ![row isDescendantOfView:host] ||
+            [hit isDescendantOfView:row]) continue;
+        CGPoint local = [row convertPoint:point fromView:host];
+        if (!CGRectContainsPoint(row.bounds, local)) continue;
+        BOOL visible = YES;
+        for (UIView *v = row; v && v != host; v = v.superview) {
+            if (v.hidden || v.alpha <= .01 || !v.userInteractionEnabled ||
+                (v.clipsToBounds && !CGRectContainsPoint(v.bounds, [v convertPoint:point fromView:host]))) {
+                visible = NO;
+                break;
+            }
+        }
+        if (!visible) continue;
+        // Leave the pinned All button and other header controls alone.
+        UIView *common = row.superview;
+        while (common && common != host && common.bounds.size.height <= 130) {
+            if ([hit isDescendantOfView:common] && hit != common && ![row isDescendantOfView:hit]) return hit;
+            common = common.superview;
+        }
+        UIView *target = [row hitTest:local withEvent:event];
+        if (target && (target != row || [row isKindOfClass:UIScrollView.class])) return target;
+    }
+    return hit;
+}
+
+static UIView *SubsDrawerHit(UIView *host, SEL cmd, CGPoint p, UIEvent *event) {
+    return SubsStripHit(host, cmd, p, event, subsDrawerHit);
+}
+
+static UIView *SubsHeaderHit(UIView *host, SEL cmd, CGPoint p, UIEvent *event) {
+    return SubsStripHit(host, cmd, p, event, subsHeaderHit);
+}
+
+static void TrackSubsRow(UIView *row) {
+    for (UIView *v = row.superview; v; v = v.superview) {
+        if (![v isKindOfClass:NSClassFromString(@"YTSectionListDrawerView")] &&
+            ![v isKindOfClass:NSClassFromString(@"YTMySubsFilterHeaderView")]) continue;
+        NSHashTable *rows = objc_getAssociatedObject(v, &subsRowsKey);
+        if (!rows) {
+            rows = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(v, &subsRowsKey, rows, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [rows addObject:row];
+    }
+}
+
 static void YTKACEStyleAvatarRow(UICollectionView *row) {
+    UIView *target = row;
     YTKACEStyleSubscriptionsHeader(row);
     UIView *parent = row.superview;
     for (int i = 0; parent && i < 3; ++i, parent = parent.superview) {
@@ -2950,17 +3008,20 @@ static void YTKACEStyleAvatarRow(UICollectionView *row) {
         if (parent.bounds.size.height < row.bounds.size.height - 6 ||
             parent.bounds.size.width < 180) continue;
         if (parent.subviews.count > 1) {
+            if (![parent isKindOfClass:NSClassFromString(@"YTMySubsFilterHeaderView")] &&
+                ![parent isKindOfClass:NSClassFromString(@"YTSectionListDrawerView")]) target = parent;
             YTKACEStyleSubscriptionsHeader(parent);
             break;
         }
     }
+    TrackSubsRow(target);
 }
 
 // Some builds mount the horizontal avatar collection beside the filter header.
 static void YTKACECheckAvatarCollection(UICollectionView *row) {
     CGFloat h = row.bounds.size.height;
     if (h < 58 || h > 124 || row.bounds.size.width < row.window.bounds.size.width * .55 ||
-        row.dragging || row.decelerating || !YTKACEOLEDActive(row.traitCollection)) return;
+        row.dragging || row.decelerating || !YTKACEMasterEnabled()) return;
     if (YTKACESurfaceAncestor(row, @"YTMySubsFilterHeaderView")) {
         YTKACEStyleAvatarRow(row);
         return;
@@ -4491,6 +4552,10 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               (IMP)YTKACESearchBarLayout, &OriginalSearchBarLayout);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderViewController", @"loadElementRenderer:",
                               (IMP)YTKACESubsLoadElement, &OriginalSubsLoadElement);
+    YTKACEInstallInstanceHook(@"YTSectionListDrawerView", @"hitTest:withEvent:",
+                              (IMP)SubsDrawerHit, &subsDrawerHit);
+    YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"hitTest:withEvent:",
+                              (IMP)SubsHeaderHit, &subsHeaderHit);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"sizeThatFits:",
                               (IMP)YTKACESubsHeaderSize, &OriginalSubsHeaderSize);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"didMoveToWindow",

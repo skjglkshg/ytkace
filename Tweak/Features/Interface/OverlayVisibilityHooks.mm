@@ -1122,7 +1122,7 @@ static CALayer *ThumbnailBadge(CALayer *text, id node, BOOL live) {
         NSString *key = view.accessibilityIdentifier.lowercaseString;
         if ([key containsString:@"player_overlay"] || [key containsString:@"reel_"]) return nil;
         if ([key containsString:@"avatar"] || [key containsString:@"channel_icon"]) return nil;
-        if (w >= 16 && w <= 136 && h >= 9 && h <= 42 &&
+        if (w >= 16 && w <= (live ? 136 : 184) && h >= 9 && h <= 42 &&
             (part != text || part.backgroundColor || part.cornerRadius > 0) &&
             (!badge || (live && LiveSurface(part)) ||
              (!(live && LiveSurface(badge)) && (!badge.cornerRadius || part.cornerRadius ||
@@ -1218,10 +1218,23 @@ static void ApplyThumbnailFill(id node, CALayer *foreground, CALayer *badge, BOO
     [CATransaction commit];
 }
 
+static BOOL ThumbnailCaption(NSString *label) {
+    if (!label.length || label.length > 32) return NO;
+    if (DurationString(label)) return YES;
+    static NSRegularExpression *caption;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        caption = [NSRegularExpression regularExpressionWithPattern:
+            @"^(?:[0-9０-９][0-9０-９,，. ]* *[+]?[ ]*(?:本 *の *動画|videos?|episodes?|曲|本|話|エピソード)|ミックス(?:リスト)?|mix(?: playlist)?|[♫♪🎵] *([0-9]{1,3}:)?[0-5]?[0-9]:[0-5][0-9])$"
+            options:NSRegularExpressionCaseInsensitive error:NULL];
+    });
+    return [caption firstMatchInString:label options:0 range:NSMakeRange(0, label.length)] != nil;
+}
+
 static void ApplyDuration(id node, CALayer *text, NSString *string) {
     NSString *label = BadgeLabel(string);
     BOOL live = BadgeLive(label);
-    BOOL match = text && (live || DurationString(label)) && YTKACEMasterEnabled();
+    BOOL match = text && (live || ThumbnailCaption(label)) && YTKACEMasterEnabled();
     if (match) {
         LinkBadge(node, text);
         if (!objc_getAssociatedObject(node, &badgeLinked)) {
@@ -1250,17 +1263,21 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
     ApplyThumbnailFill(node, text, badge, live);
 }
 
-// Library shelves use a single centered glyph instead of a time label.
+// Shorts and library shelves use a single centered glyph instead of a time label.
 // Check the padded container, not the glyph or the entire thumbnail.
-static CALayer *LibraryIconBadge(id node, CALayer *icon) {
+static CALayer *ThumbnailIconBadge(id node, CALayer *icon) {
     CGSize size = icon.bounds.size;
     if (size.width < 9 || size.width > 24 || size.height < 9 || size.height > 24 ||
         fabs(size.width - size.height) > 5 || !YTKACEMasterEnabled()) return nil;
     CALayer *badge = nil;
-    BOOL library = NO;
+
     CALayer *part = icon.superlayer;
     for (int i = 0; part && i < 12; ++i, part = part.superlayer) {
         if ([part.delegate isKindOfClass:UIScrollView.class]) break;
+        UIView *owner = [part.delegate isKindOfClass:UIView.class] ? (UIView *)part.delegate : nil;
+        NSString *key = owner.accessibilityIdentifier.lowercaseString;
+        if ([key containsString:@"player_overlay"] || [key containsString:@"avatar"] ||
+            [key containsString:@"channel_icon"] || [key containsString:@"reel_player"]) return nil;
         CGFloat w = part.bounds.size.width, h = part.bounds.size.height;
         if (w >= 20 && w <= 44 && h >= 14 && h <= 30 && w >= h * 1.12 && w <= h * 1.85) {
             if (LiveSurface(part) || objc_getAssociatedObject(part, &livePlateKey)) return nil;
@@ -1274,8 +1291,6 @@ static CALayer *LibraryIconBadge(id node, CALayer *icon) {
         // Bind before the first thumbnail frame is known. The existing
         // image callbacks then retry only icons inside that thumbnail.
         if (badge == part && !objc_getAssociatedObject(node, &badgeLinked)) {
-            library = YTKACEIsLibraryThumbnail(part);
-            if (!library) return nil;
             LinkBadge(node, icon);
             objc_setAssociatedObject(node, &badgeLinked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             QueueBadge(node);
@@ -1289,7 +1304,7 @@ static CALayer *LibraryIconBadge(id node, CALayer *icon) {
             BOOL thumbnail = w >= h * 1.35 && w <= h * 2.2 && dy >= -1 && dy <= 18;
             BOOL card = h >= w * 0.55 && h <= w * 1.6 && inset >= -1 && inset <= 18;
             if (dx >= -1 && dx <= 18 && (thumbnail || card))
-                return (library || YTKACEIsLibraryThumbnail(part)) ? badge : nil;
+                return badge;
         }
         if ([part.delegate isKindOfClass:UICollectionViewCell.class]) break;
     }
@@ -1306,7 +1321,7 @@ static void ExitThumbnailIcon(id node, SEL cmd) {
 }
 
 static void RefreshThumbnailIcon(id node, CALayer *icon) {
-    CALayer *badge = icon.superlayer ? LibraryIconBadge(node, icon) : nil;
+    CALayer *badge = icon.superlayer ? ThumbnailIconBadge(node, icon) : nil;
     if (badge || objc_getAssociatedObject(node, &durationTarget))
         ApplyThumbnailFill(node, icon, badge, NO);
 }
@@ -1329,7 +1344,7 @@ static void RefreshBadgeNode(id node, CALayer *ancestor) {
     id value = YTKACEElementsValue(node, @"attributedText");
     NSString *raw = [value isKindOfClass:NSAttributedString.class] ? [value string] : nil;
     if (!raw && [node isKindOfClass:UILabel.class]) raw = ((UILabel *)node).text;
-    if (raw.length <= 14 || objc_getAssociatedObject(node, &durationTarget))
+    if (raw.length <= 32 || objc_getAssociatedObject(node, &durationTarget))
         ApplyDuration(node, layer, raw);
 }
 
@@ -1390,7 +1405,7 @@ static void BadgeLayout(id node, SEL cmd) {
 static void RefreshVideoText(id node, CALayer *layer) {
     id value = YTKACEElementsValue(node, @"attributedText");
     NSAttributedString *text = [value isKindOfClass:NSAttributedString.class] ? value : nil;
-    if (text.length <= 14 || objc_getAssociatedObject(node, &durationTarget))
+    if (text.length <= 32 || objc_getAssociatedObject(node, &durationTarget))
         ApplyDuration(node, layer, text.string);
     if (!text.length || ![node respondsToSelector:@selector(setAttributedText:)]) return;
     UIFont *font = [text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
@@ -1417,7 +1432,7 @@ void YTKACEUpdateVideoText(UIView *view) {
     id node = YTKACEElementsValue(view, @"asyncdisplaykit_node");
     if ([node isKindOfClass:NSClassFromString(@"ELMTextNode")]) {
         RefreshVideoText(node, view.layer);
-    } else if (view.bounds.size.width <= 124 && view.bounds.size.height <= 42) {
+    } else if (view.bounds.size.width <= 184 && view.bounds.size.height <= 42) {
         if ([node isKindOfClass:NSClassFromString(@"ELMImageNode")])
             RefreshThumbnailIcon(node, view.layer);
         for (UIView *child in view.subviews) {
