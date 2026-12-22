@@ -2,7 +2,7 @@
 
 
 
-static const NSUInteger YTKACEDownloadLogLimit = 512 * 1024;
+static const NSUInteger YTKACEDownloadLogLimit = 10 * 1024 * 1024;
 
 static NSURL *YTKACEDownloadLogURL(void) {
     static NSURL *cached = nil;
