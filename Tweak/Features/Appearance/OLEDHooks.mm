@@ -194,6 +194,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
 @property(nonatomic, weak) UIView *statusBar;
 @property(nonatomic) BOOL watchStatus;
 @property(nonatomic) BOOL painting;
+- (void)scheduleUpdate;
 - (void)trackLayers:(NSSet<CALayer *> *)layers;
 @end
 
@@ -1009,12 +1010,12 @@ static void YTKACERecheckStrip(UIView *strip) {
         !YTKACEOLEDActive(strip.traitCollection)) return;
     objc_setAssociatedObject(strip, &stripRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakStrip = strip;
-    const int delays[] = {0, 60, 240, 600, 1500, 2500};
+    const int delays[] = {80, 600};
     for (int delay : delays) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             UIView *current = weakStrip;
             if (!current) return;
-            if (delay == 2500) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (delay == 600) objc_setAssociatedObject(current, &stripRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (current.window) YTKACEPaintStrip(current);
         });
     }
@@ -1035,6 +1036,12 @@ static void YTKACEApplySubscriptionsStrip(UIView *strip) {
     BOOL first = ![subscriptionStrips containsObject:strip];
     if (first) [subscriptionStrips addObject:strip];
     BOOL reset = ![strip.backgroundColor isEqual:UIColor.blackColor] && YTKACEOLEDActive(strip.traitCollection);
+    YTKACEOLEDSurfaceObserver *observer = objc_getAssociatedObject(strip, &surfaceObserverKey);
+    if (!first && !reset && observer && strip.window && YTKACEOLEDActive(strip.traitCollection)) {
+        // Header, drawer and avatar callbacks can all fire in one scroll frame.
+        [observer scheduleUpdate];
+        return;
+    }
     YTKACEPaintStrip(strip);
     if (strip.window && (first || reset)) YTKACERecheckStrip(strip);
 }

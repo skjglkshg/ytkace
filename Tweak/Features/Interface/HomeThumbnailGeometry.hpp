@@ -16,6 +16,10 @@ inline bool candidate(double feed, double card, double row, double x, double y,
            row - y - media >= 28;
 }
 
+inline bool retryTap(bool portrait, bool background, bool inside, bool moving, bool enabled) {
+    return portrait && background && inside && !moving && enabled;
+}
+
 // Allow pixel rounding, but require the metadata to move with the image.
 inline bool settled(double width, double oldMedia, double oldRow, double media, double row) {
     return std::abs(media - height(width)) <= 2 && row - media >= 28 &&

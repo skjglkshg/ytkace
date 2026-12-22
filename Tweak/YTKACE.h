@@ -127,7 +127,7 @@ void YTKACERefreshInitialTitle(UIView *wrapper);
 void YTKACEInstallShortsFeedFilterHooks(void);
 void YTKACEInstallSideloadCompatibilityHooks(void);
 void YTKACEInstallCastCompatibilityHooks(void);
-void YTKACEStartCastDiscovery(void);
+void YTKACEBeginManualCast(UIView *source);
 void YTKACEInstallTabBarHooks(void);
 void YTKACEInstallDuoTabBarHooks(void);
 void YTKACEInstallDuoDeskPlayerHooks(void);

@@ -9,6 +9,7 @@
 // network is also probed for DIAL device descriptions over plain HTTP, and each TV
 // found is handed to YouTube as the SSDP reply it would have sent.
 #import "../Downloads/DownloadLog.h"
+#include "CastWindow.hpp"
 
 #import <Foundation/Foundation.h>
 #import <arpa/inet.h>
@@ -259,8 +260,9 @@ static void YTKACEInjectReplies(uint16_t port) {
     close(fd);
 }
 
-static void YTKACEProbeNetwork(uint16_t port) {
+static void YTKACEProbeNetwork(uint16_t port, unsigned token) {
     dispatch_async(YTKACECastQueue(), ^{
+        if (!token || token != YTKACEManualCastWindow()) return;
         if (YTKACEDialDevices == nil) YTKACEDialDevices = [NSMutableDictionary dictionary];
         if (YTKACEDialSeen == nil) YTKACEDialSeen = [NSMutableDictionary dictionary];
         YTKACELoadKnownTVs();
@@ -272,16 +274,18 @@ static void YTKACEProbeNetwork(uint16_t port) {
             in_addr_t local = 0, mask = 0;
             NSMutableDictionary *found = [NSMutableDictionary dictionary];
             NSDate *start = NSDate.date;
-            if (YTKACELocalNetwork(&local, &mask)) {
+            if (token == YTKACEManualCastWindow() && YTKACELocalNetwork(&local, &mask)) {
                 dispatch_group_t group = dispatch_group_create();
                 NSObject *lock = [NSObject new];
                 for (NSArray *open in YTKACEOpenPorts(local, mask)) {
+                    if (token != YTKACEManualCastWindow()) break;
                     struct in_addr address = {htonl([open[0] unsignedIntValue])};
                     NSString *host = [NSString stringWithUTF8String:inet_ntoa(address)];
                     for (NSArray *endpoint in YTKACEDialEndpoints()) {
                         if (![endpoint[0] isEqual:open[1]]) continue;
                         dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                             for (NSString *path in endpoint[1]) {
+                                if (token != YTKACEManualCastWindow()) break;
                                 NSString *text = [NSString stringWithFormat:@"http://%@:%@%@", host, open[1], path];
                                 NSString *udn = YTKACEDialUDN([NSURL URLWithString:text]);
                                 if (udn.length == 0) continue;
@@ -310,7 +314,7 @@ static void YTKACEProbeNetwork(uint16_t port) {
                 }
                 YTKACESaveKnownTVs();
                 YTKACEProbing = NO;
-                YTKACEInjectReplies(port);
+                if (token == YTKACEManualCastWindow()) YTKACEInjectReplies(port);
             });
         });
     });
@@ -332,6 +336,10 @@ static BOOL YTKACEForceUnicast(void) {
 
 static ssize_t YTKACECastSendto(int fd, const void *buffer, size_t length, int flags,
                                 const struct sockaddr *address, socklen_t addressLength) {
+    // Leave native traffic and active sessions alone. The additional
+    // sideload discovery fallback only runs while the picker is open.
+    unsigned token = YTKACEManualCastWindow();
+    if (!token) return sendto(fd, buffer, length, flags, address, addressLength);
     if (!YTKACEIsSSDPMulticast(address)) {
         ssize_t result = sendto(fd, buffer, length, flags, address, addressLength);
         if (YTKACEIsSSDP(address)) {
@@ -349,7 +357,7 @@ static ssize_t YTKACECastSendto(int fd, const void *buffer, size_t length, int f
     }
     NSUInteger sent = YTKACEUnicastSearch(fd, buffer, length, flags);
     YTKACEDebugLog(@"cast", @"SSDP multicast blocked (errno=%d), sent to %lu hosts instead", error, (unsigned long)sent);
-    YTKACEProbeNetwork(YTKACESocketPort(fd));
+    YTKACEProbeNetwork(YTKACESocketPort(fd), token);
     if (sent == 0) {
         errno = error;
         return -1;
@@ -360,7 +368,7 @@ static ssize_t YTKACECastSendto(int fd, const void *buffer, size_t length, int f
 static ssize_t YTKACECastRecvfrom(int fd, void *buffer, size_t length, int flags,
                                   struct sockaddr *address, socklen_t *addressLength) {
     ssize_t result = recvfrom(fd, buffer, length, flags, address, addressLength);
-    if (result >= 15 && strncmp((const char *)buffer, "HTTP/1.1 200 OK", 15) == 0 &&
+    if (YTKACEManualCastWindow() && result >= 15 && strncmp((const char *)buffer, "HTTP/1.1 200 OK", 15) == 0 &&
         memmem(buffer, (size_t)result, "LOCATION:", 9) != NULL) {
         NSString *text = [[NSString alloc] initWithBytes:buffer length:(NSUInteger)result encoding:NSUTF8StringEncoding];
         NSRange start = [text rangeOfString:@"LOCATION: " options:NSCaseInsensitiveSearch];

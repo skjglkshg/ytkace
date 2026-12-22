@@ -2,6 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXPORT void YTKACELayoutPlayerBackdrop(UIView *overlay);
+
 typedef void (^YTKACEOverlayConfigurator)(UIView *overlay, UIStackView *stack);
 
 FOUNDATION_EXPORT void YTKACERegisterOverlayConfigurator(

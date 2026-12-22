@@ -632,7 +632,12 @@ void YTKACETraceSeekFeedback(UIView *source, NSString *event);
 void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
     if (!YTKACEDebugLogsEnabled() || !NSThread.isMainThread || !source.window) return;
     __weak UIView *weakSource = source;
-    const int delays[] = {40, 220, 450};
+    // Sample a burst once instead of walking the player tree on every tap.
+    static CFTimeInterval nextSample;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now < nextSample) return;
+    nextSample = now + 1.0;
+    const int delays[] = {220};
     for (int ms : delays) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             UIView *view = weakSource;
@@ -672,7 +677,7 @@ void YTKACETraceSeekFeedback(UIView *source, NSString *event) {
                     CGRectGetMidY(frame) >= CGRectGetMaxY(root.bounds)-40 ? @"bottom" :
                     (CGRectGetMidY(frame) <= CGRectGetMinY(root.bounds)+65 ? @"top" : @"middle"),
                     NSStringFromCGRect(CGRectIntegral(frame))];
-                if (items.length > 3000) break;
+                if (items.length > 900) break;
             }
             YTKACEDebugLog(@"seek-ui", @"%@ +%dms root=%@ %@ layers=%lu candidates=%@", event, ms,
                 NSStringFromClass(root.class), NSStringFromCGSize(root.bounds.size), (unsigned long)layers.count, items);
@@ -1152,7 +1157,7 @@ static void InstallHomeMeasure(void) {
 // Texture uses {unit, value} for style dimensions. Constrain the thumbnail
 // wrappers rather than resizing the cell or stretching its bitmap.
 typedef struct { NSInteger unit; CGFloat value; } HomeThumbDimension;
-static char homeThumbState, homeSkip, homeCard, homeLastReason, homeClip, homeInteraction;
+static char homeThumbState, homeLastReason, homeClip, homeAttempts;
 static IMP originalHomeHit;
 static void HomeReason(UICollectionViewCell *cell, NSString *reason) {
     if (!YTKACEDebugLogsEnabled() || [objc_getAssociatedObject(cell, &homeLastReason) isEqual:reason]) return;
@@ -1168,7 +1173,9 @@ static BOOL HomeMoving(UICollectionView *feed) {
 @interface YTKACEHomeThumbState : NSObject
 @property(nonatomic, weak) CALayer *media;
 @property(nonatomic, weak) UICollectionViewCell *cell;
-@property(nonatomic, weak) id textNode;
+@property(nonatomic, weak) CALayer *outer;
+@property(nonatomic) BOOL attempted;
+@property(nonatomic) BOOL pending;
 @property(nonatomic) BOOL restored;
 @property(nonatomic, copy) NSIndexPath *path;
 @property(nonatomic, weak) id firstNode;
@@ -1186,17 +1193,31 @@ static BOOL HomeThumbFeed(UICollectionView *feed) {
            YTKACEIsHomeThumbnailFeed(feed);
 }
 
-// At most one deferred adjustment per bound cell. Reuse clears the
-// association, so an old scroll callback cannot touch a new video.
-static void HomeWhenIdle(YTKACEHomeThumbState *state, dispatch_block_t apply) {
-    if (state.restored || !state.cell || objc_getAssociatedObject(state.cell, &homeThumbState) != state) return;
-    if (!state.cell.window || !state.feed || !HomeMoving(state.feed)) {
-        apply();
-        return;
+static BOOL HomeMediaAttached(YTKACEHomeThumbState *state) {
+    UICollectionViewCell *cell = state.cell;
+    if (!cell || !state.feed || ![cell isDescendantOfView:state.feed]) return NO;
+    CALayer *layer = state.media;
+    while (layer && layer != cell.layer) layer = layer.superlayer;
+    return layer != nil && fabs(state.width - state.media.bounds.size.width) <= 2;
+}
+
+// A row can be rebound to another cell by Texture while the previous
+// measurement is being committed. Bound that case across cell lifetimes.
+static BOOL HomeReserveResize(UICollectionView *feed, NSIndexPath *path) {
+    NSMutableDictionary<NSIndexPath *, NSNumber *> *times = objc_getAssociatedObject(feed, &homeAttempts);
+    if (!times) {
+        times = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(feed, &homeAttempts, times, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        HomeWhenIdle(state, apply);
-    });
+    CFTimeInterval now = CACurrentMediaTime();
+    if (times[path] && now - times[path].doubleValue < 4) return NO;
+    if (times.count >= 24) {
+        for (NSIndexPath *old in times.allKeys)
+            if (now - times[old].doubleValue >= 4) [times removeObjectForKey:old];
+        if (times.count >= 24) return NO;
+    }
+    times[path] = @(now);
+    return YES;
 }
 
 static void HomeThumbRemeasure(id node, UICollectionView *feed) {
@@ -1223,13 +1244,18 @@ static NSArray<NSString *> *HomeThumbKeys(void) {
     return keys;
 }
 
-static void RestoreHomeThumb(id textNode, YTKACEHomeThumbState *state) {
-    if (state.restored) return;
+static void RestoreHomeThumb(YTKACEHomeThumbState *state, BOOL rollback) {
+    if (state.restored && rollback) return;
     state.restored = YES;
-    if (textNode && objc_getAssociatedObject(textNode, &homeThumbState) == state)
-        objc_setAssociatedObject(textNode, &homeThumbState, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (state.cell && objc_getAssociatedObject(state.cell, &homeThumbState) == state)
-        objc_setAssociatedObject(state.cell, &homeThumbState, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UICollectionViewCell *cell = state.cell;
+    if (cell && objc_getAssociatedObject(cell, &homeThumbState) == state) {
+        if (!rollback) objc_setAssociatedObject(cell, &homeThumbState, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSNumber *clip = objc_getAssociatedObject(cell, &homeClip);
+        if (clip) {
+            objc_setAssociatedObject(cell, &homeClip, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            cell.clipsToBounds = clip.boolValue;
+        }
+    }
     id first = state.firstNode;
     for (id node in state.saved) {
         if (!first) first = node;
@@ -1241,7 +1267,9 @@ static void RestoreHomeThumb(id textNode, YTKACEHomeThumbState *state) {
                 [style setValue:old[i] forKey:HomeThumbKeys()[i]];
         } @catch (__unused NSException *e) {}
     }
-    if (first) HomeThumbRemeasure(first, [objc_getAssociatedObject(state.cell, &homeSkip) boolValue] ? state.feed : nil);
+    [state.saved removeAllObjects];
+    state.firstNode = nil;
+    if (first && rollback && HomeMediaAttached(state)) HomeThumbRemeasure(first, state.feed);
 }
 
 static BOOL SetHomeThumbHeight(id node, YTKACEHomeThumbState *state) {
@@ -1305,8 +1333,10 @@ static id HomeThumbNode(CALayer *layer) {
 // The duration is evidence of a standard video, not a measurement of the
 // image itself. It may be backed by a UILabel, and its badge may not have
 // a background, or may already have been styled on an earlier layout pass.
+static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt);
+static void ApplyHomeResize(YTKACEHomeThumbState *state);
 static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
-    if (!text || !NSThread.isMainThread || objc_getAssociatedObject(textNode, &homeThumbState)) return;
+    if (!text || !NSThread.isMainThread) return;
     UICollectionViewCell *cell = nil;
     CALayer *media = nil, *outer = nil;
     CALayer *p = text.superlayer;
@@ -1328,7 +1358,7 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     UIView *parent = cell.superview;
     while (parent && ![parent isKindOfClass:UICollectionView.class]) parent = parent.superview;
     UICollectionView *feed = (UICollectionView *)parent;
-    if (!feed.window || !YTKACEMasterEnabled() || objc_getAssociatedObject(cell, &homeSkip)) return;
+    if (!feed.window || !YTKACEMasterEnabled()) return;
     if (!HomeThumbFeed(feed)) { HomeReason(cell, @"surface-or-orientation"); return; }
     // In some templates the time layer is a sibling of the image. Follow
     // only the leading, full-width wrappers above the metadata row.
@@ -1364,102 +1394,120 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
                                    rect.origin.x, rect.origin.y, width, media.bounds.size.height,
                                    feed.window.bounds.size.height > feed.window.bounds.size.width,
                                    true, false)) { HomeReason(cell, @"geometry"); return; }
-    // Keep a weak binding even if sizing fails. Never intercept a different card.
+    // Track the actual artwork, not the transient duration label. YouTube
+    // removes the label when it inserts its inline preview, even when muted.
     if (!objc_getAssociatedObject(cell, &homeClip)) {
         objc_setAssociatedObject(cell, &homeClip, @(cell.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         cell.clipsToBounds = YES;
     }
-    objc_setAssociatedObject(cell, &homeCard, [NSHashTable weakObjectsHashTable], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [(NSHashTable *)objc_getAssociatedObject(cell, &homeCard) addObject:text];
     YTKACEHomeThumbState *state = [YTKACEHomeThumbState new];
     state.media = media;
     state.width = width;
     state.feed = feed;
     state.cell = cell;
     state.path = [feed indexPathForCell:cell];
-    state.textNode = textNode;
-    state.saved = [NSMapTable weakToStrongObjectsMapTable];
+    state.outer = outer;
     objc_setAssociatedObject(cell, &homeThumbState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(textNode, &homeThumbState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak CALayer *weakOuter = outer;
-    __weak CALayer *weakLayer = text;
-    void (^apply)(void) = ^{
-        id target = state.textNode;
-        CALayer *inner = state.media, *last = weakOuter;
-        if (!target || objc_getAssociatedObject(target, &homeThumbState) != state ||
-            objc_getAssociatedObject(state.cell, &homeThumbState) != state) {
-            RestoreHomeThumb(target, state);
-            return;
-        }
-        CALayer *cursor = weakLayer;
-        while (cursor && cursor != state.cell.layer) cursor = cursor.superlayer;
-        CALayer *end = inner;
-        while (end && end != last) end = end.superlayer;
-        CALayer *owner = last;
-        while (owner && owner != state.cell.layer) owner = owner.superlayer;
-        NSIndexPath *now = [state.feed indexPathForCell:state.cell];
-        if (!state.cell.window || !cursor || !end || !owner || !now || (state.path && ![state.path isEqual:now]) ||
-            !HomeThumbFeed(state.feed) ||
-            ![state.cell isDescendantOfView:state.feed] ||
-            fabs(inner.bounds.size.width - width) > 2 || inner.bounds.size.height <= width) {
-            HomeReason(state.cell, @"detached-or-rebound");
-            RestoreHomeThumb(target, state);
-            return;
-        }
-        state.path = now;
-        if (HomeMoving(state.feed)) {
-            HomeReason(state.cell, @"scroll-deferred");
-            RestoreHomeThumb(target, state);
-            return;
-        }
-        CGSize original = inner.bounds.size;
-        CGFloat rowBefore = state.cell.bounds.size.height;
-        id first = nil;
-        for (CALayer *layer = inner; layer; layer = layer.superlayer) {
-            if (fabs(layer.bounds.size.height - original.height) > 2) break;
-            id node = HomeThumbNode(layer);
-            if (node && ![state.saved objectForKey:node]) {
-                BOOL styled = SetHomeThumbHeight(node, state);
-                if (originalHomeMeasure && [node isKindOfClass:NSClassFromString(@"ASDisplayNode")]) {
-                    objc_setAssociatedObject(node, &homeThumbSize, [NSValue valueWithCGSize:original], OBJC_ASSOCIATION_RETAIN);
-                    if (!styled) [state.saved setObject:@[] forKey:node];
-                }
-                if (!first && [state.saved objectForKey:node]) first = node;
-            }
-            if (layer == last) break;
-        }
-        state.firstNode = first;
-        if (!first) {
-            HomeReason(state.cell, @"no-size-node");
-            objc_setAssociatedObject(state.cell, &homeSkip, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            RestoreHomeThumb(target, state);
-            return;
-        }
-        [UIView performWithoutAnimation:^{ HomeThumbRemeasure(first, state.feed); }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            HomeWhenIdle(state, ^{
-                UICollectionViewCell *current = state.cell;
-                if (!current || state.restored || objc_getAssociatedObject(current, &homeThumbState) != state ||
-                    ![state.path isEqual:[state.feed indexPathForCell:current]]) return;
-                CGFloat actual = state.media.bounds.size.height;
-                BOOL ok = home_thumbnail::settled(width, original.height, rowBefore, actual, current.bounds.size.height);
-                YTKACEDebugLog(@"home-thumbnail", @"width=%.1f before=%.1f target=%.1f actual=%.1f cell=%.1f nodes=%lu measure=%d ok=%d",
-                    width, original.height, home_thumbnail::height(width), actual, current.bounds.size.height,
-                    (unsigned long)state.saved.count, originalHomeMeasure != NULL, ok);
-                // A partial resize leaves the native selection rectangle in the wrong place.
-                if (!ok) {
-                    objc_setAssociatedObject(current, &homeSkip, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    [UIView performWithoutAnimation:^{ RestoreHomeThumb(state.textNode, state); }];
-                }
-            });
-        });
-    };
-    if (HomeMoving(feed)) HomeReason(cell, @"wait-for-idle");
-    dispatch_async(dispatch_get_main_queue(), ^{ HomeWhenIdle(state, apply); });
+    ScheduleHomeResize(state, 0);
 }
 
-// Let the native recognizers handle taps. A stale overhanging sibling must
-// never take a touch from the visible card at the collection's index path.
+static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
+    if (state.pending || state.attempted || state.restored) return;
+    state.pending = YES;
+    __weak YTKACEHomeThumbState *weak = state;
+    // Never change a card's layout inside a touch or during inertial scrolling.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (attempt ? 180 : 100) * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        YTKACEHomeThumbState *current = weak;
+        if (!current || current.restored) return;
+        current.pending = NO;
+        if (!current.cell.window || !HomeMediaAttached(current) ||
+            objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
+        if (HomeMoving(current.feed)) {
+            if (attempt < 10) ScheduleHomeResize(current, attempt + 1);
+            else HomeReason(current.cell, @"busy");
+            return;
+        }
+        ApplyHomeResize(current);
+    });
+}
+
+static void ApplyHomeResize(YTKACEHomeThumbState *state) {
+    CALayer *inner = state.media, *last = state.outer;
+    CGFloat width = state.width;
+    CALayer *end = inner;
+    while (end && end != last) end = end.superlayer;
+    NSIndexPath *now = [state.feed indexPathForCell:state.cell];
+    if (!now || (state.path && ![state.path isEqual:now]) || !HomeThumbFeed(state.feed) ||
+        !end || !last || inner.bounds.size.height <= width ||
+        !CGRectIntersectsRect(state.cell.frame, state.feed.bounds)) {
+        HomeReason(state.cell, @"detached-or-rebound");
+        return;
+    }
+    state.path = now;
+    state.attempted = YES;
+    if (!HomeReserveResize(state.feed, now)) {
+        HomeReason(state.cell, @"native-rebind");
+        return;
+    }
+    state.saved = [NSMapTable weakToStrongObjectsMapTable];
+    CGSize original = inner.bounds.size;
+    CGFloat rowBefore = state.cell.bounds.size.height;
+    id first = nil;
+    for (CALayer *layer = inner; layer; layer = layer.superlayer) {
+        if (fabs(layer.bounds.size.height - original.height) > 2) break;
+        id node = HomeThumbNode(layer);
+        if (node && ![state.saved objectForKey:node]) {
+            BOOL styled = SetHomeThumbHeight(node, state);
+            if (originalHomeMeasure && [node isKindOfClass:NSClassFromString(@"ASDisplayNode")]) {
+                objc_setAssociatedObject(node, &homeThumbSize, [NSValue valueWithCGSize:original], OBJC_ASSOCIATION_RETAIN);
+                if (!styled) [state.saved setObject:@[] forKey:node];
+            }
+            if (!first && [state.saved objectForKey:node]) first = node;
+        }
+        if (layer == last) break;
+    }
+    state.firstNode = first;
+    if (!first) {
+        HomeReason(state.cell, @"no-size-node");
+        RestoreHomeThumb(state, YES);
+        return;
+    }
+    [UIView performWithoutAnimation:^{ HomeThumbRemeasure(first, state.feed); }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        UICollectionViewCell *current = state.cell;
+        if (!current || state.restored || objc_getAssociatedObject(current, &homeThumbState) != state) return;
+        BOOL bound = HomeMediaAttached(state) && [state.path isEqual:[state.feed indexPathForCell:current]];
+        CGFloat actual = state.media.bounds.size.height;
+        BOOL ok = bound && home_thumbnail::settled(width, original.height, rowBefore, actual, current.bounds.size.height);
+        YTKACEDebugLog(@"home-thumbnail", @"before=%.1f target=%.1f actual=%.1f row=%.1f nodes=%lu ok=%d",
+            original.height, home_thumbnail::height(width), actual, current.bounds.size.height,
+            (unsigned long)state.saved.count, ok);
+        if (!ok) [UIView performWithoutAnimation:^{ RestoreHomeThumb(state, bound); }];
+    });
+}
+
+// Retry only a background miss inside this card. Prefer the same native
+// inline player that accepted successful taps in the trace. Never synthesize
+// selection, call the delegate, or route a title tap to a different point.
+static UIView *HomeNativeTarget(UIView *view, CGPoint point, UIEvent *event, int depth, int *budget) {
+    if (--*budget < 0 || depth > 14 || view.hidden || view.alpha <= .01 ||
+        !view.userInteractionEnabled || !CGRectContainsPoint(view.bounds, point) ||
+        [view isKindOfClass:UIScrollView.class]) return nil;
+    if ([view isKindOfClass:UIControl.class]) return [view hitTest:point withEvent:event];
+    if ([view isKindOfClass:NSClassFromString(@"YTElementsInlineMutedPlaybackView")]) {
+        return [view hitTest:point withEvent:event] ?: view;
+    }
+    for (UIView *child in view.subviews.reverseObjectEnumerator) {
+        if (*budget <= 0) break;
+        UIView *target = HomeNativeTarget(child, [child convertPoint:point fromView:view], event, depth+1, budget);
+        if (target) return target;
+    }
+    for (UIGestureRecognizer *g in view.gestureRecognizers)
+        if (g.enabled && [g isKindOfClass:UITapGestureRecognizer.class]) return view;
+    return nil;
+}
+
 static UIView *HomeFeedHit(UICollectionView *feed, SEL cmd, CGPoint point, UIEvent *event) {
     UIView *hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))originalHomeHit)(feed, cmd, point, event);
     if (!event || event.type != UIEventTypeTouches || !feed.window || feed.hidden ||
@@ -1468,32 +1516,30 @@ static UIView *HomeFeedHit(UICollectionView *feed, SEL cmd, CGPoint point, UIEve
     NSIndexPath *path = [feed indexPathForItemAtPoint:point];
     UICollectionViewCell *cell = path ? [feed cellForItemAtIndexPath:path] : nil;
     if (!cell || cell.hidden || cell.alpha <= .01 || cell.bounds.size.width < 240) return hit;
-    NSHashTable *binding = objc_getAssociatedObject(cell, &homeCard);
-    CALayer *marker = binding.anyObject;
-    while (marker && marker != cell.layer) marker = marker.superlayer;
-    if ((!marker && !YTKACEDebugLogsEnabled()) || !HomeThumbFeed(feed)) return hit;
+    YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
+    BOOL portrait = state && state.feed == feed && HomeMediaAttached(state) &&
+        (!state.path || [path isEqual:state.path]);
+    if ((!portrait && !YTKACEDebugLogsEnabled()) || !HomeThumbFeed(feed)) return hit;
     CGPoint local = [cell convertPoint:point fromView:feed];
     UIView *result = hit;
-    UIView *other = hit;
-    while (other && other != feed && ![other isKindOfClass:UICollectionViewCell.class]) other = other.superview;
-    BOOL wasEnabled = cell.userInteractionEnabled, contentEnabled = cell.contentView.userInteractionEnabled;
-    BOOL spill = other && other != feed && other != cell &&
-        !CGRectContainsPoint(other.bounds, [other convertPoint:point fromView:feed]);
-    if (marker && (hit == feed || spill || !hit || hit == cell) && !HomeMoving(feed) &&
-        CGRectContainsPoint(cell.bounds, local) && feed.allowsSelection && !feed.editing) {
-        // Only an attached, visible video cell whose native hit missed.
-        // Never synthesize a command or intercept an existing button.
-        if ((!wasEnabled || !contentEnabled) && !objc_getAssociatedObject(cell, &homeInteraction))
-            objc_setAssociatedObject(cell, &homeInteraction, @((wasEnabled ? 1 : 0) | (contentEnabled ? 2 : 0)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!cell.userInteractionEnabled) cell.userInteractionEnabled = YES;
-        if (!cell.contentView.userInteractionEnabled) cell.contentView.userInteractionEnabled = YES;
-        UIView *native = [cell hitTest:local withEvent:event];
-        if (native) result = native;
+    BOOL missed = !hit || hit == feed || hit == cell || hit == cell.contentView;
+    if (home_thumbnail::retryTap(portrait, missed, CGRectContainsPoint(cell.bounds, local),
+        feed.dragging || feed.decelerating || feed.editing || feed.hasUncommittedUpdates,
+        cell.userInteractionEnabled && cell.contentView.userInteractionEnabled)) {
+        UIView *content = cell.contentView;
+        CGPoint inner = [content convertPoint:local fromView:cell];
+        UIView *native = [content hitTest:inner withEvent:event];
+        if (native && native != content && [native isDescendantOfView:cell]) result = native;
+        if (!native || native == content) {
+            int budget = 64;
+            UIView *target = HomeNativeTarget(content, inner, event, 0, &budget);
+            if (target) result = target;
+            else if (native && feed.allowsSelection) result = native;
+        }
     }
-    YTKACEDebugLog(@"home-tap", @"section=%ld item=%ld y=%.0f height=%.0f portrait=%d enabled=%d content=%d hit=%@ routed=%@",
-        (long)path.section, (long)path.item, local.y, cell.bounds.size.height, marker != nil,
-        wasEnabled, contentEnabled,
-        NSStringFromClass(hit.class), NSStringFromClass(result.class));
+    if (portrait) YTKACEDebugLog(@"home-tap", @"section=%ld item=%ld y=%.0f height=%.0f hit=%@ routed=%@ resizing=%d",
+        (long)path.section, (long)path.item, local.y, cell.bounds.size.height,
+        NSStringFromClass(hit.class), NSStringFromClass(result.class), state.pending);
     return result;
 }
 
@@ -1627,13 +1673,6 @@ static BOOL ThumbnailCaption(NSString *label) {
 static void ApplyDuration(id node, CALayer *text, NSString *string) {
     NSString *label = BadgeLabel(string);
     BOOL live = BadgeLive(label);
-    YTKACEHomeThumbState *state = objc_getAssociatedObject(node, &homeThumbState);
-    if (state) {
-        CALayer *parent = text;
-        while (parent && parent != state.cell.layer) parent = parent.superlayer;
-        if (!parent || !DurationString(label) || fabs(state.width - state.media.bounds.size.width) > 2 ||
-            !HomeThumbFeed(state.feed)) RestoreHomeThumb(node, state);
-    }
     BOOL match = text && (live || ThumbnailCaption(label)) && YTKACEMasterEnabled();
     if (match) {
         // A recycled text layer can retain its immediate parent while
@@ -1648,7 +1687,7 @@ static void ApplyDuration(id node, CALayer *text, NSString *string) {
             objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!objc_getAssociatedObject(node, &durationTarget)) return;
     }
-    if (match && !live && !state && [label containsString:@":"]) FitHomeThumb(node, text, label);
+    if (match && !live && [label containsString:@":"]) FitHomeThumb(node, text, label);
     CALayer *badge = match ? ThumbnailBadge(text, node, live) : nil;
     static unsigned int samples[4];
     unsigned int index = (live ? 2 : 0) + (badge ? 1 : 0);
@@ -1756,33 +1795,23 @@ static void RefreshBadgeNode(id node, CALayer *ancestor) {
 // Recheck only the already-linked labels, never traverse the entire feed.
 void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     if (reuse) {
-        NSNumber *interaction = objc_getAssociatedObject(cell, &homeInteraction);
-        if (interaction) {
-            cell.userInteractionEnabled = (interaction.integerValue & 1) != 0;
-            cell.contentView.userInteractionEnabled = (interaction.integerValue & 2) != 0;
-            objc_setAssociatedObject(cell, &homeInteraction, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        NSNumber *clip = objc_getAssociatedObject(cell, &homeClip);
-        if (clip) {
-            cell.clipsToBounds = clip.boolValue;
-            objc_setAssociatedObject(cell, &homeClip, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        objc_setAssociatedObject(cell, &homeSkip, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cell, &homeCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(cell, &homeLastReason, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
     if (state) {
-        if (reuse || !state.textNode || !state.media || !HomeThumbFeed(state.feed) ||
-            fabs(state.width - state.media.bounds.size.width) > 2)
-            RestoreHomeThumb(state.textNode, state);
-        else return;
+        if (reuse || !HomeMediaAttached(state) || !HomeThumbFeed(state.feed) ||
+            (state.path && ![state.path isEqual:[state.feed indexPathForCell:cell]])) {
+            RestoreHomeThumb(state, NO);
+        } else {
+            if (!state.attempted && !state.pending && !HomeMoving(state.feed)) ScheduleHomeResize(state, 0);
+            return;
+        }
     }
     if (reuse || !cell.window || cell.bounds.size.width < 240 ||
         cell.bounds.size.height < cell.bounds.size.width || cell.window.bounds.size.height <= cell.window.bounds.size.width)
         return;
     NSHashTable *labels = objc_getAssociatedObject(cell.layer, &badgeNodes);
-    if (!YTKACEMasterEnabled() || objc_getAssociatedObject(cell, &homeSkip)) return;
+    if (!YTKACEMasterEnabled()) return;
     // A label first measured offscreen may have linked only as far as
     // the card root. Look through the wide wrappers, never into a shelf.
     CALayer *parent = cell.contentView.layer;
@@ -2089,14 +2118,7 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
         ((void (*)(id, SEL))OriginalVideoOverlayLayout)(receiver, selector);
     }
     YTKACEApplyPlayerChips(receiver);
-    Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
-    id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
-    if ([scrim isMemberOfClass:UIView.class]) {
-        UIView *surface = scrim;
-        surface.backgroundColor = UIColor.blackColor;
-        for (CALayer *layer in surface.layer.sublayers) if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
-    }
-
+    YTKACELayoutPlayerBackdrop(receiver);
     YTKACEApplyOverlaySelectors(receiver);
     YTKACEApplyProductVisibility(receiver);
     if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {

@@ -1,4 +1,5 @@
 #import "OverlayButtonHost.h"
+#include "OverlayVisibility.hpp"
 #import "OverlayButtonLayout.h"
 #import "../Features/Downloads/DownloadLog.h"
 #import "../YTKACE.h"
@@ -211,8 +212,7 @@ static BOOL YTKACEAlignOverlayStack(UIView *overlay, UIStackView *stack) {
 }
 
 static BOOL YTKACEKeepControlsVisible(void) {
-    return YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowControls") ||
-        YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowControls");
+    return YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.AlwaysShowControls");
 }
 
 static BOOL YTKACEIsOverlayScrubbing(UIView *view) {
@@ -252,7 +252,85 @@ static void YTKACESetHostedControlsHidden(UIView *view, BOOL hidden) {
     }
 }
 
+// The player and its controls each own a background. Keep one visibility
+// revision per player. A close from a previous movie must not affect another.
+@interface YTKACEBackdropState : NSObject {
+@public
+    overlay_visibility::Fade fade;
+}
+@property(nonatomic, weak) UIView *player;
+@property(nonatomic, weak) UIView *controls;
+@end
+@implementation YTKACEBackdropState
+@end
+
+static char backdropStateKey;
+static YTKACEBackdropState *BackdropState(UIView *overlay) {
+    UIView *host = overlay;
+    Class playerClass = NSClassFromString(@"YTMainAppVideoPlayerOverlayView");
+    for (UIView *p = overlay; p; p = p.superview) {
+        if ([p isKindOfClass:playerClass]) { host = p; break; }
+    }
+    YTKACEBackdropState *state = objc_getAssociatedObject(host, &backdropStateKey);
+    if (!state) {
+        state = [YTKACEBackdropState new];
+        objc_setAssociatedObject(host, &backdropStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if ([host isKindOfClass:playerClass]) state.player = host;
+    if (overlay != state.player) state.controls = overlay;
+    return state;
+}
+
+static void PaintPlayerBackdrop(UIView *overlay, BOOL clear) {
+    if (!overlay) return;
+    Ivar ivar = class_getInstanceVariable(overlay.class, "_backgroundView");
+    if (!ivar || ivar_getTypeEncoding(ivar)[0] != '@') return;
+    UIView *surface = object_getIvar(overlay, ivar);
+    if (![surface isMemberOfClass:UIView.class] || ![surface isDescendantOfView:overlay]) return;
+    // Leave the native animation, alpha, user interaction and other shades alone.
+    UIColor *target = clear ? UIColor.clearColor : UIColor.blackColor;
+    [UIView performWithoutAnimation:^{
+        if (![surface.backgroundColor isEqual:target]) surface.backgroundColor = target;
+        for (CALayer *layer in surface.layer.sublayers)
+            if ([layer isKindOfClass:CAGradientLayer.class] && !layer.hidden) layer.hidden = YES;
+    }];
+}
+
+void YTKACELayoutPlayerBackdrop(UIView *overlay) {
+    if (!YTKACEMasterEnabled()) return;
+    YTKACEBackdropState *state = BackdropState(overlay);
+    PaintPlayerBackdrop(overlay, state->fade.cleared ||
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DimmingRemoved"));
+}
+
+static void PaintBackdropPair(YTKACEBackdropState *state) {
+    UIView *player = state.player, *controls = state.controls;
+    BOOL clear = state->fade.cleared || YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DimmingRemoved");
+    PaintPlayerBackdrop(player, clear);
+    if (controls && BackdropState(controls) == state) PaintPlayerBackdrop(controls, clear);
+    YTKACEDebugLog(@"overlay-dim", @"rev=%u visible=%d clear=%d player=%d controls=%d",
+        state->fade.revision, state->fade.visible, clear, player != nil, controls != nil);
+}
+
+static void UpdatePlayerBackdrop(UIView *overlay, BOOL visible) {
+    if (!YTKACEMasterEnabled()) return;
+    YTKACEBackdropState *state = BackdropState(overlay);
+    if (!state->fade.change(visible)) return;
+    if (visible) {
+        PaintBackdropPair(state);
+        return;
+    }
+    unsigned revision = state->fade.revision;
+    __weak YTKACEBackdropState *weakState = state;
+    // Allow YouTube's own fade-out to complete before removing residual black.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 380 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        YTKACEBackdropState *current = weakState;
+        if (current && current->fade.finish(revision) && YTKACEMasterEnabled()) PaintBackdropPair(current);
+    });
+}
+
 static void YTKACEUpdateHostedVisibility(UIView *receiver, BOOL visible) {
+    UpdatePlayerBackdrop(receiver, visible);
     YTKACENativeControlsVisible = visible;
     YTKACESetHostedControlsHidden(receiver, !visible);
 }
@@ -1718,13 +1796,7 @@ static void YTKACEControlsOverlayLayout(UIView *receiver, SEL selector) {
     }
 
     YTKACEApplyPlayerChips(receiver);
-    Ivar background = class_getInstanceVariable(receiver.class, "_backgroundView");
-    id scrim = background && ivar_getTypeEncoding(background)[0] == '@' ? object_getIvar(receiver, background) : nil;
-    if ([scrim isMemberOfClass:UIView.class]) {
-        UIView *surface = scrim;
-        surface.backgroundColor = UIColor.blackColor;
-        for (CALayer *layer in surface.layer.sublayers) if ([layer isKindOfClass:CAGradientLayer.class]) layer.hidden = YES;
-    }
+    YTKACELayoutPlayerBackdrop(receiver);
     NSDictionary<NSString *, UIStackView *> *stacks = YTKACEZoneStacks(receiver);
     UIStackView *stack = stacks[YTKACEOverlayZoneBelow];
     NSArray<NSDictionary *> *configurators = nil;

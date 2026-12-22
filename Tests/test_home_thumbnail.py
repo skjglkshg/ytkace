@@ -20,6 +20,16 @@ int main() {
     assert(!settled(402,502.667,606,502.667,329));
     assert(!settled(402,502.667,606,226,226));
     assert(!settled(402,502.667,606,NAN,329));
+    // 21.51.1 portrait row, including the badge-to-preview transition.
+    assert(candidate(402,402,579,0,0,402,502.667,true,true,false));
+    assert(settled(402,502.667,579,226,302));
+    assert(!settled(402,502.667,579,226,579));
+    assert(retryTap(true,true,true,false,true));
+    assert(!retryTap(false,true,true,false,true));
+    assert(!retryTap(true,false,true,false,true));
+    assert(!retryTap(true,true,false,false,true));
+    assert(!retryTap(true,true,true,true,true));
+    assert(!retryTap(true,true,true,false,false));
     assert(height(402) == 226.125);
     assert(height(384) == 216);
     assert(!candidate(402,402,322,0,0,402,226,true,true,false));

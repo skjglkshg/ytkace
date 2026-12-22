@@ -20,10 +20,11 @@ static BOOL YTKACEIsCastControl(UIControl *control, SEL action, id target) {
         control.accessibilityLabel ?: @"",
         NSStringFromSelector(action)]
         lowercaseString];
-    return [token containsString:@"cast"] ||
-        [token containsString:@"airplay"] ||
-        [token containsString:@"routebutton"] ||
-        [token containsString:@"mdx"];
+    // System audio routes do not request a YouTube TV search.
+    if ([token containsString:@"airplay"] || [token containsString:@"routepicker"] ||
+        [token containsString:@"broadcast"] || [token containsString:@"podcast"]) return NO;
+    return [token containsString:@"cast"] || [token containsString:@"mdx"] ||
+        [token containsString:@"キャスト"];
 }
 
 static void YTKACEControlSendAction(UIControl *receiver,
@@ -35,12 +36,10 @@ static void YTKACEControlSendAction(UIControl *receiver,
         return;
     }
     BOOL castControl = YTKACEIsCastControl(receiver, action, target);
-    if (castControl) {
-        YTKACEStartCastDiscovery();
-    }
     if (YTKACECastBypass ||
         !YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.CastConfirmation") ||
         !castControl) {
+        if (castControl && !YTKACECastBypass) YTKACEBeginManualCast(receiver);
         ((void (*)(id, SEL, SEL, id, id))OriginalControlSendAction)(
             receiver, selector, action, target, event
         );
@@ -57,6 +56,7 @@ static void YTKACEControlSendAction(UIControl *receiver,
             if (strongReceiver == nil) {
                 return;
             }
+            YTKACEBeginManualCast(strongReceiver);
             YTKACECastBypass = YES;
             ((void (*)(id, SEL, SEL, id, id))OriginalControlSendAction)(
                 strongReceiver, selector, action, weakTarget, event
@@ -65,6 +65,7 @@ static void YTKACEControlSendAction(UIControl *receiver,
         }
     );
     if (!shown) {
+        YTKACEBeginManualCast(receiver);
         ((void (*)(id, SEL, SEL, id, id))OriginalControlSendAction)(
             receiver, selector, action, target, event
         );
