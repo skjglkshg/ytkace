@@ -16,6 +16,12 @@ inline bool candidate(double feed, double card, double row, double x, double y,
            row - y - media >= 28;
 }
 
+// Allow pixel rounding, but require the metadata to move with the image.
+inline bool settled(double width, double oldMedia, double oldRow, double media, double row) {
+    return std::abs(media - height(width)) <= 2 && row - media >= 28 &&
+           std::abs((oldRow - oldMedia) - (row - media)) <= 8;
+}
+
 // A parent can supply an exact 4:5 constraint. Texture gives this priority
 // over the child's style. Only override the measured size we actually saw.
 inline bool forcedPortrait(double width, double original, double maxWidth,

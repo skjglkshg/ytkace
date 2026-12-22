@@ -14,6 +14,12 @@ using namespace home_thumbnail;
 int main() {
     assert(candidate(402,402,598,0,0,402,502.5,true,true,false));
     assert(candidate(390,390,536,12,8,366,457.5,true,true,false));
+    assert(candidate(402,402,606,0,0,402,502.667,true,true,false));
+    assert(settled(402,502.667,606,226,329.33));
+    assert(!settled(402,502.667,606,226,606));
+    assert(!settled(402,502.667,606,502.667,329));
+    assert(!settled(402,502.667,606,226,226));
+    assert(!settled(402,502.667,606,NAN,329));
     assert(height(402) == 226.125);
     assert(height(384) == 216);
     assert(!candidate(402,402,322,0,0,402,226,true,true,false));
