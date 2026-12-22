@@ -411,8 +411,7 @@ static CAGradientLayer *YTKACEGlowLayer(UIColor *color) {
 @end
 
 @interface YTKACEFirstLaunchFlow : NSObject
-    <NSNetServiceBrowserDelegate, UIAdaptivePresentationControllerDelegate>
-@property(nonatomic, strong) NSNetServiceBrowser *browser;
+    <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, strong) UIViewController *setup;
 @property(nonatomic, strong) YTKACETouchWatcher *watcher;
 @property(nonatomic, assign) NSInteger attempts;
@@ -446,18 +445,6 @@ static UIWindow *YTKACEFirstLaunchWindow(void) {
 }
 
 @implementation YTKACEFirstLaunchFlow
-
-- (void)startCastRequest {
-    self.browser = [NSNetServiceBrowser new];
-    self.browser.delegate = self;
-    [self.browser searchForServicesOfType:@"_googlecast._tcp." inDomain:@"local."];
-    YTKACEStartCastDiscovery();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
-        dispatch_get_main_queue(), ^{
-            [self.browser stop];
-            self.browser = nil;
-        });
-}
 
 // Whether the user is in the middle of something. A new install usually
 // starts with signing in: the tap lands first and YouTube's sign-in screen
@@ -594,20 +581,13 @@ static UIWindow *YTKACEFirstLaunchWindow(void) {
 - (void)closeSetup {
     UIViewController *setup = self.setup;
     self.setup = nil;
-    [setup dismissViewControllerAnimated:YES completion:^{ [self finish]; }];
+    [setup dismissViewControllerAnimated:YES completion:nil];
 }
 
 // Swiping the sheet away skips closeSetup.
 - (void)presentationControllerDidDismiss:(UIPresentationController *)controller {
     (void)controller;
     self.setup = nil;
-    [self finish];
-}
-
-// The local network prompt that Cast needs, asked once onboarding is out of the way.
-- (void)finish {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_MSEC),
-        dispatch_get_main_queue(), ^{ [self startCastRequest]; });
 }
 
 @end
