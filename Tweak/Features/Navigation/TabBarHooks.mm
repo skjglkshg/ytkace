@@ -1,4 +1,5 @@
 #import "../../YTKACE.h"
+#include "ShortsBackdrop.hpp"
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Localization.h"
 #import "../../Runtime/Preferences.h"
@@ -2314,10 +2315,66 @@ static BOOL YTKACEShortsOnScreen(UIView *bar) {
     return selected != nil && [YTKACEPivotItemIdentifier(selected) isEqualToString:@"FEshorts"];
 }
 
+// Keep the black strip outside the scrolling collection and below the glass
+// and its hit targets. A Short can be opened without selecting the Shorts tab.
+static __weak UIView *shortsBar;
+static __weak UIView *shortsPager;
+static __weak UIView *shortsFloor;
+static IMP originalReelRootLayout;
+
+static void YTKACEUpdateShortsFloor(UIView *bar) {
+    UIWindow *window = bar.window;
+    UIView *host = bar.superview;
+    UIView *floorView = shortsFloor;
+    if (!window || !host || !YTKACEFeatureEnabled(YTKACEOLEDKey) || !YTKACEShortsOnScreen(bar)) {
+        [floorView removeFromSuperview];
+        shortsFloor = nil;
+        return;
+    }
+    UIView *pager = shortsPager;
+    CGRect screen = window.bounds;
+    CGRect video = pager.window == window && !pager.hidden
+        ? [pager convertRect:pager.bounds toView:window] : CGRectZero;
+    CGFloat top = CGRectGetMinY([bar convertRect:bar.bounds toView:window]);
+    CGFloat height = shorts_backdrop::height(screen.size.width, screen.size.height,
+        top - CGRectGetMinY(screen), video.size.width, CGRectGetMaxY(video) - CGRectGetMinY(screen));
+    if (height == 0) {
+        [floorView removeFromSuperview];
+        shortsFloor = nil;
+        return;
+    }
+    CGRect strip = CGRectMake(CGRectGetMinX(screen), CGRectGetMaxY(screen) - height, screen.size.width, height);
+    CGRect frame = [host convertRect:strip fromView:window];
+    if (!floorView) {
+        floorView = [[UIView alloc] initWithFrame:frame];
+        floorView.backgroundColor = UIColor.blackColor;
+        floorView.userInteractionEnabled = NO;
+        floorView.accessibilityElementsHidden = YES;
+        shortsFloor = floorView;
+    }
+    if (floorView.superview != host) [host insertSubview:floorView belowSubview:bar];
+    if (!CGRectEqualToRect(floorView.frame, frame)) floorView.frame = frame;
+}
+
+static void YTKACEReelRootLayout(UIView *root, SEL selector) {
+    ((void (*)(id, SEL))originalReelRootLayout)(root, selector);
+    if (!root.window || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
+    Class pagerClass = NSClassFromString(@"YTAsyncCollectionView");
+    for (UIView *container in root.subviews) {
+        for (UIView *child in container.subviews) {
+            if (![child isKindOfClass:pagerClass] || child.hidden) continue;
+            shortsPager = child;
+            if (shortsBar.window == root.window) YTKACEUpdateShortsFloor(shortsBar);
+            return;
+        }
+    }
+}
+
 static void YTKACERefreshBarForShorts(void) {
-    UIView *bar = YTKACEMinimizeBar;
+    UIView *bar = shortsBar ?: YTKACEMinimizeBar;
     [bar setNeedsLayout];
     [bar layoutIfNeeded];
+    YTKACEUpdateShortsFloor(bar);
 }
 
 static IMP OriginalReelRootWillAppear;
@@ -2344,7 +2401,12 @@ static UIView *YTKACEFindPivotBar(UIView *root) {
 static IMP OriginalReelRootDidDisappear;
 static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector, BOOL animated) {
     ((void (*)(id, SEL, BOOL))OriginalReelRootDidDisappear)(receiver, selector, animated);
-    if (YTKACEVisibleReelRoot == receiver) YTKACEVisibleReelRoot = nil;
+    if (YTKACEVisibleReelRoot == receiver) {
+        YTKACEVisibleReelRoot = nil;
+        shortsPager = nil;
+        [shortsFloor removeFromSuperview];
+        shortsFloor = nil;
+    }
     YTKACERefreshBarForShorts();
     // Swiping straight back out of a Short can leave the bar's switch to the
     // Shorts look running forever: it stays black, or its icons stay white in
@@ -3917,6 +3979,14 @@ static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
     if (pagerClass == Nil || rootClass == Nil || [receiver class] != pagerClass) return;
     if (![receiver.superview.superview isKindOfClass:rootClass]) return;
     if (!receiver.isDragging && !receiver.isDecelerating) return;
+    if (YTKACEFeatureEnabled(YTKACEOLEDKey)) {
+        // Never expose the next reel underneath the bar during a swipe.
+        if (shortsPager != receiver && receiver.window) {
+            shortsPager = receiver;
+            YTKACEUpdateShortsFloor(shortsBar);
+        }
+        return;
+    }
     UIView *cover = objc_getAssociatedObject(receiver, YTKACEShortsCoverAssociation);
     if (cover != nil && cover.layer.presentationLayer.opacity > 0.01 && cover.alpha > 0.0) {
         YTKACEFadeShortsCover(cover, 0.0, nil);
@@ -4606,6 +4676,10 @@ static void YTKACEPivotBarLayout(UIView *receiver, SEL selector) {
     if (original != NULL) ((void (*)(id, SEL))original)(receiver, selector);
     YTKACEHideCreateViews(receiver);
     YTKACEApplyPivotBarBackground(receiver);
+    if (receiver.window) {
+        shortsBar = receiver;
+        YTKACEUpdateShortsFloor(receiver);
+    }
 }
 
 static void YTKACEPivotItemLayout(UIView *receiver, SEL selector) {
@@ -4835,6 +4909,15 @@ static void YTKACEInstallClassicBarForOff(void) {
 
 void YTKACEInstallTabBarHooks(void) {
     YTKACEInstallClassicBarForOff();
+    YTKACEInstallInstanceHook(@"YTReelWatchRootView", @"layoutSubviews",
+                              (IMP)YTKACEReelRootLayout, &originalReelRootLayout);
+    [NSNotificationCenter.defaultCenter addObserverForName:YTKACEPreferencesDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            NSString *key = note.userInfo[@"key"];
+            if (![key isEqualToString:YTKACEOLEDKey] && ![key isEqualToString:YTKACEMasterEnabledKey]) return;
+            [YTKACEVisibleReelRoot.viewIfLoaded setNeedsLayout];
+            YTKACEUpdateShortsFloor(shortsBar);
+        }];
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewWillAppear:",
                               (IMP)YTKACEReelRootWillAppear, &OriginalReelRootWillAppear);
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewDidDisappear:",

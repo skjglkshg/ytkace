@@ -4,6 +4,19 @@
 namespace home_thumbnail {
 inline double height(double width) { return width * 9.0 / 16.0; }
 
+// A tall layer need not contain a tall bitmap. Only remeasure when
+// the decoded image itself is wide; a render target or URL is not proof.
+inline bool landscapeSource(double pixelsWide, double pixelsHigh) {
+    return std::isfinite(pixelsWide) && std::isfinite(pixelsHigh) &&
+           pixelsWide >= 160 && pixelsHigh > 0 &&
+           std::abs(pixelsHigh - height(pixelsWide)) <= pixelsWide * 0.015;
+}
+
+inline bool fillsRow(double rowWidth, double imageWidth, double imageHeight) {
+    return rowWidth >= 240 && std::abs(imageWidth - rowWidth) <= 2 &&
+           std::abs(imageHeight - height(rowWidth)) <= 2;
+}
+
 // Only a full-width, single video with a metadata row below its artwork.
 // Insets are relative to the card, not the screen (which can have safe areas).
 inline bool candidate(double feed, double card, double row, double x, double y,

@@ -6,27 +6,25 @@ import unittest
 
 
 class SubscriptionRecoveryTest(unittest.TestCase):
+    def test_filter_row_is_subtracted_only_once(self):
+        source = (pathlib.Path(__file__).resolve().parents[1] /
+                  "Tweak/Features/Interface/ContentVisibilityHooks.mm").read_text()
+        hide = source.split("static BOOL YTKACESubsHideView(", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("YTKACESubsChipRowKey", hide)
+        header = source.split("static CGSize YTKACESubsHeaderSize(", 1)[1].split("// Voice search:", 1)[0]
+        self.assertEqual(header.count("result.height - height"), 1)
+        self.assertIn("if (view.hidden) continue;", header)
+        self.assertIn("frame.origin.y = y;", header)
+        self.assertNotIn("clipsToBounds =", header)
+        self.assertNotIn("avatarY(", header)
+        self.assertIn("YTKACEStyleSubscriptionsHeader(receiver)", header)
+
     def test_portrait_geometry_and_scroll(self):
         source = r"""
 #include "Tweak/Features/Interface/SubscriptionGeometry.hpp"
 #include <cassert>
 using namespace subs_geometry;
 int main() {
-    // Natural height and animated clipping are different measurements.
-    assert(measuredHeader(148,100,48) == 100);
-    assert(measuredHeader(100,100,48) == 100);
-    assert(measuredHeader(52,100,48) == 100);
-    assert(measuredHeader(0,100,48) == 0);
-    assert(measuredHeader(160,100,48) == 160);
-    assert(measuredHeader(148,0,48) == 148);
-    assert(avatarY(-48,100,100,48) == 0);
-    assert(avatarY(-96,52,100,48) == -48);
-    assert(avatarY(-48,52,100,48) == -48);
-    assert(avatarY(-98,2,100,48) == -98);
-    assert(avatarY(-20,100,100,48) == -20);
-    assert(avatarY(0,148,100,48) == 0);
-    assert(avatarY(-44,95,95,44) == 0);
-    assert(avatarY(-48,100,100,0) == -48);
     // Stale column, full parent, and a different-size phone.
     assert(staleColumn(402, 62, 278, 62, 278));
     assert(staleColumn(402, 0, 402, 62, 278));

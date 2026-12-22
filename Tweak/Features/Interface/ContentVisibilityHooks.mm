@@ -4135,16 +4135,15 @@ static BOOL YTKACEHideSubsChannels(void) {
 
 // The avatar row can only be told apart once its contents are there, which
 // is after the header's height was measured; measure it again.
-static void YTKACESubsRefreshHeaderHeight(UIView *from) {
-    static char scheduled;
-    if (!from || objc_getAssociatedObject(from, &scheduled)) return;
-    objc_setAssociatedObject(from, &scheduled, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UIView *weakFrom = from;
+static void YTKACESubsRefreshHeaderHeight(UIResponder *from) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *current = weakFrom;
-        if (!current) return;
-        objc_setAssociatedObject(current, &scheduled, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (current.window) SubsRefreshHeader(current);
+        for (UIResponder *r = from; r != nil; r = r.nextResponder) {
+            SEL refresh = NSSelectorFromString(@"refreshHeaderHeight");
+            if ([r respondsToSelector:refresh]) {
+                ((void (*)(id, SEL))objc_msgSend)(r, refresh);
+                break;
+            }
+        }
     });
 }
 
@@ -4189,8 +4188,6 @@ static BOOL YTKACEIsSubsChannelRow(UIView *row) {
 // and leaves out the rows it gets a yes for.
 static BOOL YTKACESubsHideView(id receiver, SEL selector, UIView *view) {
     if ([receiver isKindOfClass:UIView.class]) YTKACESubsChannelsTrack(receiver);
-    if (YTKACEHideTopics() && objc_getAssociatedObject(view, &YTKACESubsChipRowKey) &&
-        !objc_getAssociatedObject(view, &YTKACESubsChannelRowKey)) return YES;
     if (YTKACEHideSubsChannels() && [view isKindOfClass:UIView.class] && YTKACEIsSubsChannelRow(view)) return YES;
     return OriginalSubsHideView != NULL && ((BOOL (*)(id, SEL, id))OriginalSubsHideView)(receiver, selector, view);
 }
@@ -4247,19 +4244,15 @@ static NSArray *YTKACESubsElementViews(id header) {
 }
 
 static void YTKACESubsLoadElement(id receiver, SEL selector, id renderer) {
-    UIViewController *controller = [receiver isKindOfClass:UIViewController.class] ? receiver : nil;
-    NSArray *before = YTKACESubsElementViews(controller.viewIfLoaded);
+    UIView *header = [receiver isKindOfClass:UIViewController.class] && [(UIViewController *)receiver isViewLoaded]
+        ? [(UIViewController *)receiver view] : nil;
+    NSArray *before = YTKACESubsElementViews(header);
     if (OriginalSubsLoadElement != NULL) {
         ((void (*)(id, SEL, id))OriginalSubsLoadElement)(receiver, selector, renderer);
     }
-    // The renderer can create or replace the entire header during a refresh.
-    UIView *header = controller.viewIfLoaded;
-    YTKACEStyleSubscriptionsHeader(header);
     NSData *bytes = YTKACESectionBytes(renderer);
     static const char marker[] = "subscriptions_chip_bar";
     if (bytes.length == 0 || memmem(bytes.bytes, bytes.length, marker, sizeof(marker) - 1) == NULL) return;
-    // A refresh can deliver both rows in one renderer. Never tag both as chips.
-    if (memmem(bytes.bytes, bytes.length, "subscriptions_channel_bar", sizeof("subscriptions_channel_bar") - 1)) return;
     for (id view in YTKACESubsElementViews(header)) {
         if (![before containsObject:view]) {
             objc_setAssociatedObject(view, &YTKACESubsChipRowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4269,44 +4262,17 @@ static void YTKACESubsLoadElement(id receiver, SEL selector, id renderer) {
 }
 
 static BOOL YTKACEIsSubsChipRow(UIView *view) {
-    return YTKACEHideTopics() && !objc_getAssociatedObject(view, &YTKACESubsChannelRowKey) &&
-        objc_getAssociatedObject(view, &YTKACESubsChipRowKey) != nil;
-}
-
-// Use the actual two-row template. A third row may belong to another
-// experiment, so it must retain its own height and position.
-static UIView *SubsAvatarPair(NSArray *rows, CGFloat *chips) {
-    if (rows.count != 2 || YTKACEHideSubsChannels() || !YTKACEHideTopics()) return nil;
-    UIView *avatars = nil;
-    for (UIView *row in rows) {
-        if (YTKACEIsSubsChipRow(row)) {
-            *chips = CGRectGetHeight(row.bounds);
-            // A hidden row can be collapsed by the native layout before measurement.
-            if (*chips <= 0 && row.superview.bounds.size.width > 0)
-                *chips = [row sizeThatFits:CGSizeMake(row.superview.bounds.size.width, CGFLOAT_MAX)].height;
-        } else if (!row.hidden && CGRectGetHeight(row.bounds) >= 58 && CGRectGetHeight(row.bounds) <= 130) {
-            avatars = row;
-        }
-    }
-    return *chips > 0 ? avatars : nil;
+    return YTKACEHideTopics() && objc_getAssociatedObject(view, &YTKACESubsChipRowKey) != nil;
 }
 
 static CGSize YTKACESubsHeaderSize(id receiver, SEL selector, CGSize size) {
     CGSize result = OriginalSubsHeaderSize == NULL ? CGSizeZero
         : ((CGSize (*)(id, SEL, CGSize))OriginalSubsHeaderSize)(receiver, selector, size);
-    if (!YTKACEHideTopics()) return result;
-    NSArray *rows = YTKACESubsElementViews(receiver);
-    CGFloat chips = 0;
-    UIView *avatars = SubsAvatarPair(rows, &chips);
-    if (avatars) {
-        result.height = subs_geometry::measuredHeader(result.height, CGRectGetHeight(avatars.bounds), chips);
-    } else if (!OriginalSubsHideView) {
-        for (UIView *view in rows) {
-            if (!YTKACEIsSubsChipRow(view)) continue;
-            CGFloat height = CGRectGetHeight(view.frame);
-            if (height <= 0.0) height = [view sizeThatFits:size].height;
-            result.height = MAX(0.0, result.height - height);
-        }
+    for (UIView *view in YTKACESubsElementViews(receiver)) {
+        if (!YTKACEIsSubsChipRow(view)) continue;
+        CGFloat height = CGRectGetHeight(view.frame);
+        if (height <= 0.0) height = [view sizeThatFits:size].height;
+        result.height = MAX(0.0, result.height - height);
     }
     return result;
 }
@@ -4323,64 +4289,43 @@ static void YTKACESubsHeaderMoved(UIView *header, SEL selector) {
     YTKACEStyleSubscriptionsHeader(header);
 }
 
-static char subsChipVisibility;
-static void YTKACESubsHeaderLayout(UIView *header, SEL selector) {
-    BOOL changed = NO;
-    for (UIView *row in YTKACESubsElementViews(header)) {
-        if (!objc_getAssociatedObject(row, &YTKACESubsChannelRowKey) &&
-            YTKACEViewHasSubsChannels(row, 0)) {
-            objc_setAssociatedObject(row, &YTKACESubsChannelRowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(row, &YTKACESubsChipRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            changed = YES;
-        }
-        if (!objc_getAssociatedObject(row, &YTKACESubsChipRowKey) &&
-            !objc_getAssociatedObject(row, &YTKACESubsChannelRowKey)) {
-            for (UIView *child in row.subviews) {
-                if (![child.accessibilityIdentifier containsString:@"subscriptions_chip_bar"]) continue;
-                objc_setAssociatedObject(row, &YTKACESubsChipRowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                break;
+static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
+    if (OriginalSubsHeaderLayout != NULL) {
+        ((void (*)(id, SEL))OriginalSubsHeaderLayout)(receiver, selector);
+    }
+    YTKACEStyleSubscriptionsHeader(receiver);
+    if (!YTKACEHideTopics()) return;
+    BOOL found = NO;
+    for (UIView *view in YTKACESubsElementViews(receiver)) {
+        if (objc_getAssociatedObject(view, &YTKACESubsChipRowKey) == nil) {
+            for (UIView *child in view.subviews) {
+                if ([child.accessibilityIdentifier containsString:@"subscriptions_chip_bar"]) {
+                    objc_setAssociatedObject(view, &YTKACESubsChipRowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    found = YES;
+                }
             }
         }
-        NSNumber *saved = objc_getAssociatedObject(row, &subsChipVisibility);
-        if (YTKACEIsSubsChipRow(row) && !saved) {
-            objc_setAssociatedObject(row, &subsChipVisibility, @(row.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            changed = YES;
-        } else if (saved && !YTKACEIsSubsChipRow(row)) {
-            row.hidden = saved.boolValue;
-            objc_setAssociatedObject(row, &subsChipVisibility, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            changed = YES;
-        }
+        if (YTKACEIsSubsChipRow(view)) view.hidden = YES;
     }
-    // Start with the native scroll offset and preserve its hit testing.
-    if (OriginalSubsHeaderLayout)
-        ((void (*)(id, SEL))OriginalSubsHeaderLayout)(header, selector);
-    NSArray *rows = YTKACESubsElementViews(header);
-    for (UIView *row in rows)
-        if (YTKACEIsSubsChipRow(row)) row.hidden = YES;
-    CGFloat chips = 0;
-    UIView *avatars = SubsAvatarPair(rows, &chips);
-    if (avatars && avatars.superview == header && CGAffineTransformIsIdentity(avatars.transform)) {
-        CGRect frame = avatars.frame;
-        CGFloat y = subs_geometry::avatarY(frame.origin.y - header.bounds.origin.y,
-            header.bounds.size.height, frame.size.height, chips) + header.bounds.origin.y;
-        if (fabs(frame.origin.y - y) > .5) {
+    // The rows are laid out from the bottom up; with the chips gone, stack
+    // the rest from the top so the avatars don't end up above the header.
+    BOOL hiding = NO;
+    for (UIView *view in YTKACESubsElementViews(receiver)) hiding = hiding || YTKACEIsSubsChipRow(view);
+    if (hiding) {
+        CGFloat y = 0.0;
+        for (UIView *view in YTKACESubsElementViews(receiver)) {
+            if (view.hidden) continue;
+            CGRect frame = view.frame;
             frame.origin.y = y;
-            avatars.frame = frame;
+            view.frame = frame;
+            y += CGRectGetHeight(frame);
         }
-        if (changed) YTKACEDebugLog(@"subs-layout", @"viewport=%.1f channel=%.1f y=%.1f chip=%.1f",
-            header.bounds.size.height, frame.size.height, y, chips);
     }
-    static char savedClip;
-    NSNumber *clip = objc_getAssociatedObject(header, &savedClip);
-    if (YTKACEHideTopics()) {
-        if (!clip) objc_setAssociatedObject(header, &savedClip, @(header.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        header.clipsToBounds = YES;
-    } else if (clip) {
-        header.clipsToBounds = clip.boolValue;
-        objc_setAssociatedObject(header, &savedClip, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    YTKACEStyleSubscriptionsHeader(header);
-    if (changed) YTKACESubsRefreshHeaderHeight(header);
+    if (!found) return;
+    YTKACEDebugLog(@"subs-layout", @"upstream remeasure viewport=%.1f rows=%lu",
+        CGRectGetHeight([(UIView *)receiver bounds]), (unsigned long)YTKACESubsElementViews(receiver).count);
+    // The header's height was measured with the chips; measure it again.
+    YTKACESubsRefreshHeaderHeight(receiver);
 }
 
 // Voice search: the mic next to search in the top bar and in the search bar.

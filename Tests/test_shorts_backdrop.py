@@ -1,0 +1,34 @@
+"""Check Shorts viewport and floating tab bar geometry without UIKit."""
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+class ShortsBackdropTest(unittest.TestCase):
+    def test_pager_and_bar(self):
+        source = r"""
+#include "Tweak/Features/Navigation/ShortsBackdrop.hpp"
+#include <cassert>
+#include <cmath>
+using shorts_backdrop::height;
+int main() {
+    assert(height(402,874,790,402,776) == 98);
+    assert(height(402,874,790,0,0) == 84);
+    assert(height(402,874,790,402,874) == 84);
+    assert(height(402,874,790,160,700) == 84);
+    assert(height(402,874,790,402,260) == 84);
+    assert(height(402,874,790,402,NAN) == 84);
+    assert(height(402,874,880,0,0) == 0);
+    assert(height(402,874,0,0,0) == 0);
+    assert(height(0,0,0,0,0) == 0);
+    assert(height(874,402,340,874,330) == 72);
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = pathlib.Path(directory) / "shorts"
+            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-x", "c++", "-", "-o", str(binary)],
+                           cwd=pathlib.Path(__file__).resolve().parents[1],
+                           check=True, input=source, text=True)
+            subprocess.run([str(binary)], check=True)

@@ -1157,7 +1157,7 @@ static void InstallHomeMeasure(void) {
 // Texture uses {unit, value} for style dimensions. Constrain the thumbnail
 // wrappers rather than resizing the cell or stretching its bitmap.
 typedef struct { NSInteger unit; CGFloat value; } HomeThumbDimension;
-static char homeThumbState, homeLastReason, homeClip, homeAttempts;
+static char homeThumbState, homeLastReason, homeClip, homeAttempts, homeSample;
 static IMP originalHomeHit;
 static void HomeReason(UICollectionViewCell *cell, NSString *reason) {
     if (!YTKACEDebugLogsEnabled() || [objc_getAssociatedObject(cell, &homeLastReason) isEqual:reason]) return;
@@ -1330,6 +1330,123 @@ static id HomeThumbNode(CALayer *layer) {
     return node;
 }
 
+// Inspect only the visible card, once it stops moving. Keep the UIKit image
+// and the layer's rendered backing separate: Texture can crop the latter.
+static id HomeImageField(id object, NSString *name) {
+    if (!object) return nil;
+    @try {
+        if ([object isKindOfClass:NSDictionary.class]) return [object objectForKey:name];
+        SEL selector = NSSelectorFromString(name);
+        if (![object respondsToSelector:selector]) return nil;
+        Method method = class_getInstanceMethod(object_getClass(object), selector);
+        if (!method || method_getNumberOfArguments(method) != 2) return nil;
+        char result[32] = {};
+        method_getReturnType(method, result, sizeof(result));
+        if (result[0] == '@') return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+        if (result[0] && strchr("sSiIlLqQfd", result[0])) return [object valueForKey:name];
+    } @catch (__unused NSException *exception) {}
+    return nil;
+}
+
+// Only follow image metadata, never request a second feed or log URLs.
+// No accessible sizes means unknown, not that YouTube sent no wide image.
+static NSString *HomeImageOptions(id node) {
+    if (!node) return @"unknown";
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:node];
+    NSMutableOrderedSet<NSString *> *sizes = [NSMutableOrderedSet orderedSet];
+    BOOL wide = NO;
+    for (NSUInteger i = 0; i < queue.count && i < 18; ++i) {
+        id model = queue[i];
+        for (NSString *field in @[@"thumbnailsArray", @"sourcesArray", @"thumbnails", @"sources"]) {
+            id list = HomeImageField(model, field);
+            if (![list isKindOfClass:NSArray.class]) continue;
+            NSUInteger count = MIN([(NSArray *)list count], (NSUInteger)16);
+            for (NSUInteger j = 0; j < count; ++j) {
+                id item = [(NSArray *)list objectAtIndex:j];
+                id w = HomeImageField(item, @"width"), h = HomeImageField(item, @"height");
+                if (![w isKindOfClass:NSNumber.class] || ![h isKindOfClass:NSNumber.class]) continue;
+                double width = [w doubleValue], height = [h doubleValue];
+                if (!(width > 0 && height > 0 && width <= 32768 && height <= 32768)) continue;
+                if (width > height) wide = YES;
+                if (sizes.count < 8) [sizes addObject:[NSString stringWithFormat:@"%.0fx%.0f", width, height]];
+            }
+        }
+        for (NSString *field in @[@"imageModel", @"imageSource", @"thumbnail", @"thumbnailDetails",
+                                  @"nodeController", @"owningComponent", @"model", @"renderer", @"thumbnailModel"]) {
+            if (queue.count >= 18) break;
+            id value = HomeImageField(model, field);
+            if (!value || [value isKindOfClass:NSData.class] || [value isKindOfClass:NSString.class] ||
+                [value isKindOfClass:NSNumber.class] || [value isKindOfClass:UIImage.class]) continue;
+            if ([queue indexOfObjectIdenticalTo:value] == NSNotFound) [queue addObject:value];
+        }
+    }
+    return sizes.count ? [NSString stringWithFormat:@"%@ sizes=%@", wide ? @"yes" : @"no",
+                          [sizes.array componentsJoinedByString:@","]] : @"unknown";
+}
+
+static CGSize HomeDecodedPixels(id node, CALayer *layer) {
+    UIImage *image = [layer.delegate isKindOfClass:UIImageView.class]
+        ? [(UIImageView *)layer.delegate image] : HomeImageField(node, @"image");
+    if (![image isKindOfClass:UIImage.class]) return CGSizeZero;
+    return CGSizeMake(image.size.width * image.scale, image.size.height * image.scale);
+}
+
+static CALayer *HomeImageLayer(YTKACEHomeThumbState *state, CGSize *pixels) {
+    CALayer *root = state.cell.contentView.layer;
+    if (!root) return nil;
+    NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:root];
+    CALayer *fallback = nil;
+    for (NSUInteger i = 0; i < layers.count && i < 48; ++i) {
+        CALayer *layer = layers[i];
+        if (layer.hidden || layer.opacity < 0.01) continue;
+        for (CALayer *child in layer.sublayers) {
+            if (layers.count >= 48) break;
+            if (child.bounds.size.width >= state.width * 0.8) [layers addObject:child];
+        }
+        if (layer == root || layer.bounds.size.height < state.width * 0.45) continue;
+        CGRect rect = [layer convertRect:layer.bounds toLayer:state.media];
+        if (fabs(CGRectGetMidX(rect) - CGRectGetMidX(state.media.bounds)) > 8) continue;
+        if (state.media == root) {
+            if (rect.size.height < state.width * 1.05 || fabs(rect.origin.y) > 24) continue;
+        } else if (fabs(CGRectGetMidY(rect) - CGRectGetMidY(state.media.bounds)) > 24) continue;
+        id node = HomeThumbNode(layer);
+        BOOL imageNode = [node isKindOfClass:NSClassFromString(@"ELMImageNode")] ||
+                         [node isKindOfClass:NSClassFromString(@"ASImageNode")] ||
+                         [layer.delegate isKindOfClass:UIImageView.class];
+        if (imageNode) {
+            CGSize size = HomeDecodedPixels(node, layer);
+            if (size.width >= 100 && size.height > 0) {
+                *pixels = size;
+                return layer;
+            }
+            fallback = layer;
+        } else if (!fallback && layer.contents) fallback = layer;
+    }
+    return fallback;
+}
+
+static void HomeLogImage(YTKACEHomeThumbState *state, CALayer *art, CGSize pixels, NSString *stage) {
+    if (!YTKACEDebugLogsEnabled()) return;
+    id node = HomeThumbNode(art);
+    CGSize backing = CGSizeZero;
+    id contents = art.contents;
+    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+        CGImageRef raster = (__bridge CGImageRef)contents;
+        backing = CGSizeMake(CGImageGetWidth(raster), CGImageGetHeight(raster));
+    }
+    NSString *options = HomeImageOptions(node);
+    if ([options isEqualToString:@"unknown"] && art != state.outer)
+        options = HomeImageOptions(HomeThumbNode(state.outer));
+    CGRect bounds = art ? art.bounds : CGRectZero;
+    CGRect crop = art ? art.contentsRect : CGRectZero;
+    CGRect visible = art ? CGRectIntersection(bounds, [state.media convertRect:state.media.bounds toLayer:art]) : CGRectZero;
+    YTKACEDebugLog(@"home-image", @"%@ row=%ld/%ld node=%@ decoded=%.0fx%.0f ratio=%.3f backing=%.0fx%.0f media=%@ image=%@ visible=%@ contentsRect=%@ gravity=%@ mask=%d wideCandidate=%@",
+        stage, (long)state.path.section, (long)state.path.item, NSStringFromClass([node class]) ?: @"unknown",
+        pixels.width, pixels.height, pixels.height > 0 ? pixels.width / pixels.height : 0.0,
+        backing.width, backing.height, NSStringFromCGSize(state.media.bounds.size), NSStringFromCGSize(bounds.size),
+        NSStringFromCGRect(visible), NSStringFromCGRect(crop), art.contentsGravity, art.masksToBounds, options);
+}
+
 // The duration is evidence of a standard video, not a measurement of the
 // image itself. It may be backed by a UILabel, and its badge may not have
 // a background, or may already have been styled on an earlier layout pass.
@@ -1396,10 +1513,6 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
                                    true, false)) { HomeReason(cell, @"geometry"); return; }
     // Track the actual artwork, not the transient duration label. YouTube
     // removes the label when it inserts its inline preview, even when muted.
-    if (!objc_getAssociatedObject(cell, &homeClip)) {
-        objc_setAssociatedObject(cell, &homeClip, @(cell.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        cell.clipsToBounds = YES;
-    }
     YTKACEHomeThumbState *state = [YTKACEHomeThumbState new];
     state.media = media;
     state.width = width;
@@ -1450,6 +1563,32 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state) {
         HomeReason(state.cell, @"native-rebind");
         return;
     }
+    CGSize pixels = CGSizeZero;
+    CALayer *art = HomeImageLayer(state, &pixels);
+    HomeLogImage(state, art, pixels, @"before");
+    if (!art || !home_thumbnail::landscapeSource(pixels.width, pixels.height)) {
+        // Never flash a small portrait on the left while waiting for a
+        // bitmap. A delayed sample is diagnostic only, never a layout retry.
+        if (YTKACEDebugLogsEnabled()) {
+            __weak YTKACEHomeThumbState *weak = state;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                YTKACEHomeThumbState *sample = weak;
+                if (!sample || !sample.cell.window || sample.restored || !YTKACEDebugLogsEnabled() ||
+                    HomeMoving(sample.feed) || !HomeMediaAttached(sample) ||
+                    objc_getAssociatedObject(sample.cell, &homeThumbState) != sample ||
+                    ![sample.path isEqual:[sample.feed indexPathForCell:sample.cell]]) return;
+                CGSize loaded = CGSizeZero;
+                CALayer *layer = HomeImageLayer(sample, &loaded);
+                HomeLogImage(sample, layer, loaded, @"settled");
+            });
+        }
+        return;
+    }
+    UICollectionViewCell *cell = state.cell;
+    if (!objc_getAssociatedObject(cell, &homeClip)) {
+        objc_setAssociatedObject(cell, &homeClip, @(cell.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        cell.clipsToBounds = YES;
+    }
     state.saved = [NSMapTable weakToStrongObjectsMapTable];
     CGSize original = inner.bounds.size;
     CGFloat rowBefore = state.cell.bounds.size.height;
@@ -1473,13 +1612,21 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state) {
         RestoreHomeThumb(state, YES);
         return;
     }
+    __weak CALayer *weakArt = art;
     [UIView performWithoutAnimation:^{ HomeThumbRemeasure(first, state.feed); }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         UICollectionViewCell *current = state.cell;
         if (!current || state.restored || objc_getAssociatedObject(current, &homeThumbState) != state) return;
         BOOL bound = HomeMediaAttached(state) && [state.path isEqual:[state.feed indexPathForCell:current]];
         CGFloat actual = state.media.bounds.size.height;
-        BOOL ok = bound && home_thumbnail::settled(width, original.height, rowBefore, actual, current.bounds.size.height);
+        CALayer *imageLayer = weakArt;
+        BOOL ok = bound && imageLayer && home_thumbnail::fillsRow(width, imageLayer.bounds.size.width, imageLayer.bounds.size.height) &&
+            home_thumbnail::settled(width, original.height, rowBefore, actual, current.bounds.size.height);
+        if (bound && YTKACEDebugLogsEnabled()) {
+            CGSize loaded = CGSizeZero;
+            CALayer *layer = HomeImageLayer(state, &loaded);
+            HomeLogImage(state, layer, loaded, ok ? @"applied" : @"rollback");
+        }
         YTKACEDebugLog(@"home-thumbnail", @"before=%.1f target=%.1f actual=%.1f row=%.1f nodes=%lu ok=%d",
             original.height, home_thumbnail::height(width), actual, current.bounds.size.height,
             (unsigned long)state.saved.count, ok);
@@ -1795,6 +1942,7 @@ static void RefreshBadgeNode(id node, CALayer *ancestor) {
 // Recheck only the already-linked labels, never traverse the entire feed.
 void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     if (reuse) {
+        objc_setAssociatedObject(cell, &homeSample, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(cell, &homeLastReason, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
@@ -1829,6 +1977,37 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         RefreshBadgeNode(label, cell.layer);
         if (objc_getAssociatedObject(cell, &homeThumbState)) break;
     }
+    // Some Home templates have no usable duration badge. Sample once after
+    // layout, with no tap routing or resizing for these unclassified rows.
+    if (!YTKACEDebugLogsEnabled() || objc_getAssociatedObject(cell, &homeThumbState) ||
+        objc_getAssociatedObject(cell, &homeSample)) return;
+    UIView *parentView = cell.superview;
+    while (parentView && ![parentView isKindOfClass:UICollectionView.class]) parentView = parentView.superview;
+    UICollectionView *feed = (UICollectionView *)parentView;
+    if (!feed || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8 || !HomeThumbFeed(feed)) return;
+    NSIndexPath *path = [feed indexPathForCell:cell];
+    if (!path) return;
+    YTKACEHomeThumbState *probe = [YTKACEHomeThumbState new];
+    probe.cell = cell;
+    probe.feed = feed;
+    probe.path = path;
+    probe.media = probe.outer = cell.contentView.layer;
+    probe.width = cell.bounds.size.width;
+    objc_setAssociatedObject(cell, &homeSample, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        UICollectionViewCell *target = probe.cell;
+        if (!target.window || !YTKACEDebugLogsEnabled() ||
+            objc_getAssociatedObject(target, &homeSample) != probe ||
+            objc_getAssociatedObject(target, &homeThumbState) || !HomeMediaAttached(probe) ||
+            ![probe.path isEqual:[probe.feed indexPathForCell:target]] || !HomeThumbFeed(probe.feed)) return;
+        if (HomeMoving(probe.feed)) {
+            objc_setAssociatedObject(target, &homeSample, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        CGSize pixels = CGSizeZero;
+        CALayer *art = HomeImageLayer(probe, &pixels);
+        if (art) HomeLogImage(probe, art, pixels, @"unclassified");
+    });
 }
 
 static void QueueBadge(id node) {

@@ -12,6 +12,19 @@ class HomeThumbnailTest(unittest.TestCase):
 #include <cassert>
 using namespace home_thumbnail;
 int main() {
+    assert(landscapeSource(1280,720));
+    assert(landscapeSource(480,270));
+    assert(landscapeSource(640,359));
+    assert(!landscapeSource(720,1280));
+    assert(!landscapeSource(402,502));
+    assert(!landscapeSource(0,0));
+    assert(!landscapeSource(320,240));
+    assert(!landscapeSource(32,18));
+    assert(!landscapeSource(NAN,720));
+    assert(!landscapeSource(1280,INFINITY));
+    assert(fillsRow(402,402,226));
+    assert(!fillsRow(402,181,226));
+    assert(!fillsRow(402,402,503));
     assert(candidate(402,402,598,0,0,402,502.5,true,true,false));
     assert(candidate(390,390,536,12,8,366,457.5,true,true,false));
     assert(candidate(402,402,606,0,0,402,502.667,true,true,false));
