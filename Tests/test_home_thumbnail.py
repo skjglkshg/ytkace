@@ -1,0 +1,39 @@
+"""Exercise the same size gates and target height as the Home layout hook."""
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+class HomeThumbnailTest(unittest.TestCase):
+    def test_card_geometry(self):
+        source = r"""
+#include "Tweak/Features/Interface/HomeThumbnailGeometry.hpp"
+#include <cassert>
+using namespace home_thumbnail;
+int main() {
+    assert(candidate(402,402,598,0,0,402,502.5,true,true,false));
+    assert(candidate(390,390,536,12,8,366,457.5,true,true,false));
+    assert(height(402) == 226.125);
+    assert(height(384) == 216);
+    assert(!candidate(402,402,322,0,0,402,226,true,true,false));
+    assert(!candidate(402,160,275,8,5,144,180,true,true,false));
+    assert(!candidate(402,402,598,0,0,402,502.5,false,true,false));
+    assert(!candidate(402,402,598,0,0,402,502.5,true,false,false));
+    assert(!candidate(402,402,598,0,0,402,502.5,true,true,true));
+    assert(!candidate(402,402,502,0,0,402,502,true,true,false));
+    assert(!candidate(402,402,598,0,0,402,NAN,true,true,false));
+    assert(forcedPortrait(402,502.5,402,502,502));
+    assert(!forcedPortrait(402,502.5,402,0,1000));
+    assert(!forcedPortrait(402,502.5,402,226,226));
+    assert(!forcedPortrait(402,502.5,320,502,502));
+    assert(!forcedPortrait(402,502.5,402,640,640));
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = pathlib.Path(directory) / "home"
+            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-x", "c++", "-", "-o", str(binary)],
+                           cwd=pathlib.Path(__file__).resolve().parents[1],
+                           check=True, input=source, text=True)
+            subprocess.run([str(binary)], check=True)

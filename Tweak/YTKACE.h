@@ -2,6 +2,7 @@
 
 @class UIView;
 @class UICollectionView;
+@class UICollectionViewCell;
 @class CALayer;
 @class UIImage;
 @class UIColor;
@@ -119,6 +120,8 @@ BOOL YTKACEHLSBeginFallback(NSString * _Nullable videoID, void (^ _Nonnull ready
 void YTKACEInstallShortsHooks(void);
 void YTKACEUpdateRemixButton(UIView *view);
 void YTKACEContentNodeLayout(UIView *view);
+BOOL YTKACEIsHomeThumbnailFeed(UICollectionView *feed);
+void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse);
 void YTKACEUpdateVideoText(UIView *view);
 void YTKACERefreshInitialTitle(UIView *wrapper);
 void YTKACEInstallShortsFeedFilterHooks(void);

@@ -1153,6 +1153,7 @@ static void YTKACEHostCellLayout(UIView *receiver, SEL selector) {
     if (OriginalContentHostCellLayout != NULL) {
         ((void (*)(id, SEL))OriginalContentHostCellLayout)(receiver, selector);
     }
+    YTKACEHomeThumbnailCell((UICollectionViewCell *)receiver, NO);
     if (atomic_load(&YTKACEHostCellCount) == 0) return;
     if ([objc_getAssociatedObject(receiver, YTKACEHostCellAssociation) boolValue]) {
         YTKACEHostCellCollapse(receiver, NO);
@@ -1184,6 +1185,7 @@ static NSUInteger YTKACESizableChildCount(UIView *view) {
 }
 
 static void YTKACEActionCellPrepareForReuse(UIView *receiver, SEL selector) {
+    YTKACEHomeThumbnailCell((UICollectionViewCell *)receiver, YES);
     if (YTKACEDebugLogsEnabled()) YTKACERecordFeedReuse(receiver);
     YTKACERestoreLiveChatRow(receiver);
     if ([objc_getAssociatedObject(receiver, YTKACEHostCellAssociation) boolValue]) {
@@ -2757,6 +2759,22 @@ static BOOL YTKACEOnHomeLivePage(id receiver) {
     return NO;
 }
 
+BOOL YTKACEIsHomeThumbnailFeed(UICollectionView *feed) {
+    if (YTKACEHomeLiveFilterActive()) return NO;
+    // The collection's controller and the enclosing browse controller can
+    // be different. Reject carousels and search before falling back to Home.
+    for (UIResponder *r = feed.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UICollectionViewCell.class] ||
+            [r isKindOfClass:NSClassFromString(@"YTSearchResultsViewController")]) return NO;
+        if (![r isKindOfClass:UIViewController.class]) continue;
+        NSString *key = YTKACEBrowseID(r);
+        if (key.length)
+            return [key isEqualToString:@"FEwhat_to_watch"] || [key isEqualToString:@"FEmini_feed_what_to_watch"];
+        if (YTKACEShortsSurface(r) == YTKACEFeedSurfaceHome) return YES;
+    }
+    return NO;
+}
+
 static BOOL YTKACEIsWebSearchCard(id entry) {
     NSData *bytes = YTKACESectionBytes(entry);
     if (!YTKACEBytesContain(bytes, @[@"ウェブの検索結果", @"Web results", @"Web search results"])) {
@@ -3826,8 +3844,6 @@ static void YTKACEDisplayViewSetIdentifier(UIView *receiver,
     YTKACEConsiderProductDisplayView(receiver, identifier);
     YTKACEUpdateRemixButton(receiver);
 }
-
-BOOL YTKACEHomeTabsLayoutActive(void);
 
 static BOOL YTKACEHideTopics(void) {
     return YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.TopicsHidden");
