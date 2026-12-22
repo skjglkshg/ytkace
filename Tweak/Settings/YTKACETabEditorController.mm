@@ -101,7 +101,7 @@ static NSString *YTKACEPlaylistIDFromText(NSString *text) {
 @implementation YTKACETabEditorController
 
 - (NSArray<NSString *> *)mainRows {
-    NSMutableArray<NSString *> *rows = [@[@"labels", @"shorts", @"frosted"] mutableCopy];
+    NSMutableArray<NSString *> *rows = [@[@"labels", @"keepVisible", @"shorts", @"frosted"] mutableCopy];
     // The Duo's own tab bar is only offered on an iPhone Duo.
     if (DUOIsDuo()) [rows insertObject:@"duo" atIndex:0];
     [rows addObject:@"tint"];
@@ -168,6 +168,10 @@ static NSString *YTKACEPlaylistIDFromText(NSString *text) {
         [self tab:@"history" title:YTKACELocalized(@"History") symbol:@"clock.arrow.circlepath" key:@"YTKACE.Preference.Tabs.Hidden.History"],
         [self tab:@"notifications" title:YTKACELocalized(@"Notifs") symbol:@"bell" key:@"YTKACE.Preference.Tabs.Hidden.Notifs"],
         [self tab:@"watchlater" title:YTKACELocalized(@"WLater") symbol:@"clock" key:@"YTKACE.Preference.Tabs.Hidden.WatchLater"],
+        [self tab:@"movies" title:YTKACELocalized(@"Movies") symbol:@"film" key:@"YTKACE.Preference.Tabs.Hidden.Movies"],
+        [self tab:@"courses" title:YTKACELocalized(@"Courses") symbol:@"book.closed" key:@"YTKACE.Preference.Tabs.Hidden.Courses"],
+        [self tab:@"playables" title:YTKACELocalized(@"Playables") symbol:@"puzzlepiece" key:@"YTKACE.Preference.Tabs.Hidden.Playables"],
+        [self tab:@"hype" title:YTKACELocalized(@"Charts") symbol:@"chart.bar" key:@"YTKACE.Preference.Tabs.Hidden.Hype"],
         [self tab:@"customplaylist" title:YTKACELocalized(@"Playlist") symbol:@"list.bullet.rectangle" key:@"YTKACE.Preference.Tabs.Hidden.CustomPlaylist"]
     ];
     self.activeTabs = [NSMutableArray array];
@@ -176,7 +180,8 @@ static NSString *YTKACEPlaylistIDFromText(NSString *text) {
         BOOL initiallyInactive = [@[
             @"create", @"music", @"live", @"gaming", @"news", @"sports",
             @"learning", @"fashion", @"playlists", @"history",
-            @"notifications", @"watchlater", @"customplaylist"
+            @"notifications", @"watchlater", @"customplaylist",
+            @"movies", @"courses", @"playables", @"hype"
         ] containsObject:tab[@"token"]];
         id stored = YTKACEPreferenceObject(tab[@"key"]);
         BOOL hidden = [stored respondsToSelector:@selector(boolValue)] ? [stored boolValue] : initiallyInactive;
@@ -282,10 +287,12 @@ willDisplayHeaderView:(UIView *)view
 
     if (indexPath.section == 0) {
         NSDictionary *titles = @{@"labels": YTKACELocalized(@"Hide Tab Labels"),
+                                 @"keepVisible": YTKACELocalized(@"Keep Tab Bar Visible"),
                                  @"shorts": YTKACELocalized(@"Don't Open App in Shorts"),
                                  @"duo": YTKACELocalized(@"iPhone Duo System Tab Bar"),
                                  };
         NSDictionary *keys = @{@"labels": @"YTKACE.Preference.Tabs.LabelsHidden",
+                               @"keepVisible": @"YTKACE.Preference.Tabs.KeepVisible",
                                @"shorts": @"YTKACE.Preference.Shorts.PreventAutoOpen",
                                @"duo": @"YTKACE.Preference.Tabs.DuoNativeBar",
                                };
@@ -367,7 +374,8 @@ willDisplayHeaderView:(UIView *)view
     NSString *key = objc_getAssociatedObject(sender, YTKACETabSwitchKey);
     YTKACESetPreference(key, sender.isOn);
     if ([key isEqualToString:@"YTKACE.Preference.Tabs.GlassMode"] ||
-        [key isEqualToString:@"YTKACE.Preference.Tabs.GlassMinimize"]) {
+        [key isEqualToString:@"YTKACE.Preference.Tabs.GlassMinimize"] ||
+        [key isEqualToString:@"YTKACE.Preference.Tabs.KeepVisible"]) {
         YTKACERefreshPivotBarBackground();
         return;
     }

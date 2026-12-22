@@ -22,7 +22,6 @@ static BOOL YTKACEShortsSuggestionPillHidden(void) {
 
 static IMP OriginalDisplayViewDidMove;
 static IMP OriginalActionCellPrepareForReuse;
-static IMP OriginalFixedBarLayout;
 static IMP OriginalDisplayViewSetIdentifier;
 static IMP OriginalAddSections;
 static IMP OriginalSectionControllers;
@@ -1294,10 +1293,8 @@ static void YTKACECenterFixedDownloadIcon(UIView *slot) {
     [CATransaction commit];
 }
 
-static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
-    if (OriginalFixedBarLayout != NULL) {
-        ((void (*)(id, SEL))OriginalFixedBarLayout)(receiver, selector);
-    }
+// Called after the original layout by the shared Texture hook in ShortsHooks.mm.
+void YTKACEContentNodeLayout(UIView *receiver) {
     CGFloat height = CGRectGetHeight(receiver.bounds);
     if (height > 0 && height <= 6 && receiver.window) YTKACEUpdateThumbnailTrack(receiver.layer);
     if (height >= 9 && height <= 42 && receiver.window) YTKACEUpdateVideoText(receiver);
@@ -1427,21 +1424,8 @@ static void YTKACEFixedBarLayoutSubviews(UIView *receiver, SEL selector) {
     }
 }
 
-static void YTKACEEnsureFixedBarHook(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        YTKACEInstallInstanceHook(
-            @"_ASDisplayView",
-            @"layoutSubviews",
-            (IMP)YTKACEFixedBarLayoutSubviews,
-            &OriginalFixedBarLayout
-        );
-    });
-}
-
 static void YTKACEEnsureActionCellReuseHook(void) {
     YTKACEEnsureIconNameHooks();
-    YTKACEEnsureFixedBarHook();
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         YTKACEInstallInstanceHook(
@@ -1683,6 +1667,7 @@ static _Atomic BOOL YTKACEFeedHideCommunity = NO;
 static _Atomic BOOL YTKACEFeedHideHorizontalShelves = NO;
 static _Atomic BOOL YTKACEFeedHideMixes = NO;
 static _Atomic BOOL YTKACEFeedHideHomeLive = NO;
+static _Atomic BOOL YTKACEFeedHideUpcoming = NO;
 static _Atomic BOOL YTKACEFeedHidePlayables = NO;
 static _Atomic BOOL YTKACEFeedHideAIBlock = NO;
 static _Atomic BOOL YTKACEFeedHideAIWarn = NO;
@@ -1705,10 +1690,11 @@ static void YTKACEFeedRefreshFlags(void) {
         YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeLiveHidden");
     BOOL hidePlayables =
         YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.PlayablesHidden");
+    BOOL hideUpcoming = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.UpcomingHidden");
     BOOL hideAIBlock = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.AIChannelsHidden");
     BOOL hideAIWarn = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.SuspectedAIChannelsHidden");
     if (hideAIBlock || hideAIWarn) YTKACEAiSListRefreshIfStale();
-    BOOL hideAny = (hideShorts || hideProducts || hideHomeLive ||
+    BOOL hideAny = (hideShorts || hideProducts || hideHomeLive || hideUpcoming ||
         hideCommunity || hideHorizontalShelves || hideMixes || hidePlayables || hideAIBlock || hideAIWarn);
     BOOL actionHideAny = YTKACEAnyActionPreferenceEnabled();
     BOOL contentHideAny = (hideAny ||
@@ -1740,6 +1726,7 @@ static void YTKACEFeedRefreshFlags(void) {
     atomic_store(&YTKACEFeedHideHorizontalShelves, hideHorizontalShelves);
     atomic_store(&YTKACEFeedHideMixes, hideMixes);
     atomic_store(&YTKACEFeedHideHomeLive, hideHomeLive);
+    atomic_store(&YTKACEFeedHideUpcoming, hideUpcoming);
     atomic_store(&YTKACEFeedHidePlayables, hidePlayables);
     atomic_store(&YTKACEFeedHideAIBlock, hideAIBlock);
     atomic_store(&YTKACEFeedHideAIWarn, hideAIWarn);
@@ -1931,6 +1918,7 @@ typedef NS_OPTIONS(NSUInteger, YTKACEFeedKind) {
     YTKACEFeedKindPlayable  = 1 << 3,
     YTKACEFeedKindHorizontalShelves = 1 << 4,
     YTKACEFeedKindLive      = 1 << 5,
+    YTKACEFeedKindUpcoming  = 1 << 6,
 };
 
 static NSArray<NSString *> *YTKACEShortsClasses(void) {
@@ -2272,6 +2260,8 @@ static NSArray<NSString *> *YTKACECommunityBytesMarkers(void) {
         @"id.ui.backstage.post_menu_button",
         @"id_ui_backstage_original_post",
         @"image_post_root.eml",
+        @"image_post_responsive_root",
+        @"backstage.post",
         @"images_post_responsive_root",
         @"images_post_responsive_root.eml",
         @"images_post_root",
@@ -2346,11 +2336,26 @@ static NSArray<NSString *> *YTKACELiveBytesMarkers(void) {
     return v;
 }
 
+// Scheduled streams and premieres have a Notify me button whose command is the
+// reminder endpoint, field 123790168 (key bytes c2 b5 9c d8 03). Nothing else
+// in a feed carries it, and it's the same in every language.
+static BOOL YTKACEBytesHaveReminder(NSData *bytes) {
+    static NSData *key;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const unsigned char raw[] = {0xc2, 0xb5, 0x9c, 0xd8, 0x03};
+        key = [NSData dataWithBytes:raw length:sizeof(raw)];
+    });
+    return bytes.length != 0 && [bytes rangeOfData:key options:0 range:NSMakeRange(0, bytes.length)].location != NSNotFound;
+}
+
 static NSArray<NSString *> *YTKACEHorizontalShelfBytesMarkers(void) {
     static NSArray<NSString *> *v;
     static dispatch_once_t t;
     dispatch_once(&t, ^{ v = @[
         @"horizontal_shelf.eml",
+        // Top news rows, with clips that play in the feed.
+        @"news_shelf_inline_playback",
     ]; });
     return v;
 }
@@ -2375,7 +2380,7 @@ static YTKACEFeedKind YTKACEFeedKindForSection(id section,
     }
     BOOL truncated = NO;
     YTKACEFeedKind structural = YTKACEFeedKindStructural(
-        section, wanted & ~(YTKACEFeedKindHorizontalShelves | YTKACEFeedKindLive), &truncated);
+        section, wanted & ~(YTKACEFeedKindHorizontalShelves | YTKACEFeedKindLive | YTKACEFeedKindUpcoming), &truncated);
     if ((wanted & YTKACEFeedKindShorts) &&
         !(structural & YTKACEFeedKindShorts)) {
         if (YTKACEFastAllChildrenReel(section)) {
@@ -2407,6 +2412,10 @@ static YTKACEFeedKind YTKACEFeedKindForSection(id section,
                 YTKACEBytesContain(bytes, YTKACELiveBytesMarkers())) {
                 structural |= YTKACEFeedKindLive;
             }
+            if ((missing & YTKACEFeedKindUpcoming) && YTKACEBytesHaveReminder(bytes)) {
+                structural |= YTKACEFeedKindUpcoming;
+            }
+
             if ((missing & YTKACEFeedKindHorizontalShelves) &&
                 YTKACEBytesContain(bytes,
                                    YTKACEHorizontalShelfBytesMarkers())) {
@@ -2426,6 +2435,7 @@ static YTKACEFeedKind YTKACEFeedKindForSection(id section,
 }
 
 static BOOL YTKACEIsGuidelinesSection(id section);
+static BOOL YTKACEIsPremiumFeaturedSection(id section);
 
 typedef NS_ENUM(NSUInteger, YTKACEFeedSurface) {
     YTKACEFeedSurfaceUnknown = 0,
@@ -2619,17 +2629,29 @@ static BOOL YTKACESectionIsAIChannel(id receiver, id section, BOOL blocklist, BO
     return hit;
 }
 
+// A Mix entry: a Mix playlist link (IDs start with RD), or the Mix lockup's
+// own id with a playlist link in it.
+static BOOL YTKACEBytesAreMix(NSData *bytes) {
+    static NSArray<NSString *> *mixWatch, *list;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mixWatch = @[@"mix-watch"];
+        list = @[@"&list="];
+    });
+    return YTKACEBytesContain(bytes, YTKACEMixBytesMarkers()) ||
+        (YTKACEBytesContain(bytes, mixWatch) && YTKACEBytesContain(bytes, list));
+}
+
 static BOOL YTKACEEntryIsMix(id entry) {
     NSData *bytes = YTKACESectionBytes(entry);
     if (bytes.length == 0) return NO;
-    return YTKACEBytesContain(bytes, YTKACEMixBytesMarkers());
+    return YTKACEBytesAreMix(bytes);
 }
 
 static BOOL YTKACEMixFilteredEntries(id section) {
     YTKACEFeedInitSels();
     NSData *bytes = YTKACESectionBytes(section);
-    if (bytes.length != 0 &&
-        !YTKACEBytesContain(bytes, YTKACEMixBytesMarkers())) {
+    if (bytes.length != 0 && !YTKACEBytesAreMix(bytes)) {
         return NO;
     }
     id contents = YTKACEFastChildSel(section, YTKACESelContentsArray);
@@ -2645,6 +2667,56 @@ static BOOL YTKACEMixFilteredEntries(id section) {
     return [(NSArray *)contents count] == 0;
 }
 
+// Members-only videos carry the members badge icon. Only video entries count
+// (a watch link), so a channel's Join button or a members shelf header doesn't.
+static BOOL YTKACEBytesAreMembersOnly(NSData *bytes) {
+    static NSArray<NSString *> *badge, *video;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        badge = @[@"star_circle_36pt", @"yt_fill_memberships_36pt"];
+        video = @[@"watch?v="];
+    });
+    return bytes.length != 0 && YTKACEBytesContain(bytes, badge) && YTKACEBytesContain(bytes, video);
+}
+
+static BOOL YTKACEMembersFilteredEntries(id section) {
+    YTKACEFeedInitSels();
+    NSData *bytes = YTKACESectionBytes(section);
+    if (bytes.length != 0 && !YTKACEBytesAreMembersOnly(bytes)) return NO;
+    id contents = YTKACEFastChildSel(section, YTKACESelContentsArray);
+    if (![contents isKindOfClass:NSMutableArray.class]) return NO;
+    NSMutableIndexSet *drop = [NSMutableIndexSet indexSet];
+    [(NSArray *)contents enumerateObjectsUsingBlock:^(id entry, NSUInteger index, __unused BOOL *stop) {
+        if (YTKACEBytesAreMembersOnly(YTKACESectionBytes(entry))) [drop addIndex:index];
+    }];
+    if (drop.count == 0) return NO;
+    YTKACEDebugLog(@"feed", @"removed %lu of %lu members-only videos", (unsigned long)drop.count,
+                   (unsigned long)[(NSArray *)contents count]);
+    [(NSMutableArray *)contents removeObjectsAtIndexes:drop];
+    return [(NSArray *)contents count] == 0;
+}
+
+// Home, Subscriptions and Search only: Library and channel pages keep them.
+static NSArray *YTKACEMembersFilteredFeedSections(id receiver, NSArray *sections) {
+    if (![sections isKindOfClass:NSArray.class] || sections.count == 0 ||
+        !YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.MembersOnlyHidden")) {
+        return sections;
+    }
+    const YTKACEFeedSurface surface = YTKACEShortsSurface(receiver);
+    if (surface != YTKACEFeedSurfaceHome && surface != YTKACEFeedSurfaceSubscriptions &&
+        surface != YTKACEFeedSurfaceSearch) {
+        return sections;
+    }
+    NSMutableIndexSet *empty = [NSMutableIndexSet indexSet];
+    for (NSUInteger index = 0; index < sections.count; index++) {
+        if (YTKACEMembersFilteredEntries(sections[index])) [empty addIndex:index];
+    }
+    if (empty.count == 0) return sections;
+    NSMutableArray *kept = [sections mutableCopy];
+    [kept removeObjectsAtIndexes:empty];
+    return kept;
+}
+
 static NSArray *YTKACEMixFilteredFeedSections(NSArray *sections) {
     if (!atomic_load(&YTKACEFeedHideMixes)) return sections;
     if (![sections isKindOfClass:NSArray.class]) return sections;
@@ -2658,6 +2730,31 @@ static NSArray *YTKACEMixFilteredFeedSections(NSArray *sections) {
     NSMutableArray *kept = [sections mutableCopy];
     [kept removeObjectsAtIndexes:empty];
     return kept;
+}
+
+BOOL YTKACEHomeLiveFilterActive(void);
+BOOL YTKACEHomeTabsLayoutActive(void);
+
+// Home tabs: each tab is a YTTabViewController whose tab renderer names its
+// filter. Without tabs, the Live chip's request says it's the Live filter.
+static BOOL YTKACEOnHomeLivePage(id receiver) {
+    // Without Home tabs, the Live chip reloads the same list, so go by the
+    // last Home request.
+    if (!YTKACEHomeTabsLayoutActive()) return YTKACEHomeLiveFilterActive();
+    id controller = receiver;
+    for (NSInteger i = 0; i < 8 && controller != nil; i++) {
+        if ([NSStringFromClass([controller class]) isEqualToString:@"YTTabViewController"]) {
+            Ivar ivar = class_getInstanceVariable([controller class], "_model");
+            id model = ivar != NULL ? object_getIvar(controller, ivar) : nil;
+            NSString *identifier = [model respondsToSelector:@selector(tabIdentifier)]
+                ? ((id (*)(id, SEL))objc_msgSend)(model, @selector(tabIdentifier)) : nil;
+            return [identifier isKindOfClass:NSString.class] &&
+                [identifier isEqualToString:@"ATTRIBUTE_FILTER_TYPE_LIVE"];
+        }
+        controller = [controller respondsToSelector:@selector(parentViewController)]
+            ? [controller parentViewController] : nil;
+    }
+    return NO;
 }
 
 static BOOL YTKACEIsWebSearchCard(id entry) {
@@ -2789,8 +2886,8 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         sections = YTKACEFilterFeedCards(sections, YTKACEIsHomePromotion, &removed);
         YTKACEDebugLog(@"home-promos", @"home=1 enabled=1 removed=%lu", (unsigned long)removed);
     }
-    NSArray *adFiltered = YTKACEMixFilteredFeedSections(
-        YTKACEFilterAdSections(sections));
+    NSArray *adFiltered = YTKACEMembersFilteredFeedSections(receiver, YTKACEMixFilteredFeedSections(
+        YTKACEFilterAdSections(sections)));
     if ([adFiltered isKindOfClass:NSArray.class] && adFiltered.count != 0 &&
         YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentGuidelinesHidden")) {
         NSIndexSet *guidelines = [adFiltered indexesOfObjectsPassingTest:
@@ -2801,6 +2898,19 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
             NSMutableArray *kept = [adFiltered mutableCopy];
             [kept removeObjectsAtIndexes:guidelines];
             adFiltered = kept;
+        }
+    }
+    if ([adFiltered isKindOfClass:NSArray.class] && adFiltered.count != 0 &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Ads.PremiumPromosHidden")) {
+        NSIndexSet *premium = [adFiltered indexesOfObjectsPassingTest:
+            ^BOOL(id section, __unused NSUInteger index, __unused BOOL *stop) {
+            return YTKACEIsPremiumFeaturedSection(section);
+        }];
+        if (premium.count != 0) {
+            NSMutableArray *kept = [adFiltered mutableCopy];
+            [kept removeObjectsAtIndexes:premium];
+            adFiltered = kept;
+            YTKACEDebugLog(@"promo", @"removed Premium featured shelf from feed");
         }
     }
     BOOL searchToggle = surface == YTKACEFeedSurfaceSearch &&
@@ -2817,19 +2927,14 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
     BOOL hideHorizontalShelves = atomic_load(&YTKACEFeedHideHorizontalShelves) &&
         !YTKACEKeepsShelvesInFeed(receiver);
     BOOL hidePlayables = atomic_load(&YTKACEFeedHidePlayables);
-    BOOL hideLive = atomic_load(&YTKACEFeedHideHomeLive) && surface == YTKACEFeedSurfaceHome;
-    if (hideLive) {
-        // Home's "Live" chip loads a page of live streams under Home's browse
-        // ID, which the user opened on purpose. Its batches are half live
-        // streams (the other sections aren't videos), while regular Home
-        // batches have one or two, so a batch that is at least half live is kept.
-        NSUInteger live = 0;
-        for (id section in adFiltered) {
-            if (YTKACEFeedKindForSection(section, YTKACEFeedKindLive) & YTKACEFeedKindLive) live++;
-        }
-        if (live >= 3 && live * 2 >= adFiltered.count) hideLive = NO;
-    }
+    BOOL hideLive = atomic_load(&YTKACEFeedHideHomeLive) &&
+        surface == YTKACEFeedSurfaceHome;
+    // The Live tab or chip on Home is a page of live streams the user opened.
+    if (hideLive && YTKACEOnHomeLivePage(receiver)) hideLive = NO;
+    BOOL hideUpcoming = atomic_load(&YTKACEFeedHideUpcoming) &&
+        (surface == YTKACEFeedSurfaceHome || surface == YTKACEFeedSurfaceSubscriptions);
     YTKACEFeedKind wanted = 0;
+    if (hideUpcoming) wanted |= YTKACEFeedKindUpcoming;
     if (hideShorts) wanted |= YTKACEFeedKindShorts;
     if (hideProducts) wanted |= YTKACEFeedKindProducts;
     if (hideCommunity) wanted |= YTKACEFeedKindCommunity;
@@ -2886,6 +2991,7 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
         else if (hideCommunity && (kind & YTKACEFeedKindCommunity)) cut = @"community";
         else if (hidePlayables && (kind & YTKACEFeedKindPlayable)) cut = @"playables";
         else if (hideLive && (kind & YTKACEFeedKindLive)) cut = @"live";
+        else if (hideUpcoming && (kind & YTKACEFeedKindUpcoming)) cut = @"upcoming";
         else if (hideHorizontalShelves &&
             (kind & YTKACEFeedKindHorizontalShelves)) cut = @"shelves";
         if (cut != nil) {
@@ -3395,10 +3501,22 @@ static void YTKACEFeedScrollViewDidScroll(id receiver, SEL selector, UIScrollVie
     YTKACEUpdateHomeIndicator(scrollView);
 }
 
+// YouTube inserts some ad sections into the middle of a feed later on. Removing only the
+// ad inside them left YouTube's own list showing a row that vanished on the next page,
+// which made the feed jump. The whole section comes out of YouTube's list here instead.
+static void YTKACEDropInsertedAdSections(NSArray *sections) {
+    if (![sections isKindOfClass:NSMutableArray.class] || sections.count == 0) return;
+    NSIndexSet *ads = [sections indexesOfObjectsPassingTest:^BOOL(id section, __unused NSUInteger index, __unused BOOL *stop) {
+        return YTKACESectionIsAllAds(section);
+    }];
+    if (ads.count != 0) [(NSMutableArray *)sections removeObjectsAtIndexes:ads];
+}
+
 static id YTKACESectionControllers(id receiver, SEL selector,
                                    NSArray *sections, id reloadMap) {
     if (OriginalSectionControllers == NULL) return nil;
     YTKACEEnsureStructuralActionHook();
+    YTKACEDropInsertedAdSections(sections);
     NSArray *filtered = YTKACEFilteredFeedSections(receiver, sections);
     if (NSThread.isMainThread && (YTKACEMasterEnabled() || YTKACEDebugLogsEnabled())) {
         NSString *name = YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceSearch ? @"search" :
@@ -3469,6 +3587,12 @@ static BOOL YTKACEContentShouldHide(UIView *view, BOOL *hideSuperview) {
     }
     if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentPreviewsHidden") &&
         [identifier isEqualToString:@"id_ui_comments_entry_point_teaser"]) {
+        return YES;
+    }
+    // The channel membership "Join" button, under videos and on Shorts.
+    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.JoinHidden") &&
+        ([identifier isEqualToString:@"id_sponsor_button"] ||
+         [identifier isEqualToString:@"eml_reel_sponsor_button"])) {
         return YES;
     }
     if (YTKACEShortsSuggestionPillHidden() &&
@@ -4042,6 +4166,117 @@ static IMP OriginalSubsHeaderSize;
 static IMP OriginalSubsHeaderLayout;
 static IMP OriginalSubsHeaderMoved;
 
+// The list of channels on Subscriptions. On a narrow screen it's a row of
+// avatars in the same header, above the chips; on a wide one YouTube hides
+// that row and shows the list as a panel beside the feed instead.
+static char YTKACESubsChannelRowKey;
+static char YTKACESubsChannelPanelKey;
+static IMP OriginalSubsHideView;
+static IMP OriginalParentChildLayout;
+static NSString *const YTKACESubsChannelsMarker = @"subscriptions_channel_bar";
+
+static BOOL YTKACEHideSubsChannels(void) {
+    return YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.SubscriptionsChannelsHidden");
+}
+
+// The avatar row can only be told apart once its contents are there, which
+// is after the header's height was measured; measure it again.
+static void YTKACESubsRefreshHeaderHeight(UIView *from) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SubsRefreshHeader(from);
+    });
+}
+
+// Views to lay out again when the setting is switched while they're showing.
+static void YTKACESubsChannelsTrack(UIView *view) {
+    static NSHashTable<UIView *> *views;
+    static BOOL last;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        views = [NSHashTable weakObjectsHashTable];
+        last = YTKACEHideSubsChannels();
+        [NSNotificationCenter.defaultCenter addObserverForName:YTKACEPreferencesDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            BOOL now = YTKACEHideSubsChannels();
+            if (now == last) return;
+            last = now;
+            for (UIView *each in views.allObjects) {
+                [each setNeedsLayout];
+                if ([each respondsToSelector:NSSelectorFromString(@"hideView:")]) YTKACESubsRefreshHeaderHeight(each);
+            }
+        }];
+    });
+    [views addObject:view];
+}
+
+static BOOL YTKACEIsSubsChannelRow(UIView *row) {
+    if (objc_getAssociatedObject(row, &YTKACESubsChannelRowKey) != nil) return YES;
+    for (UIView *child in row.subviews) {
+        if (![child.accessibilityIdentifier containsString:YTKACESubsChannelsMarker]) continue;
+        objc_setAssociatedObject(row, &YTKACESubsChannelRowKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEDebugLog(@"subs", @"channel row found by its contents");
+        [row.superview setNeedsLayout];
+        YTKACESubsRefreshHeaderHeight(row);
+        return YES;
+    }
+    return NO;
+}
+
+// YouTube asks this for each row when it measures and lays out the header,
+// and leaves out the rows it gets a yes for.
+static BOOL YTKACESubsHideView(id receiver, SEL selector, UIView *view) {
+    if ([receiver isKindOfClass:UIView.class]) YTKACESubsChannelsTrack(receiver);
+    if (YTKACEHideSubsChannels() && [view isKindOfClass:UIView.class] && YTKACEIsSubsChannelRow(view)) return YES;
+    return OriginalSubsHideView != NULL && ((BOOL (*)(id, SEL, id))OriginalSubsHideView)(receiver, selector, view);
+}
+
+static BOOL YTKACEViewHasSubsChannels(UIView *view, NSUInteger depth) {
+    if ([view.accessibilityIdentifier containsString:YTKACESubsChannelsMarker]) return YES;
+    if (depth >= 5) return NO;
+    for (UIView *child in view.subviews) {
+        if (YTKACEViewHasSubsChannels(child, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+// The panel beside the feed. YouTube lays the two out by frame and hides the
+// panel itself on a narrow screen, so the panel is faded out rather than
+// hidden, and the feed is given the panel's room.
+static void YTKACEParentChildLayout(UIView *receiver, SEL selector) {
+    if (OriginalParentChildLayout != NULL) {
+        ((void (*)(id, SEL))OriginalParentChildLayout)(receiver, selector);
+    }
+    SEL primarySel = NSSelectorFromString(@"primaryView");
+    SEL secondarySel = NSSelectorFromString(@"secondaryView");
+    if (![receiver respondsToSelector:primarySel] || ![receiver respondsToSelector:secondarySel]) return;
+    UIView *panel = ((id (*)(id, SEL))objc_msgSend)(receiver, primarySel);
+    UIView *feed = ((id (*)(id, SEL))objc_msgSend)(receiver, secondarySel);
+    if (![panel isKindOfClass:UIView.class] || ![feed isKindOfClass:UIView.class]) return;
+    YTKACESubsChannelsTrack(receiver);
+    BOOL faded = objc_getAssociatedObject(panel, &YTKACESubsChannelPanelKey) != nil;
+    if (!YTKACEHideSubsChannels()) {
+        if (faded) {
+            panel.alpha = 1.0;
+            objc_setAssociatedObject(panel, &YTKACESubsChannelPanelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!faded) {
+        id browse = YTKACESurfaceAncestor(receiver.nextResponder, @"YTBrowseViewController");
+        if (![YTKACEBrowseID(browse) isEqualToString:@"FEsubscriptions"] &&
+            !YTKACEViewHasSubsChannels(panel, 0)) {
+            return;
+        }
+        panel.alpha = 0.0;
+        objc_setAssociatedObject(panel, &YTKACESubsChannelPanelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEDebugLog(@"subs", @"channel panel %@ faded out, feed %@ -> %@", NSStringFromCGRect(panel.frame),
+                       NSStringFromCGRect(feed.frame), NSStringFromCGRect(receiver.bounds));
+    }
+    if (!panel.hidden && !CGRectEqualToRect(feed.frame, receiver.bounds)) feed.frame = receiver.bounds;
+}
+
 static NSArray *YTKACESubsElementViews(id header) {
     Ivar ivar = header != nil ? class_getInstanceVariable(object_getClass(header), "_elementViews") : NULL;
     id views = ivar != NULL ? object_getIvar(header, ivar) : nil;
@@ -4133,9 +4368,7 @@ static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
     YTKACEStyleSubscriptionsHeader(receiver);
     if (!found) return;
     // The header's height was measured with the chips; measure it again.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SubsRefreshHeader(receiver);
-    });
+    YTKACESubsRefreshHeaderHeight(receiver);
 }
 
 // Voice search: the mic next to search in the top bar and in the search bar.
@@ -4274,15 +4507,36 @@ static BOOL YTKACEIsGuidelinesSection(id section) {
     return YTKACEFastContents(itemSection).count <= 1;
 }
 
-static void YTKACEStripGuidelinesSections(id model) {
-    if (!YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentGuidelinesHidden")) {
-        return;
+// "Listen in the background with YouTube Premium" on Home: a shelf of featured
+// videos with a free-trial button. Its info sheet ("About YouTube Featured") is
+// what marks it, in every language. Premium links alone don't: some accounts
+// carry them in every video row.
+static BOOL YTKACEIsPremiumFeaturedSection(id section) {
+    static NSData *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern = [@"engagement_panel_yt_featured_info" dataUsingEncoding:NSASCIIStringEncoding];
+    });
+    NSData *bytes = YTKACESectionBytes(section) ?: YTKACEDescendantBytes(section);
+    if (bytes.length == 0 ||
+        [bytes rangeOfData:pattern options:0
+                     range:NSMakeRange(0, bytes.length)].location == NSNotFound) {
+        return NO;
     }
+    id itemSection = YTKACEFastChildSel(section, YTKACESelItemSectionRenderer) ?: section;
+    return YTKACEFastContents(itemSection).count <= 1;
+}
+
+static void YTKACEStripGuidelinesSections(id model) {
+    const BOOL guidelines = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentGuidelinesHidden");
+    const BOOL premium = YTKACEFeatureEnabled(@"YTKACE.Preference.Ads.PremiumPromosHidden");
+    if (!guidelines && !premium) return;
     NSArray *sections = YTKACEFastContents(model);
     if (![sections isKindOfClass:NSMutableArray.class] || sections.count == 0) return;
     NSIndexSet *drop = [sections indexesOfObjectsPassingTest:
         ^BOOL(id section, __unused NSUInteger index, __unused BOOL *stop) {
-        return YTKACEIsGuidelinesSection(section);
+        return (guidelines && YTKACEIsGuidelinesSection(section)) ||
+            (premium && YTKACEIsPremiumFeaturedSection(section));
     }];
     if (drop.count == 0) return;
     [(NSMutableArray *)sections removeObjectsAtIndexes:drop];
@@ -4439,7 +4693,6 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               (IMP)YTKACEWatchNextFilteredSections, &OriginalWatchNextFilteredSections);
     YTKACEInstallInstanceHook(@"YTWatchNextResultsViewController", @"addSectionsFromArray:",
                               (IMP)YTKACEWatchNextAddSections, &OriginalWatchNextAddSections);
-    YTKACEEnsureFixedBarHook();
     YTKACEInstallSearchControls();
     YTKACEInstallInstanceHook(@"YTInnerTubeCollectionViewController", @"scrollViewDidScroll:",
         (IMP)YTKACEFeedScrollViewDidScroll, &OriginalFeedScrollViewDidScroll);
@@ -4589,6 +4842,10 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               (IMP)YTKACESubsHeaderMoved, &OriginalSubsHeaderMoved);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"layoutSubviews",
                               (IMP)YTKACESubsHeaderLayout, &OriginalSubsHeaderLayout);
+    YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView", @"hideView:",
+                              (IMP)YTKACESubsHideView, &OriginalSubsHideView);
+    YTKACEInstallInstanceHook(@"YTParentChildView", @"layoutSubviews",
+                              (IMP)YTKACEParentChildLayout, &OriginalParentChildLayout);
     YTKACEInstallInstanceHook(@"YTMySubsFilterHeaderView",
                               @"setChipFilterView:",
                               (IMP)YTKACESubsSetChipFilterView,

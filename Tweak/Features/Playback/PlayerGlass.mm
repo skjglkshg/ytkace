@@ -96,12 +96,22 @@ static BOOL YTKACEWrapsOwner(UIView *owner) {
 
 static BOOL YTKACEIsChapterButton(UIView *owner);
 
+static BOOL YTKACEHasVisibleText(UIView *view, NSInteger depth) {
+    if (view.hidden || view.alpha <= 0.01 || depth > 4) return NO;
+    if ([view isKindOfClass:UILabel.class]) return ((UILabel *)view).text.length != 0;
+    for (UIView *subview in view.subviews) {
+        if (YTKACEHasVisibleText(subview, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 // Without chapters YouTube leaves an empty chapter button; its glass shouldn't show.
+// The same button class is used for live streams' Live pill, which keeps its text
+// inside itself, so look inside the button too.
 static BOOL YTKACEEmptyChapter(UIView *owner, UIVisualEffectView *wrap) {
     if (!YTKACEIsChapterButton(owner)) return NO;
     for (UIView *view in wrap.contentView.subviews) {
-        if ([view isKindOfClass:UILabel.class] && !view.hidden && view.alpha > 0.01 &&
-            ((UILabel *)view).text.length != 0) return NO;
+        if (YTKACEHasVisibleText(view, 0)) return NO;
     }
     return YES;
 }
@@ -174,6 +184,8 @@ static void YTKACEWrapOwner(UIView *owner) {
         UIVisualEffect *effect = YTKACEPlayerGlassEffect(YES);
         if (effect == nil) return;
         wrap = [[YTKACEPlayerWrapGlass alloc] initWithEffect:effect];
+        // YouTube's player buttons stay dark in light mode too; light glass would wash out the white icons.
+        wrap.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         wrap.userInteractionEnabled = YES;
         wrap.clipsToBounds = NO;
         wrap.layer.cornerCurve = kCACornerCurveContinuous;
@@ -240,6 +252,8 @@ static void YTKACEWrapInside(UIView *owner) {
         UIVisualEffect *effect = YTKACEPlayerGlassEffect(YES);
         if (effect == nil) return;
         wrap = [[UIVisualEffectView alloc] initWithEffect:effect];
+        // YouTube's player buttons stay dark in light mode too; light glass would wash out the white icons.
+        wrap.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         wrap.userInteractionEnabled = YES;
         wrap.clipsToBounds = NO;
         wrap.layer.cornerCurve = kCACornerCurveContinuous;
@@ -480,6 +494,8 @@ static void YTKACEWrapPill(UIView *owner) {
         UIVisualEffect *effect = YTKACEPlayerGlassEffect(YES);
         if (effect == nil) return;
         wrap = [[UIVisualEffectView alloc] initWithEffect:effect];
+        // YouTube's player buttons stay dark in light mode too; light glass would wash out the white icons.
+        wrap.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         wrap.userInteractionEnabled = YES;
         wrap.clipsToBounds = NO;
         wrap.layer.cornerCurve = kCACornerCurveContinuous;
@@ -494,9 +510,8 @@ static void YTKACEWrapPill(UIView *owner) {
     YTKACESyncPill(owner);
 }
 
-static IMP OriginalNodeViewLayout;
-static void YTKACENodeViewLayout(UIView *receiver, SEL selector) {
-    ((void (*)(id, SEL))OriginalNodeViewLayout)(receiver, selector);
+// Called from the shared Texture view layout hook (ShortsHooks.mm).
+extern "C" void YTKACEPlayerGlassNodeLayout(UIView *receiver) {
     if (objc_getAssociatedObject(receiver, YTKACEPillPortalsAssociation) != nil) YTKACESyncPill(receiver);
 }
 
@@ -589,6 +604,8 @@ static void YTKACEApplyFrostedGlass(UIView *receiver) {
         UIVisualEffect *effect = YTKACEPlayerGlassEffect(NO);
         if (effect == nil) return;
         glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        // YouTube's player buttons stay dark in light mode too; light glass would wash out the white icons.
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         glass.userInteractionEnabled = NO;
         glass.layer.cornerCurve = kCACornerCurveContinuous;
         glass.clipsToBounds = YES;
@@ -621,8 +638,6 @@ __attribute__((constructor)) static void YTKACEInstallPlayerGlass(void) {
     YTKACEInstallFullscreenHooks(@"YTEnterExitFullscreenButtonView");
     YTKACEInstallInstanceHook(@"YTEnterExitFullscreenButtonView", @"layoutSubviews",
                               (IMP)YTKACEInnerLayout, &OriginalInnerLayout);
-    YTKACEInstallInstanceHook(@"_ASDisplayView", @"layoutSubviews",
-                              (IMP)YTKACENodeViewLayout, &OriginalNodeViewLayout);
     YTKACEInstallTimestampHooks(@"WatchTimestampView");
     YTKACEInstallScrubbedHooks(@"WatchScrubbedTimestampView");
     YTKACEInstallChapterHooks(@"YTLightweightQTMButton");

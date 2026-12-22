@@ -16,6 +16,9 @@ YTKACE_FILES = \
 	Tweak/UI/Notice.mm \
 	Tweak/UI/OverlayButtonHost.mm \
 	Tweak/UI/OverlayButtonLayout.mm \
+	Tweak/Features/Experiments/ExperimentFlags.mm \
+	Tweak/Features/Playback/PlayerExtras.mm \
+	Tweak/Settings/YTKACEExperimentsController.mm \
 	Tweak/Features/Ads/AdsHooks.mm \
 	Tweak/Features/Ads/PromoHooks.mm \
 	Tweak/Features/SponsorBlock/SponsorClient.mm \
@@ -80,6 +83,8 @@ YTKACE_FILES = \
 	Tweak/Features/Shorts/ShortsSessionLimit.mm \
 	Tweak/Features/Shorts/ShortsStartup.mm \
 	Tweak/Features/Shorts/ShortsPinch.mm \
+	Tweak/Features/Shorts/ShortsCommentsSwipe.mm \
+	Tweak/Features/Playback/PiPCaptions.mm \
 	Tweak/Features/Shorts/ShortsPiP.mm \
 	Tweak/Features/Compatibility/SideloadCompatibility.mm \
 	Tweak/Features/Compatibility/CastCompatibility.mm \

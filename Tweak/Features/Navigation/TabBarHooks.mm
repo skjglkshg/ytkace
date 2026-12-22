@@ -12,6 +12,36 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+// YouTube's tab bar: YTPivotBarView, or since 21.51 always YTFloatingPivotBarView (an inset,
+// floating bar with its own glass). The two are separate classes with the same API.
+static Class YTKACEFloatingPivotClass(void) {
+    static Class floating;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ floating = NSClassFromString(@"YTFloatingPivotBarView"); });
+    return floating;
+}
+
+static BOOL YTKACEIsFloatingPivotBar(UIView *view) {
+    Class floating = YTKACEFloatingPivotClass();
+    return floating != Nil && [view isKindOfClass:floating];
+}
+
+BOOL YTKACEIsPivotBarView(UIView *view) {
+    static Class classic;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ classic = NSClassFromString(@"YTPivotBarView"); });
+    return view != nil && ((classic != Nil && [view isKindOfClass:classic]) || YTKACEIsFloatingPivotBar(view));
+}
+
+// The classic bar built in place of the floating one when the tab bar is Off (see
+// YTKACEFloatingAllocWithZone).
+static const void *YTKACEClassicForOffKey = &YTKACEClassicForOffKey;
+// Where the floating bar rests on screen (its top, with the screen height it was measured at).
+static const void *YTKACEFloatingRestAssociation = &YTKACEFloatingRestAssociation;
+
+// A hook on both bars calls the original of whichever class it's on.
+#define YTKACEPivotOriginal(receiver, name) (YTKACEIsFloatingPivotBar(receiver) ? name##Floating : name)
+
 static IMP OriginalSetPivotRenderer;
 static IMP OriginalSetFloatingPivotRenderer;
 static IMP OriginalPivotItemLayout;
@@ -21,11 +51,13 @@ static IMP OriginalPivotLabelSetHidden;
 static IMP OriginalPivotLabelSetAlpha;
 static IMP OriginalPivotButtonLayout;
 static IMP OriginalPivotBarLayout;
+static IMP OriginalPivotBarLayoutFloating;
 static IMP OriginalPivotControllerAppear;
 static IMP OriginalSetDefaultSelectedPivot;
 static BOOL YTKACEStartupNative;
 static IMP OriginalPivotBarStyleColors;
 static IMP OriginalPivotBarSetBackgroundStyle;
+static IMP OriginalPivotBarSetBackgroundStyleFloating;
 static IMP OriginalAppViewDidLoad;
 static IMP OriginalBrowseViewDidLoad;
 static IMP OriginalBrowseResponseViewDidLoad;
@@ -424,6 +456,10 @@ static NSString *YTKACEHideKeyForToken(NSString *token) {
         [token containsString:@"playlist_aggregation"]) {
         return @"YTKACE.Preference.Tabs.Hidden.Playlists";
     }
+    if ([token containsString:@"festorefront"]) return @"YTKACE.Preference.Tabs.Hidden.Movies";
+    if ([token containsString:@"fecourses"]) return @"YTKACE.Preference.Tabs.Hidden.Courses";
+    if ([token containsString:@"femini_app_destination"]) return @"YTKACE.Preference.Tabs.Hidden.Playables";
+    if ([token containsString:@"fehype_leaderboard"]) return @"YTKACE.Preference.Tabs.Hidden.Hype";
     if ([token containsString:@"fehistory"] ||
         [token isEqualToString:@"history"]) {
         return @"YTKACE.Preference.Tabs.Hidden.History";
@@ -498,6 +534,10 @@ static NSString *YTKACECanonicalTabToken(NSString *token) {
         [token containsString:@"playlist_aggregation"]) {
         return @"playlists";
     }
+    if ([token containsString:@"festorefront"]) return @"movies";
+    if ([token containsString:@"fecourses"]) return @"courses";
+    if ([token containsString:@"femini_app_destination"]) return @"playables";
+    if ([token containsString:@"fehype_leaderboard"]) return @"hype";
     if ([token containsString:@"fehistory"] ||
         [token isEqualToString:@"history"]) {
         return @"history";
@@ -604,10 +644,15 @@ static void YTKACEApplyTabName(id item, NSString *token) {
     if (![replacement isKindOfClass:NSString.class] || replacement.length == 0) {
         return;
     }
-    id target = YTKACETabValue(item, @[
-        @"pivotBarItemRenderer",
-        @"pivotBarIconOnlyItemRenderer"
-    ]) ?: item;
+    // Only touch the renderer that's set. Reading an unset one makes an empty
+    // renderer, and setting its title replaces the real tab with a blank one.
+    id target = item;
+    if (YTKACEInteger(item, @"hasPivotBarItemRenderer") != 0) {
+        target = YTKACETabValue(item, @[@"pivotBarItemRenderer"]);
+    } else if (YTKACEInteger(item, @"hasPivotBarIconOnlyItemRenderer") != 0) {
+        return; // icon-only tabs have no title
+    }
+    if (target == nil) return;
     YTKACESetTabTitle(target, replacement);
 }
 
@@ -755,6 +800,14 @@ static void YTKACESetPivotRenderer(id receiver, SEL selector, id renderer) {
                   @"title": @"WLater", @"key": @"YTKACE.Preference.Tabs.Hidden.WatchLater", @"icon": @1011},
                 @{@"token": @"posts", @"id": @"FEpost_home",
                   @"title": @"Posts", @"key": @"YTKACE.Preference.Tabs.Hidden.Posts", @"icon": @1012},
+                @{@"token": @"movies", @"id": @"FEstorefront",
+                  @"title": @"Movies", @"key": @"YTKACE.Preference.Tabs.Hidden.Movies", @"icon": @1015},
+                @{@"token": @"courses", @"id": @"FEcourses_destination",
+                  @"title": @"Courses", @"key": @"YTKACE.Preference.Tabs.Hidden.Courses", @"icon": @1016},
+                @{@"token": @"playables", @"id": @"FEmini_app_destination",
+                  @"title": @"Playables", @"key": @"YTKACE.Preference.Tabs.Hidden.Playables", @"icon": @1017},
+                @{@"token": @"hype", @"id": @"FEhype_leaderboard",
+                  @"title": @"Charts", @"key": @"YTKACE.Preference.Tabs.Hidden.Hype", @"icon": @1018},
                 @{@"token": @"subscriptions", @"id": @"FEsubscriptions",
                   @"title": YTKACELocalized(@"Subscriptions"),
                   @"key": @"YTKACE.Preference.Tabs.Hidden.Subscriptions",
@@ -1327,6 +1380,10 @@ static NSDictionary *YTKACEExtraTabIcon(NSString *token) {
             @"posts": @[@"", @"",
                          @"bubble.left.and.bubble.right",
                          @"bubble.left.and.bubble.right.fill"],
+            @"movies": @[@"", @"", @"film", @"film.fill"],
+            @"courses": @[@"", @"", @"book.closed", @"book.closed.fill"],
+            @"playables": @[@"", @"", @"puzzlepiece", @"puzzlepiece.fill"],
+            @"hype": @[@"", @"", @"chart.bar", @"chart.bar.fill"],
             @"subscriptions": @[@"youtube_outline/subscriptions_cairo_24pt", @"youtube_fill/subscriptions_cairo_24pt",
                                  @"rectangle.stack", @"rectangle.stack.fill"]
         };
@@ -1394,7 +1451,11 @@ static void YTKACEApplyExtraTabIcon(UIView *view) {
             @"history": @[@"history"],
             @"notifications": @[@"notifs", @"notifications"],
             @"watchlater": @[@"wlater", @"watch later"],
-            @"posts": @[@"posts", @"post"]
+            @"posts": @[@"posts", @"post"],
+            @"movies": @[@"movies", @"storefront"],
+            @"courses": @[@"courses"],
+            @"playables": @[@"playables", @"mini_app"],
+            @"hype": @[@"hype", @"charts"]
         };
         for (NSString *candidate in aliases) {
             for (NSString *alias in aliases[candidate]) {
@@ -1917,7 +1978,7 @@ static const void *YTKACEPivotBarFadedAssociation = &YTKACEPivotBarFadedAssociat
 static void (*OriginalFlexShowGlow)(id, SEL, CGPoint);
 static void YTKACEFlexShowGlow(id self, SEL _cmd, CGPoint point) {
     UIView *view = [(id<UIInteraction>)self view];
-    if ([NSStringFromClass(view.class) isEqualToString:@"YTPivotBarView"]) return;
+    if (YTKACEIsPivotBarView(view)) return;
     OriginalFlexShowGlow(self, _cmd, point);
 }
 static void YTKACESkipBarFlexGlow(void) {
@@ -2269,13 +2330,12 @@ static void YTKACEReelRootWillAppear(UIViewController *receiver, SEL selector, B
 static NSString *YTKACEClearStuckBarAnimations(UIView *bar);
 
 static UIView *YTKACEFindPivotBar(UIView *root) {
-    Class barClass = NSClassFromString(@"YTPivotBarView");
-    if (barClass == Nil || root == nil) return nil;
+    if (root == nil) return nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
     for (NSUInteger visited = 0; queue.count != 0 && visited < 4000; visited++) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
-        if ([view isKindOfClass:barClass]) return view;
+        if (YTKACEIsPivotBarView(view)) return view;
         [queue addObjectsFromArray:view.subviews];
     }
     return nil;
@@ -3041,9 +3101,21 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
             [draggedOut addObject:item];
         }
     }
+    // Tabs a drag drew unselected are still selected underneath: fill them through YouTube's own
+    // setter, which leaves our record of the real selection alone.
+    NSMutableArray<UIView *> *redrawn = [NSMutableArray array];
+    for (UIView *item in draggedOut) {
+        if (faceImage && item == library) continue;
+        if (OriginalPivotItemSetSelected == NULL || ![item respondsToSelector:setSelected]) continue;
+        ((void (*)(id, SEL, BOOL))OriginalPivotItemSetSelected)(item, setSelected, YES);
+        YTKACEApplyPivotItemPresentation(item);
+        [item layoutIfNeeded];
+        [redrawn addObject:item];
+    }
     for (UIView *item in pivots) {
         // The colored face and its selected ring are drawn separately.
         if (faceImage && item == library) continue;
+        if ([redrawn containsObject:item]) continue;
         if (YTKACEPivotItemSelected(item) || ![item respondsToSelector:setSelected]) continue;
         ((void (*)(id, SEL, BOOL))objc_msgSend)(item, setSelected, YES);
         [item layoutIfNeeded];
@@ -3059,6 +3131,11 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
     }
     for (UIView *item in draggedOut) {
         objc_setAssociatedObject(item, YTKACETabDragOutAssociation, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *item in redrawn) {
+        ((void (*)(id, SEL, BOOL))OriginalPivotItemSetSelected)(item, setSelected, NO);
+        YTKACEApplyPivotItemPresentation(item);
+        [item layoutIfNeeded];
     }
     avatar.hidden = avatarHidden;
     YTKACEStencilRendering = NO;
@@ -3318,8 +3395,25 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
     }
     self.dragShownItem = homeItem;
     UIView *draggedFrom = self.touchedItem;
+    // Every tab the lens passed was drawn unselected; draw them as they really are again, the
+    // one held mid-drag (YouTube selected it meanwhile) included. The tab the drag began on
+    // waits a moment so it doesn't flash back before the lens lowers.
+    for (UIView *item in YTKACESortedPivotItems(bar)) {
+        if (item == draggedFrom) continue;
+        if (![objc_getAssociatedObject(item, YTKACETabDragOutAssociation) boolValue]) continue;
+        BOOL real = [objc_getAssociatedObject(item, YTKACETabSelectedAssociation) boolValue];
+        YTKACEShowPivotItemSelected(item, real);
+        objc_setAssociatedObject(item, YTKACETabDragOutAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEApplyPivotItemPresentation(item);
+    }
     if ([objc_getAssociatedObject(draggedFrom, YTKACETabDragOutAssociation) boolValue]) {
+        // A drag begun before this runs takes over; its own end puts this tab right.
+        NSUInteger endedPress = self.pressID;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.pressID != endedPress) return;
+            if (![objc_getAssociatedObject(draggedFrom, YTKACETabDragOutAssociation) boolValue]) return;
+            BOOL real = [objc_getAssociatedObject(draggedFrom, YTKACETabSelectedAssociation) boolValue];
+            YTKACEShowPivotItemSelected(draggedFrom, real);
             objc_setAssociatedObject(draggedFrom, YTKACETabDragOutAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             YTKACEApplyPivotItemPresentation(draggedFrom);
         });
@@ -3382,6 +3476,8 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
         lens.center = slide;
         YTKACESyncLensMask(lens);
     });
+    // The copy this drag drew; a drag begun before this lens lowers draws its own.
+    __weak UIView *endedCopy = objc_getAssociatedObject(lens, YTKACEPivotBarMagnifyAssociation);
     YTKACELowerWhenArrived(lens, slide, token, ^{
         UIView *lowering = weakLens;
         if (lowering == nil || objc_getAssociatedObject(lowering, YTKACEPivotBarFadedAssociation) != token) return;
@@ -3399,10 +3495,19 @@ static void YTKACEShowPivotItemSelected(UIView *item, BOOL selected) {
             [YTKACEPivotItemIdentifier(homeItem) isEqualToString:@"FEshorts"];
         YTKACELowerLens(lowering, target.size, slide, token, !themeFlip, ^{ YTKACESyncLensMask(lowering); }, ^{
                 UIView *strongLens = weakLens;
+                if (strongLens == nil) return;
+                // A new drag that began while this lens lowered owns the copy and hole now:
+                // hiding them here would leave that drag with whole tabs snapping selected.
+                // A tap draws no copy, so this one still comes down then.
+                id current = objc_getAssociatedObject(strongLens, YTKACEPivotBarFadedAssociation);
                 UIView *copy = objc_getAssociatedObject(strongLens, YTKACEPivotBarMagnifyAssociation);
+                if (copy != nil && copy != endedCopy) {
+                    YTKACEDebugLog(@"tabbar", @"lens lowered after a new drag began, kept its copy");
+                    return;
+                }
                 copy.hidden = YES;
-                if (strongLens != nil) YTKACEClearLensHole(strongLens);
-                if (strongLens != nil && objc_getAssociatedObject(strongLens, YTKACEPivotBarFadedAssociation) == token) {
+                YTKACEClearLensHole(strongLens);
+                if (current == token) {
                     objc_setAssociatedObject(strongLens, YTKACEPivotBarFadedAssociation, nil,
                                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
@@ -3575,11 +3680,14 @@ static UIView *YTKACEScrubTarget(UIView *bar, CGPoint point, UIEvent *event) {
 }
 
 static IMP OriginalPivotBarPointInside;
+static IMP OriginalPivotBarPointInsideFloating;
 static IMP OriginalPivotBarHitTest;
+static IMP OriginalPivotBarHitTestFloating;
 
 static BOOL YTKACEPivotBarPointInside(UIView *receiver, SEL selector, CGPoint point, UIEvent *event) {
-    BOOL inside = OriginalPivotBarPointInside != NULL &&
-        ((BOOL (*)(id, SEL, CGPoint, id))OriginalPivotBarPointInside)(receiver, selector, point, event);
+    IMP insideOriginal = YTKACEPivotOriginal(receiver, OriginalPivotBarPointInside);
+    BOOL inside = insideOriginal != NULL &&
+        ((BOOL (*)(id, SEL, CGPoint, id))insideOriginal)(receiver, selector, point, event);
     if (YTKACEBarMinimized(receiver)) {
         UIView *glass = objc_getAssociatedObject(receiver, YTKACEPivotBarGlassAssociation);
         return glass != nil && CGRectContainsPoint(CGRectInset(glass.frame, -6.0, -6.0), point);
@@ -3619,8 +3727,9 @@ static UIView *YTKACEPivotBarHitTest(UIView *receiver, SEL selector, CGPoint poi
     UIView *scrub = YTKACEScrubTarget(receiver, point, event);
     if (scrub != nil && scrub != YTKACEInlinePlayerBar(receiver)) return scrub;
     if (!CGRectContainsPoint(receiver.bounds, point)) return nil;
-    UIView *hit = OriginalPivotBarHitTest == NULL ? nil
-        : ((id (*)(id, SEL, CGPoint, id))OriginalPivotBarHitTest)(receiver, selector, point, event);
+    IMP hitOriginal = YTKACEPivotOriginal(receiver, OriginalPivotBarHitTest);
+    UIView *hit = hitOriginal == NULL ? nil
+        : ((id (*)(id, SEL, CGPoint, id))hitOriginal)(receiver, selector, point, event);
     // Swiping right out of a Short can leave an animation from that transition
     // running forever on the bar, and every tab tap then lands on the bar itself
     // and goes nowhere (until the app goes to the background, which ends it).
@@ -3628,7 +3737,7 @@ static UIView *YTKACEPivotBarHitTest(UIView *receiver, SEL selector, CGPoint poi
     NSString *cleared = hit == receiver && event.type == UIEventTypeTouches
         ? YTKACEClearStuckBarAnimations(receiver) : nil;
     if (cleared != nil) {
-        hit = ((id (*)(id, SEL, CGPoint, id))OriginalPivotBarHitTest)(receiver, selector, point, event);
+        hit = ((id (*)(id, SEL, CGPoint, id))hitOriginal)(receiver, selector, point, event);
         YTKACEDebugLog(@"tabbar", @"cleared stuck bar animations (%@), hit=%@", cleared, NSStringFromClass(hit.class));
     }
     return hit;
@@ -3874,14 +3983,14 @@ static IMP OriginalHidePivotBarOnScroll;
 static IMP OriginalUpdatePivotBarVisibility;
 
 static BOOL YTKACEHidePivotBarOnScroll(id receiver, SEL selector) {
-    if (YTKACEMinimizeEnabled) return NO;
+    if (YTKACEMinimizeEnabled || YTKACEFeatureEnabled(@"YTKACE.Preference.Tabs.KeepVisible")) return NO;
     return OriginalHidePivotBarOnScroll != NULL &&
         ((BOOL (*)(id, SEL))OriginalHidePivotBarOnScroll)(receiver, selector);
 }
 
 static void YTKACEUpdatePivotBarVisibility(id receiver, SEL selector, UIScrollView *scrollView,
                                            CGFloat offsetY, BOOL atBottom) {
-    if (YTKACEMinimizeEnabled) return;
+    if (YTKACEMinimizeEnabled || YTKACEFeatureEnabled(@"YTKACE.Preference.Tabs.KeepVisible")) return;
     if (OriginalUpdatePivotBarVisibility != NULL) {
         ((void (*)(id, SEL, id, CGFloat, BOOL))OriginalUpdatePivotBarVisibility)(
             receiver, selector, scrollView, offsetY, atBottom);
@@ -3907,6 +4016,7 @@ static void YTKACEApplyShortsBackdrop(UIView *bar, BOOL shorts) {
 }
 
 static BOOL YTKACEApplyPivotBarGlass(UIView *receiver, UIView *blur) {
+    const BOOL floating = YTKACEIsFloatingPivotBar(receiver);
     UIVisualEffectView *glass = objc_getAssociatedObject(receiver, YTKACEPivotBarGlassAssociation);
     BOOL wanted = YTKACETabBarOwnGlass() &&
         YTKACELiquidGlassAvailable();
@@ -3959,6 +4069,14 @@ static BOOL YTKACEApplyPivotBarGlass(UIView *receiver, UIView *blur) {
         if (YTKACEViewContainsPivotItem(sibling)) {
             sibling.opaque = NO;
             sibling.backgroundColor = UIColor.clearColor;
+            // The floating bar keeps its selected-tab pill beside the tabs: ours replaces it.
+            if (floating) {
+                for (UIView *inner in sibling.subviews) {
+                    if (YTKACEViewContainsPivotItem(inner) || inner.alpha <= 0.0) continue;
+                    inner.alpha = 0.0;
+                    [faded addObject:inner];
+                }
+            }
         } else if (sibling.alpha > 0.0 && !YTKACEViewLooksLikeScrubber(sibling, 3) &&
                    (CGRectGetHeight(sibling.frame) >= CGRectGetHeight(receiver.bounds) * 0.6 ||
                     CGRectGetHeight(sibling.frame) <= 1.5)) {
@@ -3998,6 +4116,7 @@ static BOOL YTKACEApplyPivotBarGlass(UIView *receiver, UIView *blur) {
     CGFloat glassTop = covered > 0.0
         ? CGRectGetHeight(receiver.bounds) - covered - glassHeight - 4.0
         : MIN(0.0, CGRectGetHeight(receiver.bounds) - glassHeight - 4.0);
+    // The floating bar already sits above the home indicator: grow it evenly around its middle.
     if (YTKACETabBarCompact()) {
         // Same bottom edge, about as tall as YouTube's own glass bar.
         glassTop += 10.0;
@@ -4203,8 +4322,9 @@ static void YTKACELogPivotState(UIView *receiver) {
     UIVisualEffectView *glass = objc_getAssociatedObject(receiver, YTKACEPivotBarGlassAssociation);
     NSString *selectedID = YTKACEPivotItemIdentifier(selected);
     NSString *state = [NSString stringWithFormat:
-        @"tab=%@ shorts=%d glass=%d glassFrame=%@ minimized=%d alpha=%.2f hidden=%d bg=%@ style=%ld trait=%ld "
+        @"bar=%@ mode=%ld compact=%d tab=%@ shorts=%d glass=%d glassFrame=%@ minimized=%d alpha=%.2f hidden=%d bg=%@ style=%ld trait=%ld "
         @"backdrop=%@ pill=%@ selected[%@] other[%@]",
+        NSStringFromClass(receiver.class), (long)YTKACETabBarGlassMode(), YTKACETabBarCompact(),
         selectedID ?: @"none", [selectedID isEqualToString:@"FEshorts"], glass.superview == receiver,
         glass.superview == receiver ? NSStringFromCGRect(glass.frame) : @"-", YTKACEBarMinimized(receiver),
         receiver.alpha, receiver.hidden, YTKACEColorText(receiver.backgroundColor),
@@ -4267,7 +4387,7 @@ static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver) {
 }
 
 static void YTKACERefreshPivotBarsInView(UIView *view) {
-    if ([NSStringFromClass(view.class) isEqualToString:@"YTPivotBarView"]) {
+    if (YTKACEIsPivotBarView(view)) {
         YTKACEApplyPivotBarBackground(view);
         return;
     }
@@ -4294,10 +4414,8 @@ static void YTKACEPivotBarStyleColors(UIView *receiver, SEL selector) {
 
 static void YTKACEPivotBarSetBackgroundStyle(UIView *receiver, SEL selector,
                                              int style) {
-    if (OriginalPivotBarSetBackgroundStyle != NULL) {
-        ((void (*)(id, SEL, int))OriginalPivotBarSetBackgroundStyle)(
-            receiver, selector, style);
-    }
+    IMP original = YTKACEPivotOriginal(receiver, OriginalPivotBarSetBackgroundStyle);
+    if (original != NULL) ((void (*)(id, SEL, int))original)(receiver, selector, style);
     YTKACEApplyPivotBarBackground(receiver);
 }
 
@@ -4484,9 +4602,8 @@ static void YTKACEPivotControllerAppear(id receiver, SEL selector, BOOL animated
 }
 
 static void YTKACEPivotBarLayout(UIView *receiver, SEL selector) {
-    if (OriginalPivotBarLayout != NULL) {
-        ((void (*)(id, SEL))OriginalPivotBarLayout)(receiver, selector);
-    }
+    IMP original = YTKACEPivotOriginal(receiver, OriginalPivotBarLayout);
+    if (original != NULL) ((void (*)(id, SEL))original)(receiver, selector);
     YTKACEHideCreateViews(receiver);
     YTKACEApplyPivotBarBackground(receiver);
 }
@@ -4507,9 +4624,14 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
                                        BOOL selected) {
     BOOL wasSelected = [objc_getAssociatedObject(receiver, YTKACETabSelectedAssociation) boolValue];
     NSString *prior = SubscriptionBadgeSnapshot(receiver);
+    // Mid-drag the lens draws every tab but the one under it unselected. YouTube re-selecting a
+    // tab then (a page it switched to finishing its load) is noted but drawn once the drag ends.
+    BOOL draggedOut = [objc_getAssociatedObject(receiver, YTKACETabDragOutAssociation) boolValue];
+    BOOL drawn = selected && !(draggedOut && !YTKACEStencilRendering);
+    if (selected && !drawn) YTKACEDebugLog(@"tabbar", @"held selection mid-drag");
     if (OriginalPivotItemSetSelected != NULL) {
         ((void (*)(id, SEL, BOOL))OriginalPivotItemSetSelected)(
-            receiver, selector, selected
+            receiver, selector, drawn
         );
     }
     objc_setAssociatedObject(receiver,
@@ -4522,7 +4644,7 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
     if (YTKACEStencilRendering) return;
     if (selected) {
         UIView *bar = receiver.superview;
-        while (bar != nil && ![NSStringFromClass(bar.class) isEqualToString:@"YTPivotBarView"]) {
+        while (bar != nil && !YTKACEIsPivotBarView(bar)) {
             bar = bar.superview;
         }
         if (!wasSelected) YTKACESetBarMinimized(bar, NO);
@@ -4560,12 +4682,13 @@ static void YTKACEPivotItemTraitChanged(UIView *receiver,
 static IMP OriginalSlimStatusLayout;
 static IMP OriginalSlimStatusMoveToWindow;
 static IMP OriginalPivotSetFrame;
+static IMP OriginalPivotSetFrameFloating;
 static IMP OriginalPivotSetCenter;
+static IMP OriginalPivotSetCenterFloating;
 
 static void YTKACERelayoutPivotBesideStrip(UIView *strip) {
-    Class bar = NSClassFromString(@"YTPivotBarView");
     for (UIView *sibling in strip.superview.subviews) {
-        if (bar != Nil && [sibling isKindOfClass:bar]) [sibling setNeedsLayout];
+        if (YTKACEIsPivotBarView(sibling)) [sibling setNeedsLayout];
     }
 }
 
@@ -4586,15 +4709,51 @@ static void YTKACESlimStatusMoveToWindow(UIView *receiver, SEL selector) {
     YTKACERelayoutPivotBesideStrip(receiver);
 }
 
+// YouTube places the bar it asked for (the floating one) inset and above the home indicator. The
+// classic bar built for Off goes full width with its 49pt of tabs just above the home indicator and
+// reaches the screen's bottom edge, the way it sat before 21.51. Moves YouTube makes (hiding the bar
+// on scroll) carry over by the same amount.
+static CGRect YTKACEClassicOffFrame(UIView *bar, CGRect frame) {
+    if (objc_getAssociatedObject(bar, YTKACEClassicForOffKey) == nil || bar.superview == nil) return frame;
+    UIView *host = bar.superview;
+    CGFloat safe = bar.window != nil ? bar.window.safeAreaInsets.bottom : host.safeAreaInsets.bottom;
+    CGFloat height = 49.0 + safe;
+    return CGRectMake(0.0, CGRectGetMaxY(frame) - 49.0, CGRectGetWidth(host.bounds), height);
+}
+
+// With the YTKACE glass, YouTube's floating bar (inset, floating above the home indicator, a different
+// size on each device) takes the old bar's place instead: full width, its 49pt of tabs just above
+// the home indicator area, reaching the screen's bottom edge. The glass, lens and touches then work
+// from exactly the geometry they did before 21.51. YouTube moving the bar (to hide it on scroll or
+// for the watch page) carries over in proportion, measured from where it rests.
+static CGRect YTKACEFloatingOwnGlassFrame(UIView *bar, CGRect frame) {
+    if (!YTKACEIsFloatingPivotBar(bar) || bar.superview == nil || !YTKACETabBarOwnGlass() ||
+        !YTKACELiquidGlassAvailable()) return frame;
+    UIView *host = bar.superview;
+    const CGFloat hostHeight = CGRectGetHeight(host.bounds);
+    CGFloat safe = bar.window != nil ? bar.window.safeAreaInsets.bottom : host.safeAreaInsets.bottom;
+    NSArray *rest = objc_getAssociatedObject(bar, YTKACEFloatingRestAssociation);
+    CGFloat restY = CGRectGetMinY(frame);
+    if (rest.count == 2 && [rest[0] doubleValue] == hostHeight) restY = MIN([rest[1] doubleValue], restY);
+    objc_setAssociatedObject(bar, YTKACEFloatingRestAssociation, @[@(hostHeight), @(restY)],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const CGFloat height = 49.0 + safe;
+    // Scaled so that when YouTube's bar is fully off screen (its top at the host's bottom), so is ours.
+    const CGFloat travel = hostHeight - restY;
+    const CGFloat offset = (CGRectGetMinY(frame) - restY) * (travel > 1.0 ? height / travel : 1.0);
+    return CGRectMake(0.0, hostHeight - height + offset, CGRectGetWidth(host.bounds), height);
+}
+
 static void YTKACEPivotSetFrame(UIView *receiver, SEL selector, CGRect frame) {
+    frame = YTKACEFloatingOwnGlassFrame(receiver, YTKACEClassicOffFrame(receiver, frame));
     BOOL moved = !CGRectEqualToRect(receiver.frame, frame);
-    ((void (*)(id, SEL, CGRect))OriginalPivotSetFrame)(receiver, selector, frame);
+    ((void (*)(id, SEL, CGRect))YTKACEPivotOriginal(receiver, OriginalPivotSetFrame))(receiver, selector, frame);
     if (moved && YTKACEHasStripBeside(receiver)) [receiver setNeedsLayout];
 }
 
 static void YTKACEPivotSetCenter(UIView *receiver, SEL selector, CGPoint center) {
     BOOL moved = !CGPointEqualToPoint(receiver.center, center);
-    ((void (*)(id, SEL, CGPoint))OriginalPivotSetCenter)(receiver, selector, center);
+    ((void (*)(id, SEL, CGPoint))YTKACEPivotOriginal(receiver, OriginalPivotSetCenter))(receiver, selector, center);
     if (moved && YTKACEHasStripBeside(receiver)) [receiver setNeedsLayout];
 }
 
@@ -4619,7 +4778,63 @@ static void YTKACETabDotLayout(UIView *receiver, SEL selector) {
     if (YTKACETabDotsHidden() && !receiver.hidden) receiver.hidden = YES;
 }
 
+// Off on 21.51+: YouTube always builds the floating bar (YTFloatingPivotBarView). The classic flat
+// bar (YTPivotBarView) is still in the app with the same API, so Off has YouTube build that one.
+static IMP YTKACEOrigFloatingAllocWithZone;
+
+static id YTKACEFloatingAllocWithZone(id cls, SEL selector, struct _NSZone *zone) {
+    Class classic = NSClassFromString(@"YTPivotBarView");
+    if (classic != Nil && cls == YTKACEFloatingPivotClass()) {
+        YTKACEDebugLog(@"tabbar", @"Off: building the classic bar");
+        id bar = ((id (*)(id, SEL, struct _NSZone *))YTKACEOrigFloatingAllocWithZone)(classic, selector, zone);
+        if (bar != nil) objc_setAssociatedObject(bar, YTKACEClassicForOffKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return bar;
+    }
+    return ((id (*)(id, SEL, struct _NSZone *))YTKACEOrigFloatingAllocWithZone)(cls, selector, zone);
+}
+
+// What YouTube asks of the floating bar that the classic one doesn't have: answered with nothing
+// (zero, nil, no-op) instead of crashing, and logged once each.
+static IMP YTKACEOrigClassicSignature;
+static IMP YTKACEOrigClassicForward;
+
+static NSMethodSignature *YTKACEClassicSignature(id self, SEL _cmd, SEL selector) {
+    Class floating = YTKACEFloatingPivotClass();
+    if (floating != Nil && [floating instancesRespondToSelector:selector]) {
+        return [floating instanceMethodSignatureForSelector:selector];
+    }
+    return ((NSMethodSignature *(*)(id, SEL, SEL))YTKACEOrigClassicSignature)(self, _cmd, selector);
+}
+
+static void YTKACEClassicForward(id self, SEL _cmd, NSInvocation *invocation) {
+    Class floating = YTKACEFloatingPivotClass();
+    if (floating != Nil && [floating instancesRespondToSelector:invocation.selector]) {
+        static NSMutableSet<NSString *> *logged;
+        if (logged == nil) logged = [NSMutableSet set];
+        NSString *name = NSStringFromSelector(invocation.selector);
+        if (![logged containsObject:name]) {
+            [logged addObject:name];
+            YTKACEDebugLog(@"tabbar", @"Off: classic bar skipped %@", name);
+        }
+        return;
+    }
+    ((void (*)(id, SEL, NSInvocation *))YTKACEOrigClassicForward)(self, _cmd, invocation);
+}
+
+static void YTKACEInstallClassicBarForOff(void) {
+    if (YTKACETabBarGlassMode() != 3 || YTKACEFloatingPivotClass() == Nil ||
+        NSClassFromString(@"YTPivotBarView") == Nil) return;
+    BOOL alloc = YTKACEInstallClassHook(@"YTFloatingPivotBarView", @"allocWithZone:",
+                                        (IMP)YTKACEFloatingAllocWithZone, &YTKACEOrigFloatingAllocWithZone);
+    BOOL signature = YTKACEInstallInstanceHook(@"YTPivotBarView", @"methodSignatureForSelector:",
+                                               (IMP)YTKACEClassicSignature, &YTKACEOrigClassicSignature);
+    BOOL forward = YTKACEInstallInstanceHook(@"YTPivotBarView", @"forwardInvocation:",
+                                             (IMP)YTKACEClassicForward, &YTKACEOrigClassicForward);
+    YTKACEDebugLog(@"tabbar", @"Off: classic bar hooks alloc=%d signature=%d forward=%d", alloc, signature, forward);
+}
+
 void YTKACEInstallTabBarHooks(void) {
+    YTKACEInstallClassicBarForOff();
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewWillAppear:",
                               (IMP)YTKACEReelRootWillAppear, &OriginalReelRootWillAppear);
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewDidDisappear:",
@@ -4692,19 +4907,20 @@ void YTKACEInstallTabBarHooks(void) {
                               @"pointInside:withEvent:",
                               (IMP)YTKACEPivotBarPointInside,
                               &OriginalPivotBarPointInside);
+    // Keep Tab Bar Visible works with any tab bar; the glass bar's Shrink uses it too.
+    YTKACEInstallInstanceHook(@"YTScrollableNavigationController",
+                              @"hidePivotBarOnScroll",
+                              (IMP)YTKACEHidePivotBarOnScroll,
+                              &OriginalHidePivotBarOnScroll);
+    YTKACEInstallInstanceHook(@"YTScrollableNavigationController",
+                              @"updatePivotBarVisibilityForScrollView:contentOffsetY:isAtBottom:",
+                              (IMP)YTKACEUpdatePivotBarVisibility,
+                              &OriginalUpdatePivotBarVisibility);
     if (YTKACETabBarOwnGlass() && YTKACELiquidGlassAvailable()) {
         YTKACEInstallInstanceHook(@"UIScrollView",
                                   @"setContentOffset:",
                                   (IMP)YTKACEScrollSetContentOffset,
                                   &OriginalScrollSetContentOffset);
-        YTKACEInstallInstanceHook(@"YTScrollableNavigationController",
-                                  @"hidePivotBarOnScroll",
-                                  (IMP)YTKACEHidePivotBarOnScroll,
-                                  &OriginalHidePivotBarOnScroll);
-        YTKACEInstallInstanceHook(@"YTScrollableNavigationController",
-                                  @"updatePivotBarVisibilityForScrollView:contentOffsetY:isAtBottom:",
-                                  (IMP)YTKACEUpdatePivotBarVisibility,
-                                  &OriginalUpdatePivotBarVisibility);
         YTKACEInstallInstanceHook(@"YTSearchResultsViewController",
                                   @"optOutOfFrostedPivotBar",
                                   (IMP)YTKACESearchOptOutFrostedPivot,
@@ -4718,6 +4934,24 @@ void YTKACEInstallTabBarHooks(void) {
                               @"hitTest:withEvent:",
                               (IMP)YTKACEPivotBarHitTest,
                               &OriginalPivotBarHitTest);
+    // The same hooks on the floating bar YouTube uses since 21.51.
+    if (YTKACEFloatingPivotClass() != Nil) {
+        BOOL floatingLayout = YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"layoutSubviews",
+            (IMP)YTKACEPivotBarLayout, &OriginalPivotBarLayoutFloating);
+        BOOL floatingInside = YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"pointInside:withEvent:",
+            (IMP)YTKACEPivotBarPointInside, &OriginalPivotBarPointInsideFloating);
+        BOOL floatingHit = YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"hitTest:withEvent:",
+            (IMP)YTKACEPivotBarHitTest, &OriginalPivotBarHitTestFloating);
+        BOOL floatingFrame = YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"setFrame:",
+            (IMP)YTKACEPivotSetFrame, &OriginalPivotSetFrameFloating);
+        BOOL floatingCenter = YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"setCenter:",
+            (IMP)YTKACEPivotSetCenter, &OriginalPivotSetCenterFloating);
+        BOOL floatingStyle = YTKACEMethodTypesMatch(YTKACEFloatingPivotClass(), @"setBackgroundStyle:", NO, "v20") &&
+            YTKACEInstallInstanceHook(@"YTFloatingPivotBarView", @"setBackgroundStyle:",
+                (IMP)YTKACEPivotBarSetBackgroundStyle, &OriginalPivotBarSetBackgroundStyleFloating);
+        YTKACEDebugLog(@"tabbar", @"floating bar hooks layout=%d inside=%d hit=%d frame=%d center=%d style=%d",
+                       floatingLayout, floatingInside, floatingHit, floatingFrame, floatingCenter, floatingStyle);
+    }
     YTKACEInstallInstanceHook(@"YTPivotBarViewController",
                               @"viewDidAppear:",
                               (IMP)YTKACEPivotControllerAppear,

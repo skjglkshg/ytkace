@@ -2090,11 +2090,18 @@ static void YTKACEAddMenuRows(id sheet, UIView *source) {
                 }
             });
         };
-        NSString *title = YTKACELocalized(entry[@"title"]);
+        NSString *title = YTKACEOverlayButtonName(identifier, YTKACELocalized(entry[@"title"]));
         // Buttons that show a value (quality, speed) keep it in the row.
         NSString *value = [button.currentTitle
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (value.length == 0) value = button.accessibilityValue;
+        // On/off buttons (loop) show their state instead.
+        if (value.length == 0) {
+            value = button.accessibilityValue;
+            // A renamed "On" (button editor, second field for loop).
+            if ([value isEqualToString:YTKACELocalized(@"On")]) {
+                value = YTKACEOverlayButtonName([identifier stringByAppendingString:@".on"], value);
+            }
+        }
         if (value.length != 0 && ![value isEqualToString:title]) {
             title = [NSString stringWithFormat:@"%@ · %@", title, value];
         }

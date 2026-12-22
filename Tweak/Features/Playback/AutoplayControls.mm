@@ -118,6 +118,9 @@ static int YTKACETransitionInt(id transition, NSString *name) {
 
 
 
+// When the user last touched the screen (any window), for telling their own actions apart.
+CFTimeInterval YTKACELastUserTouchTime(void) { return YTKACELastTouchTime; }
+
 static void YTKACESendEvent(id receiver, SEL selector, UIEvent *event) {
     if (event.type == UIEventTypeTouches) {
         YTKACELastTouchTime = CACurrentMediaTime();
@@ -272,7 +275,21 @@ static BOOL YTKACEInlineMutedPlaybackEnabled(id receiver, SEL selector) {
         ((BOOL (*)(id, SEL))OriginalInlineMutedPlaybackEnabled)(receiver, selector);
 }
 
+// Volume up on a muted feed preview turns its sound on. YouTube gates that
+// behind a config flag; with this on the flag reads NO and the buttons only
+// change the volume.
+static NSString *const YTKACEPreviewsMutedKey = @"YTKACE.Preference.Feed.PreviewsStayMuted";
+static IMP OriginalHomeUnmuteOnVolumeUp;
+
+static BOOL YTKACEHomeUnmuteOnVolumeUp(id receiver, SEL selector) {
+    if (YTKACEFeatureEnabled(YTKACEPreviewsMutedKey)) return NO;
+    return OriginalHomeUnmuteOnVolumeUp != NULL &&
+        ((BOOL (*)(id, SEL))OriginalHomeUnmuteOnVolumeUp)(receiver, selector);
+}
+
 void YTKACEInstallAutoplayHooks(void) {
+    YTKACEInstallInstanceHook(@"YTColdConfig", @"homeClientIosEnableUnmutedImpOnVolumeUp",
+                              (IMP)YTKACEHomeUnmuteOnVolumeUp, &OriginalHomeUnmuteOnVolumeUp);
     YTKACEInstallInstanceHook(@"YTHotConfig", @"isInlineMutedEnabled",
                               (IMP)YTKACEInlineMutedEnabled, &OriginalInlineMutedEnabled);
     YTKACEInstallInstanceHook(@"YTInlineMutedPlaybackContainerController", @"isInlineMutedPlayBackEnabled",

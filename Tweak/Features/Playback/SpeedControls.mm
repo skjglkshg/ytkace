@@ -688,6 +688,30 @@ static void YTKACERestoreHoldRate(void) {
     });
 }
 
+// Lock Hold Speed: the speed you let go at stays, YouTube's own 2x or a
+// custom one. YouTube puts its rate back as the hold ends, so this goes on
+// after it.
+static void YTKACEEndHold(void) {
+    if (!YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldSpeedLock")) {
+        YTKACERestoreHoldRate();
+        return;
+    }
+    double locked = YTKACEHoldCurrentRate;
+    if (locked <= 0.0 && YTKACEFeatureEnabled(YTKACEHoldSpeedKey)) {
+        locked = [YTKACEPreferenceObject(YTKACEHoldSpeedRateKey) doubleValue];
+    }
+    if (locked <= 0.0) locked = 2.0;
+    YTKACEHoldOverrideActive = NO;
+    YTKACEHoldCurrentRate = 0.0;
+    YTKACEHoldPillNode = nil;
+    YTKACEHoldPillOriginalText = nil;
+    YTKACEHoldPreviousRate = 0.0;
+    if (locked < 0.25 || locked > 5.0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[YTKACESpeedCoordinator sharedCoordinator] setRate:locked];
+    });
+}
+
 static __weak UIView *holdSource;
 static NSString *const YTKACEHideHoldKey = @"YTKACE.Preference.Player.HoldIndicatorHidden";
 static void YTKACEUpdateHoldBadge(UIView *source, BOOL active);
@@ -700,8 +724,10 @@ static void YTKACESpeedmasterActivated(id receiver, SEL selector, BOOL active) {
     }
     YTKACEUpdateHoldBadge(nil, active);
     if (!active) {
+        BOOL wasHolding = YTKACEHoldPillActive;
         YTKACEHoldPillActive = NO;
-        YTKACERestoreHoldRate();
+        if (wasHolding) YTKACEEndHold();
+        else YTKACERestoreHoldRate();
         return;
     }
     YTKACEApplyHoldRate(@"activated");
@@ -733,9 +759,11 @@ static void YTKACESpeedmasterLongPress(id receiver, SEL selector,
     if (recognizer.state == UIGestureRecognizerStateEnded ||
         recognizer.state == UIGestureRecognizerStateCancelled ||
         recognizer.state == UIGestureRecognizerStateFailed) {
+        BOOL wasHolding = YTKACEHoldPillActive;
         YTKACEUpdateHoldBadge(nil, NO);
         YTKACEHoldPillActive = NO;
-        YTKACERestoreHoldRate();
+        if (wasHolding) YTKACEEndHold();
+        else YTKACERestoreHoldRate();
     }
 }
 
@@ -1065,6 +1093,8 @@ static void YTKACETextNodeSetAttributedText(id receiver, SEL selector,
 static IMP OriginalSpeedmasterEligible;
 
 static BOOL YTKACESpeedmasterEligible(id receiver, SEL selector) {
+    // Turn Off Hold to Speed Up: holding the video does nothing.
+    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Player.HoldSpeedOff")) return NO;
     const BOOL eligible = ((BOOL (*)(id, SEL))OriginalSpeedmasterEligible)(receiver, selector);
     if (eligible || !YTKACEFeatureEnabled(YTKACEHoldSpeedKey)) return eligible;
     SEL videoDataSelector = NSSelectorFromString(@"videoData");

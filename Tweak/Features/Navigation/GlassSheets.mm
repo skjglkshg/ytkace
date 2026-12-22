@@ -143,6 +143,8 @@ static UIView *YTKACESheetPanel(UIViewController *sheet) {
 // pinned to the top, and not draggable itself (the native sheet does that).
 
 static const void *YTKACESheetWidthAssociation = &YTKACESheetWidthAssociation;
+// YouTube's hidden sheet under one of our row sheets, once a row was picked from ours.
+static const void *YTKACEPickedSheetAssociation = &YTKACEPickedSheetAssociation;
 
 // YouTube's own sheet width (its content lays out narrower than iOS's sheet on iPad).
 static CGFloat YTKACEYouTubeSheetWidth(UIViewController *sheet) {
@@ -197,6 +199,38 @@ static void YTKACENarrowNativeSheet(UIViewController *sheet) {
     view.frame = view.frame;
 }
 
+// YouTube's sticky footer (Save to playlist's New playlist) sits over the end of the list,
+// hidden behind the sheet's solid color. With the color cleared for glass, the rows showed
+// through the button; stop the list at the footer like YouTube's sheet looks without glass.
+static void YTKACEClipListAboveFooter(UIView *panel) {
+    UIView *dialog = YTKACEFindViewOfClass(panel, @"YTDialogContainerScrollView");
+    UIView *draggable = dialog.superview;
+    UIView *container = draggable.superview;
+    if (dialog == nil || container == nil) return;
+    CGFloat footerTop = CGFLOAT_MAX;
+    for (UIView *sibling in container.subviews) {
+        if (sibling == draggable || sibling.hidden || sibling.alpha < 0.01) continue;
+        CGRect frame = sibling.frame;
+        if (CGRectGetWidth(frame) < CGRectGetWidth(container.bounds) * 0.8 || CGRectGetHeight(frame) < 30.0) continue;
+        if (CGRectGetMaxY(frame) < CGRectGetHeight(container.bounds) - 2.0) continue;  // footers sit at the bottom
+        footerTop = MIN(footerTop, CGRectGetMinY(frame));
+    }
+    // Mask the list's parent: it doesn't scroll, so the mask stays put while the rows move.
+    CGFloat visible = footerTop == CGFLOAT_MAX ? CGFLOAT_MAX
+        : [container convertPoint:CGPointMake(0.0, footerTop) toView:draggable].y;
+    if (visible <= 0.0 || visible >= CGRectGetHeight(draggable.bounds) - 0.5) {
+        draggable.layer.mask = nil;
+        return;
+    }
+    CALayer *mask = draggable.layer.mask ?: [CALayer layer];
+    mask.backgroundColor = UIColor.blackColor.CGColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(draggable.bounds), visible);
+    [CATransaction commit];
+    draggable.layer.mask = mask;
+}
+
 static void YTKACEFitNativeSheet(UIViewController *sheet) {
     YTKACENarrowNativeSheet(sheet);
     SEL dimmingGetter = NSSelectorFromString(@"dimmingView");
@@ -245,6 +279,7 @@ static void YTKACEFitNativeSheet(UIViewController *sheet) {
         [sheet setContentScrollView:outerScroll forEdge:NSDirectionalRectEdgeAll];
     }
     YTKACEClearSheetBackgrounds(panel, panel, nil, 0);
+    YTKACEClipListAboveFooter(panel);
     // Every full-width solid fill in YouTube's sheet hides the glass; clear them.
     NSMutableArray<UIView *> *fills = [NSMutableArray arrayWithObject:sheet.view];
     NSUInteger visited = 0;
@@ -302,6 +337,48 @@ static CGFloat YTKACENativeSheetHeight(UIViewController *sheet) {
     return height > 1.0 ? height : 300.0;
 }
 
+// iOS adds the home indicator's room below most native sheets, but not below very short ones
+// (a one-row sheet came out exactly as tall as asked). YouTube's sheet still keeps that room
+// clear inside (its sheetBounds drop the bottom offsets), so the row was cut off. Only when iOS
+// left no room, YouTube's sheet keeps none either.
+static const void *YTKACEAskedHeightAssociation = &YTKACEAskedHeightAssociation;
+static IMP OriginalViewPortBottomOffset;
+static IMP OriginalSheetBottomOffset;
+
+static BOOL YTKACESheetHasNoBottomRoom(UIView *container) {
+    UIResponder *responder = container;
+    while (responder != nil && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
+    UIViewController *sheet = (UIViewController *)responder;
+    if (sheet == nil || objc_getAssociatedObject(sheet, YTKACENativeSheetAssociation) == nil) return NO;
+    CGFloat asked = [objc_getAssociatedObject(sheet, YTKACEAskedHeightAssociation) doubleValue];
+    CGFloat shown = CGRectGetHeight(sheet.sheetPresentationController.presentedView.bounds);
+    return asked > 1.0 && shown > 1.0 && fabs(shown - asked) < 1.0;
+}
+
+static CGFloat YTKACEViewPortBottomOffset(UIView *receiver, SEL selector) {
+    if (YTKACESheetHasNoBottomRoom(receiver)) return 0.0;
+    return OriginalViewPortBottomOffset != NULL ? ((CGFloat (*)(id, SEL))OriginalViewPortBottomOffset)(receiver, selector) : 0.0;
+}
+
+static CGFloat YTKACESheetBottomOffset(UIView *receiver, SEL selector) {
+    if (YTKACESheetHasNoBottomRoom(receiver)) return 0.0;
+    return OriginalSheetBottomOffset != NULL ? ((CGFloat (*)(id, SEL))OriginalSheetBottomOffset)(receiver, selector) : 0.0;
+}
+
+// Long lists in YouTube's sheet open part way and extend to full height on a drag. In our
+// native sheet that drag is the sheet's own, so YouTube's panel stayed in its part-way spot:
+// rows low in the sheet, the rest off screen, nothing to scroll (Save to playlist fills in
+// after it opens, so it can grow past this). Tell YouTube it can't extend: it then fits the
+// panel to the sheet and scrolls its list.
+static IMP OriginalCanExtendSheet;
+
+static BOOL YTKACECanExtendSheet(UIView *receiver, SEL selector) {
+    UIResponder *responder = receiver;
+    while (responder != nil && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
+    if (responder != nil && objc_getAssociatedObject(responder, YTKACENativeSheetAssociation) != nil) return NO;
+    return OriginalCanExtendSheet != NULL && ((BOOL (*)(id, SEL))OriginalCanExtendSheet)(receiver, selector);
+}
+
 static BOOL YTKACEMakeNativeSheet(UIViewController *sheet) {
     // iPhone landscape: iOS makes page sheets full height and they can't be swiped away; keep YouTube's.
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -312,6 +389,11 @@ static BOOL YTKACEMakeNativeSheet(UIViewController *sheet) {
         [sheet.view setNeedsLayout];
         [sheet.view layoutIfNeeded];
         if (YTKACESheetPanel(sheet) == nil) return NO;
+        // Long lists (Save to playlist, Auto-translate): YouTube's sheet opens part way and
+        // grows to full height as you scroll. A native sheet can't do that, so the rows sat
+        // low in a full-height sheet that wouldn't scroll (and lost its glass). Keep YouTube's.
+        CGFloat rows = YTKACENativeSheetHeight(sheet);
+        if (rows > CGRectGetHeight(screen) * 0.6) return NO;
         YTKACEYouTubeSheetWidth(sheet);
         sheet.transitioningDelegate = nil;
         sheet.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -322,7 +404,11 @@ static BOOL YTKACEMakeNativeSheet(UIViewController *sheet) {
             customDetentWithIdentifier:@"ytkace.fit"
                               resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
             UIViewController *strong = weakSheet;
-            return MIN(YTKACENativeSheetHeight(strong), context.maximumDetentValue);
+            // Past 60% of the screen the list scrolls inside instead (full height drops the glass).
+            CGFloat asked = MIN(MIN(YTKACENativeSheetHeight(strong), context.maximumDetentValue),
+                                CGRectGetHeight(UIScreen.mainScreen.bounds) * 0.6);
+            if (strong != nil) objc_setAssociatedObject(strong, YTKACEAskedHeightAssociation, @(asked), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return asked;
         }];
         native.detents = @[fit];
 
@@ -891,6 +977,23 @@ static void YTKACECollectCellRows(UIView *root, NSMutableArray<UIButton *> *rows
 
 static BOOL YTKACEAllowCellRows;
 
+// Top to bottom, as YouTube shows them. Cancel goes last: in a list that scrolls (Quality in
+// landscape) the rows further down sit below YouTube's Cancel, which stays at the bottom.
+static void YTKACESortMenuRows(NSMutableArray<UIButton *> *rows) {
+    [rows sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
+        CGFloat ay = [a convertPoint:CGPointZero toView:nil].y, by = [b convertPoint:CGPointZero toView:nil].y;
+        return ay < by ? NSOrderedAscending : (ay > by ? NSOrderedDescending : NSOrderedSame);
+    }];
+    static Class cancelClass;
+    if (cancelClass == Nil) cancelClass = NSClassFromString(@"GOODialogActionMDCButton");
+    if (cancelClass == Nil) return;
+    NSMutableArray<UIButton *> *cancels = [NSMutableArray array];
+    for (UIButton *row in rows) if ([row isMemberOfClass:cancelClass]) [cancels addObject:row];
+    if (cancels.count == 0 || cancels.count == rows.count) return;
+    [rows removeObjectsInArray:cancels];
+    [rows addObjectsFromArray:cancels];
+}
+
 static void YTKACECollectMenuRows(UIView *view, NSMutableArray<UIButton *> *rows) {
     YTKACECollectButtonRows(view, rows);
     if (!YTKACEAllowCellRows) return;
@@ -922,6 +1025,22 @@ static __weak id YTKACEReadSwitchNode;
 static __weak id YTKACEReadTitleNode;
 static __weak id YTKACEReadIconNode;
 
+// A picture loaded from the web (an account's photo) is shown as YouTube shows it: in
+// its own colours, in a circle. Tinting it like an icon turns it into a solid square.
+static UIImage *YTKACEPhotoIconIfNeeded(id node, UIImage *image) {
+    SEL urlSel = NSSelectorFromString(@"URL");
+    NSURL *url = [node respondsToSelector:urlSel] ? ((id (*)(id, SEL))objc_msgSend)(node, urlSel) : nil;
+    if (![url isKindOfClass:NSURL.class] || ![url.scheme.lowercaseString hasPrefix:@"http"]) return image;
+    const CGFloat side = 28.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];
+    UIImage *round = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        CGRect frame = CGRectMake(0.0, 0.0, side, side);
+        [[UIBezierPath bezierPathWithOvalInRect:frame] addClip];
+        [image drawInRect:frame];
+    }];
+    return [round imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
 static void YTKACEReadNode(id node, NSMutableArray<NSString *> *texts, UIImage **icon, NSInteger depth) {
     if (node == nil || depth > 12) return;
     if ([NSStringFromClass([node class]) isEqualToString:@"ELMAnimatedVectorNode"]) YTKACEReadSwitchNode = node;
@@ -946,7 +1065,7 @@ static void YTKACEReadNode(id node, NSMutableArray<NSString *> *texts, UIImage *
         id image = ((id (*)(id, SEL))objc_msgSend)(node, @selector(image));
         if ([image isKindOfClass:UIImage.class] && [(UIImage *)image size].width <= 40.0) {
             YTKACEReadImageCount++;
-            if (*icon == nil) { *icon = image; YTKACEReadIconNode = node; }
+            if (*icon == nil) { *icon = YTKACEPhotoIconIfNeeded(node, image); YTKACEReadIconNode = node; }
         }
     }
     SEL subnodes = NSSelectorFromString(@"subnodes");
@@ -1299,10 +1418,7 @@ static NSArray<UIAction *> *YTKACEMenuActionsForRows(UIViewController *sheet, NS
             YTKACEAllowCellRows = YES;
             YTKACECollectMenuRows(card.view, live);
             YTKACEAllowCellRows = NO;
-            [live sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
-                CGFloat ay = [a convertPoint:CGPointZero toView:nil].y, by = [b convertPoint:CGPointZero toView:nil].y;
-                return ay < by ? NSOrderedAscending : (ay > by ? NSOrderedDescending : NSOrderedSame);
-            }];
+            YTKACESortMenuRows(live);
             SEL sourceGetter = NSSelectorFromString(@"sourceView");
             YTKACEPickedSource = [card respondsToSelector:sourceGetter] ? ((id (*)(id, SEL))objc_msgSend)(card, sourceGetter) : nil;
             YTKACEPickTime = CACurrentMediaTime();
@@ -1344,9 +1460,15 @@ static NSArray<UIAction *> *YTKACEMenuActionsForRows(UIViewController *sheet, NS
         if (dividerBefore > 0.0) objc_setAssociatedObject(item, YTKACEActionDividerAssociation, @(dividerBefore), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         dividerBefore = 0.0;
         // A grayed-out row (Stable volume when it can't be used): keep YouTube's dimming.
+        // A title's strength is how far it stands from the background: white in dark mode,
+        // black in light mode, so a normal light-mode title isn't taken for a dimmed one.
         CGFloat titleWhite = 1.0, titleAlpha = 1.0;
-        if (titleColor != nil && [titleColor getWhite:&titleWhite alpha:&titleAlpha] && titleWhite * titleAlpha < 0.7) {
-            objc_setAssociatedObject(item, YTKACEActionDimAssociation, @(MAX(0.3, titleWhite * titleAlpha)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (titleColor != nil && [titleColor getWhite:&titleWhite alpha:&titleAlpha]) {
+            BOOL light = row.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+            CGFloat strength = (light ? 1.0 - titleWhite : titleWhite) * titleAlpha;
+            if (strength < 0.7) {
+                objc_setAssociatedObject(item, YTKACEActionDimAssociation, @(MAX(0.3, strength)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         }
         if (iconX >= 0.0) objc_setAssociatedObject(item, YTKACEActionIconXAssociation, @(iconX), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (titleX >= 0.0) objc_setAssociatedObject(item, YTKACEActionTitleXAssociation, @(titleX), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1478,10 +1600,7 @@ static BOOL YTKACEPresentNativeMenuForSheet(UIViewController *sheet, UIView *sou
     NSMutableArray<UIButton *> *rows = [NSMutableArray array];
     YTKACECollectMenuRows(sheet.view, rows);
     if (rows.count == 0) return NO;
-    [rows sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
-        CGFloat ay = [a convertPoint:CGPointZero toView:nil].y, by = [b convertPoint:CGPointZero toView:nil].y;
-        return ay < by ? NSOrderedAscending : (ay > by ? NSOrderedDescending : NSOrderedSame);
-    }];
+    YTKACESortMenuRows(rows);
     YTKACENativeMenuButton *button = [YTKACENativeMenuButton buttonWithType:UIButtonTypeCustom];
     __weak YTKACENativeMenuButton *weakButton = button;
     const CGFloat menuTextWidth = CGRectGetWidth(card) - 62.0 - 36.0;
@@ -1854,6 +1973,14 @@ static void YTKACESetPopoverFrameAlpha(UIViewController *popover, CGFloat alpha)
     }
     if (switchImage != nil) {
         UIImageView *toggle = [[UIImageView alloc] initWithImage:switchImage];
+        // A long title (Portuguese loop row) squeezed the switch to a sliver. Like YouTube's
+        // sheet, the switch keeps its size and the title wraps to a second line instead.
+        [toggle.widthAnchor constraintEqualToConstant:switchImage.size.width].active = YES;
+        [toggle.heightAnchor constraintEqualToConstant:switchImage.size.height].active = YES;
+        [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        title.numberOfLines = 2;
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        [title setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [parts addObject:toggle];
     } else if (trailingImage != nil) {
         UIImageView *end = [[UIImageView alloc] initWithImage:[trailingImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
@@ -2030,6 +2157,7 @@ static void YTKACESetPopoverFrameAlpha(UIViewController *popover, CGFloat alpha)
     void (^handler)(UIAction *) = objc_getAssociatedObject(self.actions[index], YTKACEActionPickAssociation);
     UIAction *action = self.actions[index];
     UIViewController *youtube = self.youtubeSheet;
+    if (youtube != nil) objc_setAssociatedObject(youtube, YTKACEPickedSheetAssociation, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self dismissViewControllerAnimated:YES completion:^{
         NSUInteger presentsBefore = YTKACEPresentCount;
         if (handler != nil) handler(action);
@@ -2062,10 +2190,7 @@ static NSArray<UIButton *> *YTKACESortedRows(UIView *root, BOOL cells) {
     YTKACEAllowCellRows = cells;
     YTKACECollectMenuRows(root, rows);
     YTKACEAllowCellRows = NO;
-    [rows sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
-        CGFloat ay = [a convertPoint:CGPointZero toView:nil].y, by = [b convertPoint:CGPointZero toView:nil].y;
-        return ay < by ? NSOrderedAscending : (ay > by ? NSOrderedDescending : NSOrderedSame);
-    }];
+    YTKACESortMenuRows(rows);
     return rows;
 }
 
@@ -2176,7 +2301,12 @@ static BOOL YTKACEPresentRowSheet(UIViewController *receiver, SEL selector, UIVi
         if (phoneLandscape) {
             // iPhone landscape: pin the sheet to the bottom edge at YouTube's width instead of going
             // full screen, so it stays short, swipes away and stretches like a normal sheet.
-            CGFloat width = youtubeWidth > 1.0 ? youtubeWidth : MIN(CGRectGetWidth(UIScreen.mainScreen.bounds), 540.0);
+            CGFloat screenWidth = CGRectGetWidth(UIScreen.mainScreen.bounds);
+            UIEdgeInsets safe = sheet.view.window.safeAreaInsets;
+            // Full-width YouTube sheets (the classic quality list) would run under the notch: use a
+            // column the width of YouTube's other landscape sheets (the gear menu).
+            CGFloat width = youtubeWidth > 1.0 && youtubeWidth < screenWidth * 0.9 ? youtubeWidth : 400.0;
+            width = MIN(width, screenWidth - 2.0 * MAX(safe.left, safe.right));
             if (@available(iOS 16.0, *)) {
                 native.prefersEdgeAttachedInCompactHeight = YES;
                 native.widthFollowsPreferredContentSizeWhenEdgeAttached = YES;
@@ -2290,7 +2420,7 @@ static void YTKACEPresentController(UIViewController *receiver, SEL selector, UI
             __weak UIViewController *weakSheet = controller;
             void (^done)(void) = completion;
             if (isPopover) controller.popoverPresentationController.backgroundColor = UIColor.clearColor;
-            void (^shown)(void) = ^{
+            void (^build)(void) = ^{
                 UIViewController *sheet = weakSheet;
                 // A popover's own frame (background, arrow) shows even with its content hidden.
                 UIView *frame = isPopover ? sheet.popoverPresentationController.presentedView : nil;
@@ -2317,6 +2447,50 @@ static void YTKACEPresentController(UIViewController *receiver, SEL selector, UI
                 }
                 if (done != nil) done();
             };
+            // Some cards fill in their rows a moment after they appear (Accounts: the account
+            // rows, Add a kid account, Incognito). Build the menu once the rows stop changing.
+            __block NSString *lastRows = nil;
+            __block NSUInteger checks = 0;
+            // The loop holds itself through `settle` and lets go (settle = nil) once it builds; each
+            // call runs on a strong local copy, so the block stays alive while it runs.
+            __block void (^settle)(void) = nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-retain-cycles"
+            settle = ^{
+                UIViewController *sheet = weakSheet;
+                NSMutableArray<UIButton *> *rows = [NSMutableArray array];
+                if (sheet != nil) {
+                    YTKACEAllowCellRows = YES;
+                    YTKACECollectMenuRows(sheet.view, rows);
+                    YTKACEAllowCellRows = NO;
+                }
+                NSMutableString *shape = [NSMutableString string];
+                // A short row after the first (the header) is a row still loading: Accounts shows
+                // blank 36pt rows for a moment before the accounts fill in.
+                BOOL loading = NO;
+                for (UIButton *row in rows) {
+                    CGFloat height = CGRectGetHeight(row.bounds);
+                    [shape appendFormat:@"%.0f,", height];
+                    if (row != rows.firstObject && height < 44.0) loading = YES;
+                }
+                checks++;
+                BOOL steady = lastRows != nil && [shape isEqualToString:lastRows] && !loading;
+                if (sheet == nil || steady || checks >= 18) {
+                    settle = nil;
+                    build();
+                    return;
+                }
+                lastRows = shape;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    void (^again)(void) = settle;
+                    if (again != nil) again();
+                });
+            };
+#pragma clang diagnostic pop
+            void (^shown)(void) = ^{
+                void (^first)(void) = settle;
+                if (first != nil) first();
+            };
             ((void (*)(id, SEL, id, BOOL, id))OriginalPresentController)(receiver, selector, controller, NO, shown);
             if (isPopover) {
                 // Hide the whole popover (its black frame and arrow included) from the start;
@@ -2340,6 +2514,13 @@ static IMP OriginalDismissController;
 static void YTKACEDismissController(UIViewController *receiver, SEL selector, BOOL animated, id completion) {
     UIViewController *closing = receiver.presentedViewController ?: receiver;
     NSString *name = NSStringFromClass(closing.class);
+    // A picked row presses YouTube's row on its hidden sheet, and YouTube then closes that sheet
+    // animated before opening what the row leads to (Quality, Speed...). Nobody sees it, so skip
+    // the half-second animation; everything else closes as before.
+    if (animated && objc_getAssociatedObject(closing, YTKACEPickedSheetAssociation) != nil &&
+        closing.presentedViewController == nil && closing.view.alpha < 0.01) {
+        animated = NO;
+    }
     if ([name hasPrefix:@"YT"] || [name hasPrefix:@"_UIContextMenu"]) {
     }
     ((void (*)(id, SEL, BOOL, id))OriginalDismissController)(receiver, selector, animated, completion);
@@ -2349,6 +2530,12 @@ __attribute__((constructor)) static void YTKACEInstallNativeMenus(void) {
     if (!YTKACELiquidGlassAvailable()) return;
     YTKACEInstallInstanceHook(@"UIViewController", @"presentViewController:animated:completion:",
                               (IMP)YTKACEPresentController, &OriginalPresentController);
+    YTKACEInstallInstanceHook(@"YTSheetContainerView", @"viewPortBottomOffset",
+                              (IMP)YTKACEViewPortBottomOffset, &OriginalViewPortBottomOffset);
+    YTKACEInstallInstanceHook(@"YTSheetContainerView", @"sheetBottomOffset",
+                              (IMP)YTKACESheetBottomOffset, &OriginalSheetBottomOffset);
+    YTKACEInstallInstanceHook(@"YTSheetContainerView", @"canExtendSheet",
+                              (IMP)YTKACECanExtendSheet, &OriginalCanExtendSheet);
     YTKACEInstallInstanceHook(@"UIWindow", @"sendEvent:", (IMP)YTKACESendEvent, &OriginalSendEvent);
     YTKACEInstallInstanceHook(@"UIViewController", @"dismissViewControllerAnimated:completion:",
                               (IMP)YTKACEDismissController, &OriginalDismissController);
