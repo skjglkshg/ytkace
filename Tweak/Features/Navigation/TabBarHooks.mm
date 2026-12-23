@@ -2392,7 +2392,8 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
         }
         shortsFloorInset = best ? edge - best : 0;
     }
-    CGFloat start = ceil((edge - shortsFloorInset) * window.scale) / window.scale;
+    CGFloat scale = MAX(1.0, window.traitCollection.displayScale);
+    CGFloat start = ceil((edge - shortsFloorInset) * scale) / scale;
     CGRect strip = CGRectMake(CGRectGetMinX(screen), start, screen.size.width, CGRectGetMaxY(screen) - start);
     CGRect frame = [host convertRect:strip fromView:window];
     if (!floorView) {
