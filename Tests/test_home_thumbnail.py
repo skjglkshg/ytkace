@@ -12,6 +12,15 @@ class HomeThumbnailTest(unittest.TestCase):
 #include <cassert>
 using namespace home_thumbnail;
 int main() {
+    assert(work(0,false,false,false,true,false) == Work::inspect);
+    assert(work(0,false,false,false,true,true) == Work::wait);
+    assert(work(0,true,false,false,false,false) == Work::inspect);
+    assert(work(0,true,false,false,false,true) == Work::wait);
+    assert(work(1,false,false,false,false,false) == Work::wait);
+    assert(work(0,false,true,false,false,false) == Work::wait);
+    assert(work(0,false,false,true,false,true) == Work::wait);
+    assert(work(0,false,false,false,false,true) == Work::resize);
+    assert(work(NAN,false,false,false,false,true) == Work::wait);
     std::string_view key;
     assert(collectID("https://i.ytimg.com/vi/short/x.jpg",key) && key.empty());
     assert(collectID("https://i.ytimg.com/vi/12345678901a/x.jpg",key) && key.empty());

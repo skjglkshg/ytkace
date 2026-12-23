@@ -1125,7 +1125,11 @@ struct HomeSizeRange { CGSize min, max; };
 static char homeThumbSize;
 static IMP originalHomeMeasure;
 
+extern "C" BOOL YTKACEIsCollapsedGIFNode(id node);
 static id HomeMeasure(id node, SEL cmd, HomeSizeRange range, CGSize parent) {
+    if (range.min.height > 0 && YTKACEIsCollapsedGIFNode(node)) {
+        range.min.height = range.max.height = 0;
+    }
     if (range.max.width >= 240 && range.min.height > home_thumbnail::height(range.max.width)) {
         NSValue *value = objc_getAssociatedObject(node, &homeThumbSize);
         if (value) {
@@ -1177,6 +1181,8 @@ static BOOL HomeMoving(UICollectionView *feed) {
 @property(nonatomic, copy) NSString *wideID;
 @property(nonatomic, strong) CALayer *wideLayer;
 @property(nonatomic) BOOL sampledAgain;
+@property(nonatomic) BOOL prepared;
+@property(nonatomic) BOOL retriedID;
 @property(nonatomic, weak) UICollectionViewCell *cell;
 @property(nonatomic, weak) CALayer *outer;
 @property(nonatomic) BOOL attempted;
@@ -1461,7 +1467,7 @@ static void HomeLogImage(YTKACEHomeThumbState *state, CALayer *art, CGSize pixel
 // image itself. It may be backed by a UILabel, and its badge may not have
 // a background, or may already have been styled on an earlier layout pass.
 static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt);
-static void ApplyHomeResize(YTKACEHomeThumbState *state);
+static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize);
 static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     if (!text || !NSThread.isMainThread) return;
     UICollectionViewCell *cell = nil;
@@ -1538,20 +1544,32 @@ static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
     if (state.pending || state.attempted || state.restored) return;
     state.pending = YES;
     __weak YTKACEHomeThumbState *weak = state;
-    // Never change a card's layout inside a touch or during inertial scrolling.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (attempt ? 180 : 100) * NSEC_PER_MSEC),
+    CGFloat offset = state.feed.contentOffset.y;
+    unsigned delay = attempt == 0 ? 120 : (attempt < 8 ? 180 : 600);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
         YTKACEHomeThumbState *current = weak;
         if (!current || current.restored) return;
         current.pending = NO;
+        UICollectionView *feed = current.feed;
         if (!current.cell.window || !HomeMediaAttached(current) ||
-            objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
-        if (HomeMoving(current.feed)) {
-            if (attempt < 10) ScheduleHomeResize(current, attempt + 1);
-            else HomeReason(current.cell, @"busy");
+            objc_getAssociatedObject(current.cell, &homeThumbState) != current ||
+            !CGRectIntersectsRect(current.cell.frame, feed.bounds)) return;
+        auto work = home_thumbnail::work(feed.contentOffset.y - offset, feed.tracking,
+            feed.dragging, feed.decelerating, feed.hasUncommittedUpdates, current.prepared);
+        if (work != home_thumbnail::Work::resize && (attempt == 0 || attempt == 10 || attempt == 24)) {
+            YTKACEDebugLog(@"home-wide", @"row=%ld wait=%u tracking=%d drag=%d decel=%d updates=%d delta=%.1f prepared=%d",
+                (long)current.path.section, attempt, feed.tracking, feed.dragging, feed.decelerating,
+                feed.hasUncommittedUpdates, feed.contentOffset.y - offset, current.prepared);
+        }
+        if (work == home_thumbnail::Work::wait) {
+            // Back off while a visible card is busy. A subsequent layout
+            // can also resume it without waiting for another duration badge.
+            if (attempt < 24) ScheduleHomeResize(current, attempt + 1);
+            else HomeReason(current.cell, @"deferred-until-layout");
             return;
         }
-        ApplyHomeResize(current);
+        ApplyHomeResize(current, work == home_thumbnail::Work::resize);
     });
 }
 
@@ -1616,7 +1634,14 @@ static NSString *HomeArtworkID(YTKACEHomeThumbState *state, CALayer *art) {
 // the network round trip, before permitting any measurement change.
 static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     NSString *key = HomeArtworkID(state, art);
-    if (!key) { HomeReason(state.cell, @"wide-id-unavailable"); return; }
+    if (!key) {
+        if (!state.retriedID) {
+            state.retriedID = YES;
+            state.attempted = NO;
+            ScheduleHomeResize(state, 8);
+        } else HomeReason(state.cell, @"wide-id-unavailable");
+        return;
+    }
     static NSCache<NSString *, UIImage *> *cache;
     static NSURLSession *session;
     static dispatch_once_t once;
@@ -1632,28 +1657,37 @@ static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     state.wideID = key;
     state.wideImage = [cache objectForKey:key];
     if (state.wideImage) {
+        YTKACEDebugLog(@"home-wide", @"row=%ld cached", (long)state.path.section);
+        state.prepared = YES;
         state.attempted = NO;
         ScheduleHomeResize(state, 0);
         return;
     }
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg", key]];
     __weak YTKACEHomeThumbState *weak = state;
+    YTKACEDebugLog(@"home-wide", @"row=%ld request", (long)state.path.section);
     state.wideTask = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         UIImage *image = nil;
+        CGSize actual = CGSizeZero;
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
         if (!error && [response isKindOfClass:NSHTTPURLResponse.class] &&
             [(NSHTTPURLResponse *)response statusCode] == 200 && data.length && data.length <= 512 * 1024) {
             UIImage *decoded = [UIImage imageWithData:data];
+            if (decoded.CGImage) actual = CGSizeMake(CGImageGetWidth(decoded.CGImage), CGImageGetHeight(decoded.CGImage));
             if (decoded.CGImage && home_thumbnail::landscapeSource(CGImageGetWidth(decoded.CGImage),
                 CGImageGetHeight(decoded.CGImage))) image = decoded;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             YTKACEHomeThumbState *current = weak;
-            if (!current || current.restored || !current.cell.window ||
+            if (!current || current.restored ||
                 objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
             current.wideTask = nil;
+            YTKACEDebugLog(@"home-wide", @"row=%ld status=%ld error=%ld pixels=%.0fx%.0f accepted=%d",
+                (long)current.path.section, (long)status, (long)error.code, actual.width, actual.height, image != nil);
             if (!image) { HomeReason(current.cell, @"wide-unavailable"); return; }
             [cache setObject:image forKey:key];
             current.wideImage = image;
+            current.prepared = YES;
             current.attempted = NO;
             ScheduleHomeResize(current, 0);
         });
@@ -1661,7 +1695,7 @@ static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     [state.wideTask resume];
 }
 
-static void ApplyHomeResize(YTKACEHomeThumbState *state) {
+static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     CALayer *inner = state.media, *last = state.outer;
     CGFloat width = state.width;
     CALayer *end = inner;
@@ -1682,8 +1716,8 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state) {
         if (!state.sampledAgain) {
             state.sampledAgain = YES;
             state.attempted = NO;
-            ScheduleHomeResize(state, 1);
-        }
+            ScheduleHomeResize(state, 8);
+        } else HomeReason(state.cell, @"no-decoded-artwork");
         return;
     }
     if (!home_thumbnail::landscapeSource(pixels.width, pixels.height)) {
@@ -1694,6 +1728,12 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state) {
             return;
         }
     } else state.wideImage = nil;
+    if (!mayResize || HomeMoving(state.feed)) {
+        state.prepared = YES;
+        state.attempted = NO;
+        ScheduleHomeResize(state, 1);
+        return;
+    }
     if (!HomeReserveResize(state.feed, now)) {
         HomeReason(state.cell, @"native-rebind");
         return;

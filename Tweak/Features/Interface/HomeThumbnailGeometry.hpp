@@ -27,6 +27,17 @@ inline bool collectID(std::string_view bytes, std::string_view &result) {
     return true;
 }
 
+// Reading the artwork is safe once the offset is stable, even while the
+// collection is finishing a batch. Changing measured heights must wait.
+enum class Work { wait, inspect, resize };
+inline Work work(double delta, bool tracking, bool dragging, bool decelerating,
+                 bool updating, bool prepared) {
+    if (!std::isfinite(delta) || std::abs(delta) > 0.5 || dragging || decelerating)
+        return Work::wait;
+    if (tracking || updating) return prepared ? Work::wait : Work::inspect;
+    return Work::resize;
+}
+
 inline double height(double width) { return width * 9.0 / 16.0; }
 
 // A tall layer need not contain a tall bitmap. Only remeasure when
