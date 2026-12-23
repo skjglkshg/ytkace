@@ -1,6 +1,15 @@
 #pragma once
 
 namespace shorts_backdrop {
+// Keep the replacement inside the bottom slot. A full-screen action host
+// or a detached/preloaded reel must never become a full-screen tap target.
+inline double tabSlot(double width, double height, double bottomInset, double boxTop) {
+    if (!(width >= 240 && height > width && bottomInset >= 0 && bottomInset <= 80)) return 0;
+    const double reserved = height - boxTop;
+    if (reserved >= 54 && reserved <= 128) return reserved;
+    return 49 + bottomInset;
+}
+
 // Coordinates are relative to the window. Prefer the pager's lower edge,
 // since a floating bar may be narrower and inset from the sides and bottom.
 inline bool validTrack(double width, double edge, double trackWidth, double bottom) {

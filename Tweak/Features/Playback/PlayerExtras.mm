@@ -168,10 +168,12 @@ static void YTKACEReelTopBarSetHidden(id receiver, SEL selector, BOOL hidden) {
 
 // "Add a comment" box some Shorts show along the bottom.
 static IMP OriginalSetBottomActionBar;
+extern "C" void YTKACEReelBottomChanged(UIView *root, UIView *box);
 
 static void YTKACESetBottomActionBar(id receiver, SEL selector, id view) {
-    if (YTKACEOn(@"Shorts.CommentBoxHidden")) return;
+    // Preserve YouTube's own reserved space and process teardown (including nil).
     ((void (*)(id, SEL, id))OriginalSetBottomActionBar)(receiver, selector, view);
+    YTKACEReelBottomChanged(receiver, [view isKindOfClass:UIView.class] ? view : nil);
 }
 
 #pragma mark - Comments header

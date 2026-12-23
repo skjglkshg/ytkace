@@ -13,6 +13,14 @@ class ShortsBackdropTest(unittest.TestCase):
 #include <cmath>
 using shorts_backdrop::height;
 int main() {
+    using shorts_backdrop::tabSlot;
+    assert(tabSlot(402,874,34,791) == 83);
+    assert(tabSlot(402,874,34,776) == 98);
+    assert(tabSlot(402,874,34,0) == 83);
+    assert(tabSlot(402,874,34,874) == 83);
+    assert(tabSlot(402,874,34,NAN) == 83);
+    assert(tabSlot(874,402,0,345) == 0);
+    assert(tabSlot(0,0,0,0) == 0);
     assert(shorts_backdrop::validTrack(402,790,402,776));
     assert(!shorts_backdrop::validTrack(402,790,402,420));
     assert(!shorts_backdrop::validTrack(402,790,402,880));
