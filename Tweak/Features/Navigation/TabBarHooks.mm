@@ -2321,6 +2321,44 @@ static __weak UIView *shortsBar;
 static __weak UIView *shortsPager;
 static __weak UIView *shortsFloor;
 static IMP originalReelRootLayout;
+static NSHashTable<UIView *> *shortsTracks;
+static CGFloat shortsFloorInset;
+static void YTKACEUpdateShortsFloor(UIView *bar);
+
+// Track both the native scrubber and the optional legacy 3pt progress layer.
+extern "C" void YTKACEObserveShortsTrack(UIView *track) {
+    if (!track.window || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
+    if (!shortsTracks) shortsTracks = [NSHashTable weakObjectsHashTable];
+    [shortsTracks addObject:track];
+    if (track.window == shortsBar.window) YTKACEUpdateShortsFloor(shortsBar);
+}
+
+static CGFloat ShortsTrackEdge(UIView *track, UIWindow *window, CGFloat edge) {
+    for (UIView *v = track; v; v = v.superview)
+        if (v.hidden || v.alpha < .01) return 0;
+    CGRect rect = [track convertRect:track.bounds toView:window];
+    CGFloat width = window.bounds.size.width;
+    if (!shorts_backdrop::validTrack(width, edge, rect.size.width, CGRectGetMaxY(rect))) return 0;
+    // A scrubber can have a much taller touch target than its visible line.
+    if (rect.size.height > 6 && rect.size.height <= 80) {
+        CGFloat line = 0;
+        NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:track.layer];
+        for (NSUInteger i = 0; i < layers.count; ++i) {
+            CALayer *layer = layers[i];
+            if (layer.hidden || layer.opacity < .01) continue;
+            for (CALayer *child in layer.sublayers) {
+                if (layers.count >= 24) break;
+                [layers addObject:child];
+            }
+            if (layer.bounds.size.height <= 0 || layer.bounds.size.height > 6) continue;
+            CGRect r = [layer convertRect:layer.bounds toLayer:window.layer];
+            if (shorts_backdrop::validTrack(width, edge, r.size.width, CGRectGetMaxY(r)))
+                line = MAX(line, CGRectGetMaxY(r));
+        }
+        if (line > 0) return line;
+    }
+    return CGRectGetMaxY(rect);
+}
 
 static void YTKACEUpdateShortsFloor(UIView *bar) {
     UIWindow *window = bar.window;
@@ -2343,7 +2381,19 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
         shortsFloor = nil;
         return;
     }
-    CGRect strip = CGRectMake(CGRectGetMinX(screen), CGRectGetMaxY(screen) - height, screen.size.width, height);
+    CGFloat edge = CGRectGetMaxY(screen) - height;
+    UIScrollView *scroll = [pager isKindOfClass:UIScrollView.class] ? (UIScrollView *)pager : nil;
+    if (!scroll.dragging && !scroll.decelerating) {
+        CGFloat best = 0;
+        for (UIView *track in shortsTracks) {
+            if (track.window != window) continue;
+            CGFloat bottom = ShortsTrackEdge(track, window, edge);
+            if (bottom && (!best || bottom < best)) best = bottom;
+        }
+        shortsFloorInset = best ? edge - best : 0;
+    }
+    CGFloat start = ceil((edge - shortsFloorInset) * window.scale) / window.scale;
+    CGRect strip = CGRectMake(CGRectGetMinX(screen), start, screen.size.width, CGRectGetMaxY(screen) - start);
     CGRect frame = [host convertRect:strip fromView:window];
     if (!floorView) {
         floorView = [[UIView alloc] initWithFrame:frame];
@@ -2352,8 +2402,17 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
         floorView.accessibilityElementsHidden = YES;
         shortsFloor = floorView;
     }
-    if (floorView.superview != host) [host insertSubview:floorView belowSubview:bar];
-    if (!CGRectEqualToRect(floorView.frame, frame)) floorView.frame = frame;
+    NSArray *siblings = host.subviews;
+    NSUInteger index = [siblings indexOfObjectIdenticalTo:bar];
+    BOOL reorder = index != NSNotFound && (index == 0 || siblings[index - 1] != floorView);
+    if (reorder || !CGRectEqualToRect(floorView.frame, frame)) {
+        [UIView performWithoutAnimation:^{
+            if (reorder) [host insertSubview:floorView belowSubview:bar];
+            floorView.frame = frame;
+        }];
+        YTKACEDebugLog(@"shorts-floor", @"pager=%.1f start=%.1f tracks=%lu reorder=%d",
+            edge, start, (unsigned long)shortsTracks.count, reorder);
+    }
 }
 
 static void YTKACEReelRootLayout(UIView *root, SEL selector) {
@@ -2404,6 +2463,8 @@ static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector,
     if (YTKACEVisibleReelRoot == receiver) {
         YTKACEVisibleReelRoot = nil;
         shortsPager = nil;
+        shortsFloorInset = 0;
+        [shortsTracks removeAllObjects];
         [shortsFloor removeFromSuperview];
         shortsFloor = nil;
     }
@@ -3978,15 +4039,24 @@ static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
     }
     if (pagerClass == Nil || rootClass == Nil || [receiver class] != pagerClass) return;
     if (![receiver.superview.superview isKindOfClass:rootClass]) return;
-    if (!receiver.isDragging && !receiver.isDecelerating) return;
     if (YTKACEFeatureEnabled(YTKACEOLEDKey)) {
-        // Never expose the next reel underneath the bar during a swipe.
-        if (shortsPager != receiver && receiver.window) {
+        if (!receiver.window) return;
+        if (shortsPager != receiver) {
             shortsPager = receiver;
+            shortsFloorInset = 0;
             YTKACEUpdateShortsFloor(shortsBar);
         }
+        // Recheck after the last offset, including swipes within the same pager.
+        static NSUInteger generation;
+        NSUInteger ticket = ++generation;
+        __weak UIScrollView *weakPager = receiver;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (ticket == generation && weakPager.window && shortsPager == weakPager)
+                YTKACEUpdateShortsFloor(shortsBar);
+        });
         return;
     }
+    if (!receiver.isDragging && !receiver.isDecelerating) return;
     UIView *cover = objc_getAssociatedObject(receiver, YTKACEShortsCoverAssociation);
     if (cover != nil && cover.layer.presentationLayer.opacity > 0.01 && cover.alpha > 0.0) {
         YTKACEFadeShortsCover(cover, 0.0, nil);

@@ -4268,12 +4268,15 @@ static BOOL YTKACEIsSubsChipRow(UIView *view) {
 static CGSize YTKACESubsHeaderSize(id receiver, SEL selector, CGSize size) {
     CGSize result = OriginalSubsHeaderSize == NULL ? CGSizeZero
         : ((CGSize (*)(id, SEL, CGSize))OriginalSubsHeaderSize)(receiver, selector, size);
+    if (!YTKACEHideTopics()) return result;
+    CGFloat chips = 0, row = 0;
     for (UIView *view in YTKACESubsElementViews(receiver)) {
-        if (!YTKACEIsSubsChipRow(view)) continue;
-        CGFloat height = CGRectGetHeight(view.frame);
-        if (height <= 0.0) height = [view sizeThatFits:size].height;
-        result.height = MAX(0.0, result.height - height);
+        if (YTKACEIsSubsChipRow(view)) {
+            CGFloat h = CGRectGetHeight(view.frame);
+            chips += h > 0 ? h : [view sizeThatFits:size].height;
+        } else if (!view.hidden) row += CGRectGetHeight(view.bounds);
     }
+    result.height = subs_geometry::withoutChips(result.height, row, chips);
     return result;
 }
 
@@ -4294,9 +4297,12 @@ static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
         ((void (*)(id, SEL))OriginalSubsHeaderLayout)(receiver, selector);
     }
     YTKACEStyleSubscriptionsHeader(receiver);
-    if (!YTKACEHideTopics()) return;
+    UIView *header = receiver;
+    static char clipKey;
     BOOL found = NO;
-    for (UIView *view in YTKACESubsElementViews(receiver)) {
+    CGFloat chips = 0;
+    NSArray *rows = YTKACEHideTopics() ? YTKACESubsElementViews(receiver) : nil;
+    for (UIView *view in rows) {
         if (objc_getAssociatedObject(view, &YTKACESubsChipRowKey) == nil) {
             for (UIView *child in view.subviews) {
                 if ([child.accessibilityIdentifier containsString:@"subscriptions_chip_bar"]) {
@@ -4305,21 +4311,30 @@ static void YTKACESubsHeaderLayout(id receiver, SEL selector) {
                 }
             }
         }
-        if (YTKACEIsSubsChipRow(view)) view.hidden = YES;
-    }
-    // The rows are laid out from the bottom up; with the chips gone, stack
-    // the rest from the top so the avatars don't end up above the header.
-    BOOL hiding = NO;
-    for (UIView *view in YTKACESubsElementViews(receiver)) hiding = hiding || YTKACEIsSubsChipRow(view);
-    if (hiding) {
-        CGFloat y = 0.0;
-        for (UIView *view in YTKACESubsElementViews(receiver)) {
-            if (view.hidden) continue;
-            CGRect frame = view.frame;
-            frame.origin.y = y;
-            view.frame = frame;
-            y += CGRectGetHeight(frame);
+        if (YTKACEIsSubsChipRow(view)) {
+            chips += CGRectGetHeight(view.frame);
+            view.hidden = YES;
         }
+    }
+    // Keep artwork inside the same viewport UIKit uses to hit-test the row.
+    if (chips > 0) {
+        if (!header.clipsToBounds) {
+            objc_setAssociatedObject(header, &clipKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            header.clipsToBounds = YES;
+        }
+        for (UIView *view in rows) {
+            if (view.hidden || view.superview != header) continue;
+            CGRect frame = view.frame;
+            CGFloat y = subs_geometry::channelTop(frame.origin.y - header.bounds.origin.y,
+                header.bounds.size.height, frame.size.height, chips) + header.bounds.origin.y;
+            if (fabs(y - frame.origin.y) > 0.5) {
+                frame.origin.y = y;
+                view.frame = frame;
+            }
+        }
+    } else if (objc_getAssociatedObject(header, &clipKey)) {
+        header.clipsToBounds = NO;
+        objc_setAssociatedObject(header, &clipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!found) return;
     YTKACEDebugLog(@"subs-layout", @"upstream remeasure viewport=%.1f rows=%lu",

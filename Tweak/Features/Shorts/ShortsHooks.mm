@@ -927,6 +927,7 @@ static void YTKACEUpdateShortsProgress(void) {
     [CATransaction commit];
 }
 
+extern "C" void YTKACEObserveShortsTrack(UIView *track);
 static void YTKACEConfigureReelProgress(UIView *overlay) {
     UIWindow *window = overlay.window;
     CALayer *track = objc_getAssociatedObject(overlay, YTKACEShortsTrackAssociation);
@@ -958,6 +959,7 @@ static void YTKACEConfigureReelProgress(UIView *overlay) {
         previous.hidden = YES;
     }
     YTKACEShortsProgressHost = overlay;
+    YTKACEObserveShortsTrack(overlay);
     YTKACEUpdateShortsProgress();
 }
 
@@ -1340,6 +1342,7 @@ static IMP OriginalShortsScrubberLayout;
 static void YTKACEShortsScrubberLayout(UIView *receiver, SEL selector) {
     ((void (*)(id, SEL))OriginalShortsScrubberLayout)(receiver, selector);
     YTKACESetShortsHidden(receiver, YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.ProgressHidden"));
+    if (!receiver.hidden) YTKACEObserveShortsTrack(receiver);
 }
 
 static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {

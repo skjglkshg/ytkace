@@ -12,6 +12,14 @@ class HomeThumbnailTest(unittest.TestCase):
 #include <cassert>
 using namespace home_thumbnail;
 int main() {
+    std::string_view key;
+    assert(collectID("https://i.ytimg.com/vi/short/x.jpg",key) && key.empty());
+    assert(collectID("https://i.ytimg.com/vi/12345678901a/x.jpg",key) && key.empty());
+    assert(collectID("https://i.ytimg.com/vi_webp/a-1_B567890/x.webp",key));
+    assert(key == "a-1_B567890");
+    assert(collectID("https://i.ytimg.com/vi/a-1_B567890/x.jpg",key));
+    assert(!collectID("https://i.ytimg.com/vi/12345678901/x.jpg",key));
+    assert(!validID("1234567890/"));
     assert(landscapeSource(1280,720));
     assert(landscapeSource(480,270));
     assert(landscapeSource(640,359));

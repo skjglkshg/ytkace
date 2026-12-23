@@ -1,7 +1,32 @@
 #pragma once
 #include <cmath>
+#include <string_view>
 
 namespace home_thumbnail {
+inline bool validID(std::string_view idText) {
+    if (idText.size() != 11) return false;
+    for (char c : idText)
+        if (!(('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') ||
+              ('a' <= c && c <= 'z') || c == '-' || c == '_')) return false;
+    return true;
+}
+
+// Accept only complete thumbnail paths. A card's serialized model may
+// contain more than one URL, so the caller must reject conflicting IDs.
+inline bool collectID(std::string_view bytes, std::string_view &result) {
+    constexpr std::string_view marker = ".ytimg.com/vi";
+    for (auto at = bytes.find(marker); at != bytes.npos; at = bytes.find(marker)) {
+        bytes.remove_prefix(at + marker.size());
+        if (bytes.substr(0, 5) == "_webp") bytes.remove_prefix(5);
+        if (bytes.size() < 13 || bytes[0] != '/' || bytes[12] != '/') continue;
+        auto key = bytes.substr(1, 11);
+        if (!validID(key)) continue;
+        if (!result.empty() && result != key) return false;
+        result = key;
+    }
+    return true;
+}
+
 inline double height(double width) { return width * 9.0 / 16.0; }
 
 // A tall layer need not contain a tall bitmap. Only remeasure when

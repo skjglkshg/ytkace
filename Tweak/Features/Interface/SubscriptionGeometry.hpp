@@ -3,6 +3,21 @@
 
 // All x coordinates are relative to the current window, in points.
 namespace subs_geometry {
+// Only compensate a reserved chip row. In particular, a shrinking header
+// must retain the negative offset applied by the native scroll animator.
+inline double channelTop(double top, double viewport, double row, double chips) {
+    if (!(viewport >= 0 && viewport <= row + 2 && row >= 58 && row <= 140 &&
+          chips >= 24 && chips <= 72)) return top;
+    const double gap = viewport - (top + row);
+    return std::abs(gap - chips) <= 2 ? top + gap : top;
+}
+
+inline double withoutChips(double measured, double row, double chips) {
+    if (!(chips > 0 && measured >= chips)) return measured;
+    if (row > 0 && measured < row + chips - 2) return measured;
+    return measured - chips;
+}
+
 inline bool narrow(double window, double left, double width) {
     const double right = window - left - width;
     return window > 0 && width >= window * 0.55 && width <= window * 0.85 &&

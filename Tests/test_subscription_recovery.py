@@ -12,19 +12,27 @@ class SubscriptionRecoveryTest(unittest.TestCase):
         hide = source.split("static BOOL YTKACESubsHideView(", 1)[1].split("\n}", 1)[0]
         self.assertNotIn("YTKACESubsChipRowKey", hide)
         header = source.split("static CGSize YTKACESubsHeaderSize(", 1)[1].split("// Voice search:", 1)[0]
-        self.assertEqual(header.count("result.height - height"), 1)
-        self.assertIn("if (view.hidden) continue;", header)
-        self.assertIn("frame.origin.y = y;", header)
-        self.assertNotIn("clipsToBounds =", header)
-        self.assertNotIn("avatarY(", header)
+        self.assertEqual(header.count("subs_geometry::withoutChips("), 1)
+        self.assertIn("subs_geometry::channelTop(", header)
+        self.assertIn("header.clipsToBounds = YES", header)
+        self.assertNotIn("CGFloat y = 0.0;", header)
         self.assertIn("YTKACEStyleSubscriptionsHeader(receiver)", header)
 
     def test_portrait_geometry_and_scroll(self):
         source = r"""
 #include "Tweak/Features/Interface/SubscriptionGeometry.hpp"
 #include <cassert>
+#include <initializer_list>
 using namespace subs_geometry;
 int main() {
+    assert(withoutChips(148,100,48) == 100);
+    assert(withoutChips(100,100,48) == 100);
+    assert(withoutChips(52,100,48) == 52);
+    for (int h : {100, 52, 21, 2, 0}) {
+        assert(channelTop(h-148,h,100,48) == h-100);
+        assert(channelTop(h-100,h,100,48) == h-100);
+    }
+    assert(channelTop(-37,52,100,48) == -37);
     // Stale column, full parent, and a different-size phone.
     assert(staleColumn(402, 62, 278, 62, 278));
     assert(staleColumn(402, 0, 402, 62, 278));
