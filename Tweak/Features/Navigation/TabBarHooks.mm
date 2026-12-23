@@ -2320,6 +2320,7 @@ static BOOL YTKACEShortsOnScreen(UIView *bar) {
 static __weak UIView *shortsBar;
 static __weak UIView *shortsPager;
 static __weak UIView *shortsFloor;
+static __weak UIView *shortsReplacement;
 static IMP originalReelRootLayout;
 static NSHashTable<UIView *> *shortsTracks;
 static CGFloat shortsFloorInset;
@@ -2394,7 +2395,21 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
     }
     CGFloat scale = MAX(1.0, window.traitCollection.displayScale);
     CGFloat start = ceil((edge - shortsFloorInset) * scale) / scale;
-    CGRect strip = CGRectMake(CGRectGetMinX(screen), start, screen.size.width, CGRectGetMaxY(screen) - start);
+    // The native bar host can cover the channel player. Fill only the
+    // gap between the scrubber and the replacement's own opaque slot.
+    UIView *tabs = shortsReplacement;
+    UIView *reelRoot = YTKACEVisibleReelRoot.viewIfLoaded;
+    BOOL owns = tabs.window == window && !tabs.hidden && tabs.alpha > .01 && reelRoot &&
+                [tabs isDescendantOfView:reelRoot];
+    CGFloat slotTop = owns ? CGRectGetMinY([tabs convertRect:tabs.bounds toView:window]) : 0;
+    CGFloat stripHeight = shorts_backdrop::stripHeight(start, CGRectGetMaxY(screen), slotTop, owns);
+    if (!stripHeight) {
+        if (floorView) YTKACEDebugLog(@"shorts-floor", @"covered by tabs start=%.1f slot=%.1f", start, slotTop);
+        [floorView removeFromSuperview];
+        shortsFloor = nil;
+        return;
+    }
+    CGRect strip = CGRectMake(CGRectGetMinX(screen), start, screen.size.width, stripHeight);
     CGRect frame = [host convertRect:strip fromView:window];
     if (!floorView) {
         floorView = [[UIView alloc] initWithFrame:frame];
@@ -2411,8 +2426,8 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
             if (reorder) [host insertSubview:floorView belowSubview:bar];
             floorView.frame = frame;
         }];
-        YTKACEDebugLog(@"shorts-floor", @"pager=%.1f start=%.1f tracks=%lu reorder=%d",
-            edge, start, (unsigned long)shortsTracks.count, reorder);
+        YTKACEDebugLog(@"shorts-floor", @"pager=%.1f start=%.1f height=%.1f owns=%d tracks=%lu reorder=%d",
+            edge, start, stripHeight, owns, (unsigned long)shortsTracks.count, reorder);
     }
 }
 
@@ -2429,13 +2444,21 @@ static char reelBottomKey;
 @property(nonatomic) BOOL oldInteraction;
 @property(nonatomic) BOOL oldAccessibilityHidden;
 @property(nonatomic) BOOL suppressed;
+@property(nonatomic, strong) UIView *buttons;
 @property(nonatomic, strong) UIVisualEffectView *glass;
 @property(nonatomic, copy) NSArray<NSString *> *identifiers;
 @property(nonatomic, copy) NSString *selectedID;
 @end
 
 @implementation YTKACEReelTabs
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window && shortsReplacement == self) shortsReplacement = nil;
+}
 - (void)restoreBox {
+    if (shortsReplacement == self) shortsReplacement = nil;
+    [self.buttons removeFromSuperview];
+    self.buttons = nil;
     if (self.suppressed) {
         self.box.alpha = self.oldAlpha;
         self.box.userInteractionEnabled = self.oldInteraction;
@@ -2450,6 +2473,8 @@ static char reelBottomKey;
     if (!self.window || !self.suppressed || sender.tag < 0 ||
         (NSUInteger)sender.tag >= self.identifiers.count) return;
     NSString *key = self.identifiers[sender.tag];
+    YTKACEDebugLog(@"shorts-tabs", @"activate index=%ld boxInteractive=%d",
+        (long)sender.tag, self.box.userInteractionEnabled);
     UIViewController *reel = YTKACEVisibleReelRoot;
     UIView *bar = self.source;
     if (!bar || reel.presentedViewController) return;
@@ -2500,6 +2525,16 @@ static char reelBottomKey;
     self.backgroundColor = YTKACEFeatureEnabled(YTKACEOLEDKey) ? UIColor.blackColor : UIColor.systemBackgroundColor;
     if (self.superview != root) [root addSubview:self];
     else if (root.subviews.lastObject != self) [root bringSubviewToFront:self];
+    UIView *reelRoot = YTKACEVisibleReelRoot.viewIfLoaded;
+    if (shortsReplacement != self && reelRoot && [self isDescendantOfView:reelRoot]) {
+        shortsReplacement = self;
+        [shortsFloor removeFromSuperview];
+        shortsFloor = nil;
+        YTKACEDebugLog(@"shorts-tabs", @"slot owns background frame=%@", NSStringFromCGRect(slot));
+    }
+    UIUserInterfaceStyle theme = YTKACEFeatureEnabled(YTKACEOLEDKey) ?
+        UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified;
+    if (self.overrideUserInterfaceStyle != theme) self.overrideUserInterfaceStyle = theme;
 
     UIView *bar = shortsBar ?: YTKACEMinimizeBar;
     if (!bar || (bar.window && bar.window != root.window)) bar = YTKACEFindPivotBar(root.window);
@@ -2534,7 +2569,13 @@ static char reelBottomKey;
     self.glass.frame = target;
     self.glass.layer.cornerRadius = h / 2;
     self.glass.clipsToBounds = YES;
+    self.glass.userInteractionEnabled = NO;
     [self addSubview:self.glass];
+    // Keep icons out of the effect's compositing subtree.
+    [self.buttons removeFromSuperview];
+    self.buttons = [[UIView alloc] initWithFrame:target];
+    [self addSubview:self.buttons];
+    NSUInteger icons = 0;
     CGFloat step = (w - 8) / items.count;
     for (NSUInteger i = 0; i < items.count; ++i) {
         UIView *item = items[i];
@@ -2543,7 +2584,13 @@ static char reelBottomKey;
         button.frame = CGRectMake(4 + step * i, 4, step, h - 8);
         button.accessibilityLabel = item.accessibilityLabel ?: keys[i];
         UIImage *icon = YTKACERenderItemIcon(item, NULL) ?: YTKACEFindImageView(item).image;
-        if (icon) [button setImage:icon forState:UIControlStateNormal];
+        if (icon) {
+            BOOL avatar = [keys[i] isEqualToString:@"FElibrary"] || [keys[i] isEqualToString:@"FEyou"];
+            button.tintColor = UIColor.labelColor;
+            [button setImage:(avatar ? icon : [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate])
+                    forState:UIControlStateNormal];
+            ++icons;
+        }
         else {
             button.titleLabel.adjustsFontSizeToFitWidth = YES;
             [button setTitle:button.accessibilityLabel forState:UIControlStateNormal];
@@ -2554,10 +2601,27 @@ static char reelBottomKey;
             button.accessibilityTraits |= UIAccessibilityTraitSelected;
         }
         [button addTarget:self action:@selector(activateTab:) forControlEvents:UIControlEventTouchUpInside];
-        [self.glass.contentView addSubview:button];
+        [self.buttons addSubview:button];
     }
-    YTKACEDebugLog(@"shorts-tabs", @"slot=%.1f items=%lu boxInteractive=%d",
-        height, (unsigned long)items.count, box.userInteractionEnabled);
+    YTKACEDebugLog(@"shorts-tabs", @"slot=%.1f items=%lu icons=%lu boxInteractive=%d",
+        height, (unsigned long)items.count, (unsigned long)icons, box.userInteractionEnabled);
+    if (YTKACEDebugLogsEnabled()) {
+        __weak YTKACEReelTabs *weakTabs = self;
+        __weak UIView *group = self.buttons;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            YTKACEReelTabs *live = weakTabs;
+            UIWindow *window = live.window;
+            UIView *buttons = group;
+            if (!window || !buttons || live.buttons != buttons) return;
+            CGRect area = [buttons convertRect:buttons.bounds toView:window];
+            UIView *floorView = shortsFloor;
+            BOOL overlap = floorView.window == window &&
+                CGRectIntersectsRect(area, [floorView convertRect:floorView.bounds toView:window]);
+            YTKACEDebugLog(@"shorts-tabs", @"frame=%@ front=%d hidden=%d alpha=%.2f glass=%.2f floorOverlap=%d owner=%d",
+                NSStringFromCGRect(area), live.superview.subviews.lastObject == live,
+                live.hidden || buttons.hidden, live.alpha * buttons.alpha, live.glass.alpha, overlap, shortsReplacement == live);
+        });
+    }
 }
 @end
 

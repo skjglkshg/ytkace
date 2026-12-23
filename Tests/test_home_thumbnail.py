@@ -39,6 +39,12 @@ int main() {
     assert(!landscapeSource(32,18));
     assert(!landscapeSource(NAN,720));
     assert(!landscapeSource(1280,INFINITY));
+    assert(check(false,false,true,true,0) == Check::retry);
+    assert(check(false,true,true,false,1) == Check::retry);
+    assert(check(false,true,false,true,1) == Check::retry);
+    assert(check(true,true,true,true,0) == Check::revert);
+    assert(check(false,true,true,false,3) == Check::revert);
+    assert(check(false,true,true,true,3) == Check::accept);
     assert(fillsRow(402,402,226));
     assert(!fillsRow(402,181,226));
     assert(!fillsRow(402,402,503));

@@ -25,6 +25,8 @@ static NSHashTable *gifImages;
 @property(nonatomic, strong) NSMapTable<id, NSMutableDictionary *> *saved;
 @property(nonatomic) BOOL wasHidden;
 @property(nonatomic) BOOL queued;
+@property(atomic) BOOL measuredEarly;
+@property(nonatomic) NSUInteger passes;
 @end
 @implementation YTKACEGIFLayout
 - (instancetype)init {
@@ -57,9 +59,31 @@ static BOOL IsCommentImage(id node) {
 
 // Texture may impose an exact height even after the style changed.
 // The measure hook can run off the main thread. Never inspect UIKit there.
-extern "C" BOOL YTKACEIsCollapsedGIFNode(id node) {
-    return activeGIFs.load(std::memory_order_relaxed) != 0 &&
-           [(YTKACEGIFMarker *)objc_getAssociatedObject(node, &gifCollapsedKey) owner] != nil;
+extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maximum) {
+    if (!activeGIFs.load(std::memory_order_relaxed)) return NO;
+    YTKACEGIFMarker *marker = objc_getAssociatedObject(node, &gifCollapsedKey);
+    YTKACEGIFLayout *marked = marker.owner;
+    if (marked) {
+        if (comment_gif::initialSlot(minimum, maximum)) marked.measuredEarly = YES;
+        return YES;
+    }
+    if (!comment_gif::initialSlot(minimum, maximum)) return NO;
+    // Texture can measure both wrappers before didEnterHierarchy. Read
+    // only the node tree, never load a view or change style in a measure.
+    Class cell = NSClassFromString(@"ASCellNode");
+    for (int depth = 0; depth < 2; ++depth) {
+        if ([node isKindOfClass:cell]) break;
+        NSArray *children = GIFRead(node, @"subnodes");
+        if (![children isKindOfClass:NSArray.class] || children.count != 1) break;
+        node = children.firstObject;
+        marker = objc_getAssociatedObject(node, &gifCollapsedKey);
+        YTKACEGIFLayout *owner = marker.owner;
+        if (owner) {
+            owner.measuredEarly = YES;
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static void CollapseGIFNode(id node, YTKACEGIFLayout *state, BOOL image) {
@@ -119,11 +143,9 @@ static CGFloat GIFHeight(id node) {
 
 // Only follow wrappers dedicated to this attachment. Never remove a row
 // containing the text, translation, reaction buttons or the reply connector.
-static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
+static id MarkGIFWrappers(id image, YTKACEGIFLayout *state, CGFloat &wrapper, NSUInteger &count) {
     Class cellClass = NSClassFromString(@"ASCellNode");
     id child = image;
-    CGFloat wrapper = 0;
-    NSUInteger count = 0;
     if (state) {
         CollapseGIFNode(image, state, YES);
         for (int i = 0; i < 5; ++i) {
@@ -139,6 +161,14 @@ static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
             ++count;
         }
     }
+    return child;
+}
+
+static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
+    Class cellClass = NSClassFromString(@"ASCellNode");
+    CGFloat wrapper = 0;
+    NSUInteger count = 0;
+    id child = MarkGIFWrappers(image, state, wrapper, count);
     id cell = nil;
     SEL invalidate = NSSelectorFromString(@"invalidateCalculatedLayout");
     id node = image;
@@ -155,6 +185,12 @@ static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
     UIView *v = GIFRead(cell, @"view");
     if (![v isKindOfClass:UIView.class]) return;
     CGFloat before = GIFHeight(cell);
+    if (state) {
+        state.passes += 1;
+        YTKACEDebugLog(@"comment-gif", @"pass=%lu early=%d wrappers=%lu initialBox=%.1f row=%.1f",
+            (unsigned long)state.passes, state.measuredEarly, (unsigned long)count, wrapper, before);
+        if (count && wrapper == 0 && GIFHeight(image) == 0 && state.passes > 1) return;
+    }
     SEL resize = NSSelectorFromString(@"nodeDidInvalidateSize:");
     for (UIView *p = v.superview; p; p = p.superview) {
         if (![p isKindOfClass:UICollectionView.class]) continue;
@@ -182,6 +218,15 @@ static void PrepareGIF(id image) {
         if ([image respondsToSelector:@selector(setHidden:)]) [image setHidden:YES];
         CollapseGIFNode(image, state, YES);
     }
+    // Tag known single-child parents immediately, before the first frame.
+    // Notify the collection later, outside of its own layout callback.
+    if (NSThread.isMainThread && !state.passes && GIFRead(image, @"supernode")) {
+        CGFloat height = 0;
+        NSUInteger count = 0;
+        MarkGIFWrappers(image, state, height, count);
+        YTKACEDebugLog(@"comment-gif", @"prepare wrappers=%lu box=%.1f queued=%d",
+            (unsigned long)count, height, state.queued);
+    }
     if (state.queued) return;
     state.queued = YES;
     __weak id weakImage = image;
@@ -195,7 +240,9 @@ static void PrepareGIF(id image) {
             return;
         }
         [gifImages addObject:current];
-        MeasureGIFRow(current, state);
+        [UIView performWithoutAnimation:^{
+            MeasureGIFRow(current, state);
+        }];
     });
 }
 
@@ -205,11 +252,20 @@ static void YTKACEImageSetElement(id self, SEL _cmd, id element) {
     if (YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey) && IsCommentImage(self)) PrepareGIF(self);
 }
 
+// Some Elements templates publish the attachment identifier only when
+// controller properties arrive. This precedes insertion into the window.
+extern "C" void YTKACEPrepareCommentImage(id image) {
+    if (NSThread.isMainThread && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey) &&
+        IsCommentImage(image)) PrepareGIF(image);
+}
+
 static void GIFEnter(id image, SEL cmd) {
+    BOOL known = IsCommentImage(image);
+    if (known && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(image);
     ((void (*)(id, SEL))OriginalGIFEnter)(image, cmd);
     if (!IsCommentImage(image)) return;
     [gifImages addObject:image];
-    if (YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(image);
+    if (!known && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(image);
 }
 
 void YTKACEInstallCommentGIFHooks(void) {

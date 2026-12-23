@@ -10,6 +10,13 @@ inline double tabSlot(double width, double height, double bottomInset, double bo
     return 49 + bottomInset;
 }
 
+// The glass tab slot paints its own background. When the seek bar is
+// slightly higher than the slot, retain just the intervening black strip.
+inline double stripHeight(double start, double bottom, double slotTop, bool ownsSlot) {
+    if (ownsSlot && slotTop < bottom) bottom = slotTop;
+    return bottom > start ? bottom - start : 0;
+}
+
 // Coordinates are relative to the window. Prefer the pager's lower edge,
 // since a floating bar may be narrower and inset from the sides and bottom.
 inline bool validTrack(double width, double edge, double trackWidth, double bottom) {

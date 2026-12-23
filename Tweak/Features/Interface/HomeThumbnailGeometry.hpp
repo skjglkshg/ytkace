@@ -48,6 +48,15 @@ inline bool landscapeSource(double pixelsWide, double pixelsHigh) {
            std::abs(pixelsHigh - height(pixelsWide)) <= pixelsWide * 0.015;
 }
 
+// A preview can replace its image while the collection commits a new
+// size. Retry transient gaps, but never transfer a thumbnail across IDs.
+enum class Check { accept, retry, revert };
+inline Check check(bool mismatch, bool sameSlot, bool geometry, bool artwork, unsigned pass) {
+    if (mismatch) return Check::revert;
+    if (sameSlot && geometry && artwork) return Check::accept;
+    return pass < 3 ? Check::retry : Check::revert;
+}
+
 inline bool fillsRow(double rowWidth, double imageWidth, double imageHeight) {
     return rowWidth >= 240 && std::abs(imageWidth - rowWidth) <= 2 &&
            std::abs(imageHeight - height(rowWidth)) <= 2;

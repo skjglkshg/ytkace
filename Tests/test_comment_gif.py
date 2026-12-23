@@ -13,6 +13,10 @@ class CommentGIFTest(unittest.TestCase):
 #include <cmath>
 using comment_gif::attachmentOnly;
 int main() {
+    using comment_gif::initialSlot;
+    assert(initialSlot(128,128) && initialSlot(0,128));
+    assert(!initialSlot(128,282) && !initialSlot(0,0));
+    assert(!initialSlot(128,127) && !initialSlot(0,NAN));
     assert(attachmentOnly(false,1,true,128));
     assert(attachmentOnly(false,1,true,150));
     assert(attachmentOnly(false,1,true,0));
