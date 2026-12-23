@@ -1183,7 +1183,9 @@ static BOOL HomeMoving(UICollectionView *feed) {
 @property(nonatomic, strong) CALayer *wideLayer;
 @property(nonatomic, weak) CALayer *artwork;
 @property(nonatomic) BOOL verifying;
-@property(nonatomic) BOOL sampledAgain;
+@property(nonatomic) CFTimeInterval discovered;
+@property(nonatomic) NSUInteger imageChecks;
+@property(nonatomic) BOOL provisional;
 @property(nonatomic) BOOL prepared;
 @property(nonatomic) BOOL retriedID;
 @property(nonatomic, weak) UICollectionViewCell *cell;
@@ -1538,6 +1540,7 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     // Track the actual artwork, not the transient duration label. YouTube
     // removes the label when it inserts its inline preview, even when muted.
     YTKACEHomeThumbState *state = [YTKACEHomeThumbState new];
+    state.discovered = CACurrentMediaTime();
     state.media = media;
     state.width = width;
     state.feed = feed;
@@ -1545,7 +1548,17 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     state.path = [feed indexPathForCell:cell];
     state.outer = outer;
     objc_setAssociatedObject(cell, &homeThumbState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDebugLog(@"home-first", @"detect row=%ld top=%.1f height=%.1f moving=%d",
+        (long)state.path.section, cell.frame.origin.y - feed.bounds.origin.y,
+        feed.bounds.size.height, HomeMoving(feed));
+    // Run after the current layout callback. No fixed wait on the first pass.
     ScheduleHomeResize(state, 0);
+}
+
+static BOOL HomeNearby(YTKACEHomeThumbState *state) {
+    CGRect viewport = state.feed.bounds;
+    return state.feed.window && CGRectIntersectsRect(state.cell.frame,
+        CGRectInset(viewport, 0, -viewport.size.height));
 }
 
 static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
@@ -1553,16 +1566,15 @@ static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
     state.pending = YES;
     __weak YTKACEHomeThumbState *weak = state;
     CGFloat offset = state.feed.contentOffset.y;
-    unsigned delay = attempt == 0 ? 120 : (attempt < 8 ? 180 : 600);
+    unsigned delay = home_thumbnail::retryDelay(attempt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
         YTKACEHomeThumbState *current = weak;
         if (!current || current.restored) return;
         current.pending = NO;
         UICollectionView *feed = current.feed;
-        if (!current.cell.window || !HomeMediaAttached(current) ||
-            objc_getAssociatedObject(current.cell, &homeThumbState) != current ||
-            !CGRectIntersectsRect(current.cell.frame, feed.bounds)) return;
+        if (!HomeMediaAttached(current) || !HomeNearby(current) ||
+            objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
         auto work = home_thumbnail::work(feed.contentOffset.y - offset, feed.tracking,
             feed.dragging, feed.decelerating, feed.hasUncommittedUpdates, current.prepared);
         if (work != home_thumbnail::Work::resize && (attempt == 0 || attempt == 10 || attempt == 24)) {
@@ -1570,6 +1582,9 @@ static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
                 (long)current.path.section, attempt, feed.tracking, feed.dragging, feed.decelerating,
                 feed.hasUncommittedUpdates, feed.contentOffset.y - offset, current.prepared);
         }
+        if (home_thumbnail::reserve(CACurrentMediaTime() - current.discovered,
+                current.cell.frame.origin.y - feed.bounds.origin.y, feed.bounds.size.height,
+                feed.hasUncommittedUpdates)) work = home_thumbnail::Work::resize;
         if (work == home_thumbnail::Work::wait) {
             // Back off while a visible card is busy. A subsequent layout
             // can also resume it without waiting for another duration badge.
@@ -1638,7 +1653,7 @@ static NSString *HomeArtworkID(YTKACEHomeThumbState *state, CALayer *art) {
     return found;
 }
 
-// Fetch once per stationary portrait card. Revalidate the binding after
+// Fetch once per nearby portrait card. Revalidate the binding after
 // the network round trip, before permitting any measurement change.
 static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     NSString *key = HomeArtworkID(state, art);
@@ -1667,8 +1682,6 @@ static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     if (state.wideImage) {
         YTKACEDebugLog(@"home-wide", @"row=%ld cached", (long)state.path.section);
         state.prepared = YES;
-        state.attempted = NO;
-        ScheduleHomeResize(state, 0);
         return;
     }
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg", key]];
@@ -1692,10 +1705,31 @@ static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
             current.wideTask = nil;
             YTKACEDebugLog(@"home-wide", @"row=%ld status=%ld error=%ld pixels=%.0fx%.0f accepted=%d",
                 (long)current.path.section, (long)status, (long)error.code, actual.width, actual.height, image != nil);
-            if (!image) { HomeReason(current.cell, @"wide-unavailable"); return; }
+            if (!image) {
+                HomeReason(current.cell, @"wide-unavailable");
+                if (current.provisional) [UIView performWithoutAnimation:^{ RestoreHomeThumb(current, YES); }];
+                return;
+            }
             [cache setObject:image forKey:key];
             current.wideImage = image;
             current.prepared = YES;
+            if (current.provisional) {
+                // Before verification the placeholder is hidden. Let the
+                // verifier handle transient nil paths during the batch.
+                BOOL bound = current.verifying || (HomeThumbFeed(current.feed) &&
+                    [current.path isEqual:[current.feed indexPathForCell:current.cell]] &&
+                    [key isEqualToString:HomeArtworkID(current, current.artwork)]);
+                YTKACEDebugLog(@"home-first", @"swap row=%ld ms=%.1f bound=%d",
+                    (long)current.path.section, (CACurrentMediaTime()-current.discovered)*1000, bound);
+                if (!bound) { RestoreHomeThumb(current, YES); return; }
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                current.wideLayer.contents = (__bridge id)image.CGImage;
+                current.wideLayer.backgroundColor = NULL;
+                [CATransaction commit];
+                current.provisional = NO;
+                return;
+            }
             current.attempted = NO;
             ScheduleHomeResize(current, 0);
         });
@@ -1782,6 +1816,8 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
         return;
     }
     state.verifying = NO;
+    YTKACEDebugLog(@"home-first", @"layout row=%ld ms=%.1f pass=%u preliminary=%d",
+        (long)state.path.section, (CACurrentMediaTime()-state.discovered)*1000, pass, state.provisional);
     BOOL ok = result == home_thumbnail::Check::accept;
     if (ok && state.wideLayer) ok = HomePlaceArtwork(state, art, host);
     if (ok) {
@@ -1804,7 +1840,7 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     NSIndexPath *now = [state.feed indexPathForCell:state.cell];
     if (!now || (state.path && ![state.path isEqual:now]) || !HomeThumbFeed(state.feed) ||
         !end || !last || inner.bounds.size.height <= width ||
-        !CGRectIntersectsRect(state.cell.frame, state.feed.bounds)) {
+        !HomeNearby(state)) {
         HomeReason(state.cell, @"detached-or-rebound");
         return;
     }
@@ -1813,23 +1849,33 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     CGSize pixels = CGSizeZero;
     CALayer *art = HomeImageLayer(state, &pixels);
     HomeLogImage(state, art, pixels, state.wideImage ? @"wide-ready" : @"before");
-    if (!art || !pixels.width) {
-        if (!state.sampledAgain) {
-            state.sampledAgain = YES;
+    BOOL early = home_thumbnail::reserve(CACurrentMediaTime() - state.discovered,
+        state.cell.frame.origin.y - state.feed.bounds.origin.y, state.feed.bounds.size.height,
+        state.feed.hasUncommittedUpdates);
+    // The card has already passed the Home, duration and template filters.
+    // Start independent image I/O even if the first bitmap is still decoding.
+    BOOL pendingImage = art && !pixels.width && [HomeThumbNode(art) isKindOfClass:NSClassFromString(@"ELMImageNode")];
+    if (!art || (!pixels.width && !pendingImage)) {
+        if (state.imageChecks < 6) {
+            state.imageChecks += 1;
             state.attempted = NO;
-            ScheduleHomeResize(state, 8);
+            ScheduleHomeResize(state, (unsigned)state.imageChecks);
         } else HomeReason(state.cell, @"no-decoded-artwork");
         return;
     }
     if (!home_thumbnail::landscapeSource(pixels.width, pixels.height)) {
-        if (pixels.width >= pixels.height) return;
-        if (!state.wideImage) { RequestHomeWide(state, art); return; }
+        if (!pendingImage && pixels.width >= pixels.height) return;
+        if (!state.wideImage && !state.wideTask) RequestHomeWide(state, art);
+        if (!state.wideImage && (!early || !state.wideTask)) return;
         if (![state.wideID isEqualToString:HomeArtworkID(state, art)]) {
             HomeReason(state.cell, @"wide-rebound");
             return;
         }
-    } else { state.wideImage = nil; state.wideID = nil; }
-    if (!mayResize || HomeMoving(state.feed)) {
+    } else {
+        state.wideImage = nil;
+        state.wideID = nil;
+    }
+    if (!early && (!mayResize || HomeMoving(state.feed))) {
         state.prepared = YES;
         state.attempted = NO;
         ScheduleHomeResize(state, 1);
@@ -1867,12 +1913,15 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
         RestoreHomeThumb(state, YES);
         return;
     }
-    if (state.wideImage) {
+    if (state.wideImage || state.wideTask) {
+        state.provisional = !state.wideImage;
         // Keep badges, the inline player and hit-testing above the artwork.
         // Never mutate Texture's original bitmap or the video player.
         CALayer *replacement = [CALayer layer];
-        replacement.contents = (__bridge id)state.wideImage.CGImage;
+        replacement.contents = state.wideImage ? (__bridge id)state.wideImage.CGImage : art.contents;
         replacement.contentsGravity = kCAGravityResizeAspectFill;
+        replacement.masksToBounds = YES;
+        if (!replacement.contents) replacement.backgroundColor = UIColor.blackColor.CGColor;
         // Leave the original visible until the measured bounds actually change.
         replacement.hidden = YES;
         [CATransaction begin];
@@ -1883,6 +1932,9 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     }
     state.artwork = art;
     state.verifying = YES;
+    YTKACEDebugLog(@"home-first", @"reserve row=%ld ms=%.1f early=%d pending=%d moving=%d",
+        (long)state.path.section, (CACurrentMediaTime()-state.discovered)*1000,
+        early, state.provisional, HomeMoving(state.feed));
     [UIView performWithoutAnimation:^{ HomeThumbRemeasure(first, state.feed); }];
     dispatch_async(dispatch_get_main_queue(), ^{ VerifyHomeResize(state, original.height, rowBefore, 0); });
 }
@@ -2229,8 +2281,9 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
             return;
         }
     }
-    if (reuse || !cell.window || cell.bounds.size.width < 240 ||
-        cell.bounds.size.height < cell.bounds.size.width || cell.window.bounds.size.height <= cell.window.bounds.size.width)
+    UIWindow *homeWindow = cell.window ?: cell.superview.window;
+    if (reuse || !homeWindow || cell.bounds.size.width < 240 ||
+        cell.bounds.size.height < cell.bounds.size.width || homeWindow.bounds.size.height <= homeWindow.bounds.size.width)
         return;
     NSHashTable *labels = objc_getAssociatedObject(cell.layer, &badgeNodes);
     if (!YTKACEMasterEnabled()) return;

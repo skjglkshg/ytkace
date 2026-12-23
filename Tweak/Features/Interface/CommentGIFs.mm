@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include <atomic>
 #include "CommentGIFGeometry.hpp"
 #import <objc/message.h>
@@ -17,7 +18,8 @@ static const NSInteger YTKACEDimensionPoints = 1;
 #import "../Downloads/DownloadLog.h"
 
 static IMP YTKACEOrigImageSetElement, OriginalGIFEnter;
-static char gifStateKey, gifCollapsedKey;
+static char gifStateKey, gifCollapsedKey, gifHintKey;
+static IMP originalGIFIdentifier;
 static std::atomic<unsigned> activeGIFs{0};
 static NSHashTable *gifImages;
 
@@ -27,6 +29,7 @@ static NSHashTable *gifImages;
 @property(nonatomic) BOOL queued;
 @property(atomic) BOOL measuredEarly;
 @property(nonatomic) NSUInteger passes;
+@property(nonatomic) CGFloat gap;
 @end
 @implementation YTKACEGIFLayout
 - (instancetype)init {
@@ -51,23 +54,64 @@ static id GIFRead(id node, NSString *name) {
     return ((id (*)(id, SEL))objc_msgSend)(node, sel);
 }
 
+// An immutable binding marker is published before the original element
+// setter can trigger Texture measurement. No UIKit access in that path.
+@interface YTKACEGIFHint : NSObject
+@property(atomic) BOOL measured;
+@end
+@implementation YTKACEGIFHint
+@end
+
+static BOOL GIFIdentifier(id value) {
+    return [value isKindOfClass:NSString.class] &&
+        comment_gif::attachmentID([(NSString *)value UTF8String] ?: "");
+}
+static id GIFObjectField(id obj, NSString *key) {
+    if (!obj) return nil;
+    if ([obj isKindOfClass:NSDictionary.class]) return [(NSDictionary *)obj objectForKey:key];
+    SEL sel = NSSelectorFromString(key);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2 || method_getTypeEncoding(m)[0] != '@') return nil;
+    return GIFRead(obj, key);
+}
+static BOOL GIFModelAttachment(id element) {
+    if (GIFIdentifier(GIFObjectField(element, @"accessibilityIdentifier"))) return YES;
+    for (NSString *key in @[@"accessibility", @"accessibilityData", @"properties"]) {
+        id info = GIFObjectField(element, key);
+        if (GIFIdentifier(GIFObjectField(info, @"identifier")) ||
+            GIFIdentifier(GIFObjectField(info, @"accessibilityIdentifier"))) return YES;
+    }
+    return NO;
+}
+static void HintGIF(id image, NSString *source) {
+    if (objc_getAssociatedObject(image, &gifHintKey)) return;
+    objc_setAssociatedObject(image, &gifHintKey, [YTKACEGIFHint new], OBJC_ASSOCIATION_RETAIN);
+    YTKACEDebugLog(@"comment-gif", @"identified source=%@ main=%d", source, NSThread.isMainThread);
+}
 static BOOL IsCommentImage(id node) {
-    NSString *identifier = GIFRead(node, @"accessibilityIdentifier");
-    return [identifier isKindOfClass:NSString.class] &&
-           [identifier hasPrefix:@"id.comment_image_attachment"];
+    return GIFIdentifier(GIFRead(node, @"accessibilityIdentifier")) ||
+        objc_getAssociatedObject(node, &gifHintKey) != nil;
+}
+static void SetGIFIdentifier(id node, SEL cmd, id value) {
+    if (GIFIdentifier(value) && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey))
+        HintGIF(node, @"identifier");
+    ((void (*)(id, SEL, id))originalGIFIdentifier)(node, cmd, value);
 }
 
 // Texture may impose an exact height even after the style changed.
 // The measure hook can run off the main thread. Never inspect UIKit there.
 extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maximum) {
-    if (!activeGIFs.load(std::memory_order_relaxed)) return NO;
+    BOOL slot = comment_gif::initialSlot(minimum, maximum);
+    if (!slot && !activeGIFs.load(std::memory_order_relaxed)) return NO;
     YTKACEGIFMarker *marker = objc_getAssociatedObject(node, &gifCollapsedKey);
     YTKACEGIFLayout *marked = marker.owner;
     if (marked) {
         if (comment_gif::initialSlot(minimum, maximum)) marked.measuredEarly = YES;
         return YES;
     }
-    if (!comment_gif::initialSlot(minimum, maximum)) return NO;
+    if (!slot || !YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) return NO;
+    YTKACEGIFHint *hint = objc_getAssociatedObject(node, &gifHintKey);
+    if (hint) { hint.measured = YES; return YES; }
     // Texture can measure both wrappers before didEnterHierarchy. Read
     // only the node tree, never load a view or change style in a measure.
     Class cell = NSClassFromString(@"ASCellNode");
@@ -76,6 +120,8 @@ extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maxim
         NSArray *children = GIFRead(node, @"subnodes");
         if (![children isKindOfClass:NSArray.class] || children.count != 1) break;
         node = children.firstObject;
+        hint = objc_getAssociatedObject(node, &gifHintKey);
+        if (hint) { hint.measured = YES; return YES; }
         marker = objc_getAssociatedObject(node, &gifCollapsedKey);
         YTKACEGIFLayout *owner = marker.owner;
         if (owner) {
@@ -120,6 +166,8 @@ static void CollapseGIFNode(id node, YTKACEGIFLayout *state, BOOL image) {
 
 static void RestoreGIF(id image) {
     YTKACEGIFLayout *state = objc_getAssociatedObject(image, &gifStateKey);
+    if (objc_getAssociatedObject(image, &gifHintKey))
+        objc_setAssociatedObject(image, &gifHintKey, nil, OBJC_ASSOCIATION_RETAIN);
     if (!state) return;
     objc_setAssociatedObject(image, &gifStateKey, nil, OBJC_ASSOCIATION_RETAIN);
     for (id node in state.saved) {
@@ -164,6 +212,53 @@ static id MarkGIFWrappers(id image, YTKACEGIFLayout *state, CGFloat &wrapper, NS
     return child;
 }
 
+// Remove only the vertical translation/height animation that matches
+// this attachment. Preserve scrolling, fades and the sheet transition.
+static unsigned GIFSettleLayer(CALayer *layer, CGFloat gap) {
+    unsigned count = 0;
+    for (NSString *key in layer.animationKeys) {
+        CAAnimation *animation = [layer animationForKey:key];
+        if (![animation isKindOfClass:CABasicAnimation.class]) continue;
+        CABasicAnimation *basic = (CABasicAnimation *)animation;
+        NSValue *from = basic.fromValue;
+        if (![from isKindOfClass:NSValue.class]) continue;
+        CGFloat delta = 0;
+        if ([basic.keyPath isEqualToString:@"position"] && !strcmp(from.objCType, @encode(CGPoint)))
+            delta = from.CGPointValue.y - layer.position.y;
+        else if ([basic.keyPath isEqualToString:@"bounds"] && !strcmp(from.objCType, @encode(CGRect)))
+            delta = from.CGRectValue.size.height - layer.bounds.size.height;
+        else if ([basic.keyPath isEqualToString:@"bounds.size"] && !strcmp(from.objCType, @encode(CGSize)))
+            delta = from.CGSizeValue.height - layer.bounds.size.height;
+        else if ([basic.keyPath isEqualToString:@"position.y"] && [from isKindOfClass:NSNumber.class])
+            delta = [(NSNumber *)from doubleValue] - layer.position.y;
+        if (comment_gif::closeGap(delta, gap)) { [layer removeAnimationForKey:key]; ++count; }
+    }
+    return count;
+}
+
+static void GIFSettleRow(UIView *view, CGFloat gap, NSString *stage) {
+    if (!view.window || (gap <= 0 && !YTKACEDebugLogsEnabled())) return;
+    UIView *row = view;
+    while (row.superview && ![row isKindOfClass:UICollectionViewCell.class] &&
+           ![row.superview isKindOfClass:UIScrollView.class]) row = row.superview;
+    if (![row isKindOfClass:UICollectionViewCell.class]) row = view;
+    CALayer *presentation = row.layer.presentationLayer;
+    CGFloat rendered = presentation ? presentation.bounds.size.height : -1;
+    NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:row.layer];
+    unsigned removed = 0;
+    for (NSUInteger i = 0; i < layers.count; ++i) {
+        CALayer *layer = layers[i];
+        removed += GIFSettleLayer(layer, gap);
+        for (CALayer *child in layer.sublayers) {
+            if (layers.count >= 64) break;
+            [layers addObject:child];
+        }
+    }
+    YTKACEDebugLog(@"comment-gif", @"%@ gap=%.1f actual=%.1f rendered=%.1f y=%.1f renderedY=%.1f removed=%u",
+        stage, gap, row.bounds.size.height, rendered, row.frame.origin.y,
+        presentation ? presentation.frame.origin.y : -1., removed);
+}
+
 static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
     Class cellClass = NSClassFromString(@"ASCellNode");
     CGFloat wrapper = 0;
@@ -198,8 +293,22 @@ static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
         else [[(UICollectionView *)p collectionViewLayout] invalidateLayout];
         break;
     }
-    if (!state || !YTKACEDebugLogsEnabled()) return;
+    if (!state) return;
     __weak id weakImage = image, weakCell = cell, weakWrapper = child;
+    if (state.passes == 1) {
+        __weak UIView *weakView = v;
+        CGFloat gap = MAX(state.gap, wrapper);
+        if (gap > 0 || YTKACEDebugLogsEnabled()) {
+            GIFSettleRow(v, gap, @"layout");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                id current = weakImage;
+                if (current && weakView && objc_getAssociatedObject(current, &gifStateKey) == state &&
+                    [GIFRead(weakCell, @"view") isEqual:weakView])
+                    GIFSettleRow(weakView, gap, @"display");
+            });
+        }
+    }
+    if (!YTKACEDebugLogsEnabled()) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         id current = weakImage;
         if (!current || !weakCell || objc_getAssociatedObject(current, &gifStateKey) != state) return;
@@ -223,7 +332,11 @@ static void PrepareGIF(id image) {
     if (NSThread.isMainThread && !state.passes && GIFRead(image, @"supernode")) {
         CGFloat height = 0;
         NSUInteger count = 0;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         MarkGIFWrappers(image, state, height, count);
+        [CATransaction commit];
+        state.gap = MAX(state.gap, height);
         YTKACEDebugLog(@"comment-gif", @"prepare wrappers=%lu box=%.1f queued=%d",
             (unsigned long)count, height, state.queued);
     }
@@ -239,6 +352,8 @@ static void PrepareGIF(id image) {
             MeasureGIFRow(current, nil);
             return;
         }
+        YTKACEGIFHint *hint = objc_getAssociatedObject(current, &gifHintKey);
+        if (hint.measured) state.measuredEarly = YES;
         [gifImages addObject:current];
         [UIView performWithoutAnimation:^{
             MeasureGIFRow(current, state);
@@ -248,8 +363,21 @@ static void PrepareGIF(id image) {
 
 static void YTKACEImageSetElement(id self, SEL _cmd, id element) {
     RestoreGIF(self);
+    BOOL enabled = YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey);
+    if (enabled && GIFModelAttachment(element)) HintGIF(self, @"model");
     ((void (*)(id, SEL, id))YTKACEOrigImageSetElement)(self, _cmd, element);
-    if (YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey) && IsCommentImage(self)) PrepareGIF(self);
+    if (!enabled || !IsCommentImage(self)) return;
+    HintGIF(self, @"element");
+    if (NSThread.isMainThread) PrepareGIF(self);
+    else {
+        __weak id image = self;
+        YTKACEGIFHint *hint = objc_getAssociatedObject(self, &gifHintKey);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            id current = image;
+            if (current && objc_getAssociatedObject(current, &gifHintKey) == hint &&
+                YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(current);
+        });
+    }
 }
 
 // Some Elements templates publish the attachment identifier only when
@@ -276,6 +404,10 @@ void YTKACEInstallCommentGIFHooks(void) {
         // Only the shape this was written for: -(void)setElement:(id).
         if (method == NULL || strcmp(method_getTypeEncoding(method), "v24@0:8@16") != 0) return;
         gifImages = [NSHashTable weakObjectsHashTable];
+        Method setter = class_getInstanceMethod(node, NSSelectorFromString(@"setAccessibilityIdentifier:"));
+        if (setter && !strcmp(method_getTypeEncoding(setter), "v24@0:8@16"))
+            YTKACEInstallInstanceHook(@"ELMImageNode", @"setAccessibilityIdentifier:",
+                                      (IMP)SetGIFIdentifier, &originalGIFIdentifier);
         YTKACEInstallInstanceHook(@"ELMImageNode", @"didEnterHierarchy", (IMP)GIFEnter, &OriginalGIFEnter);
         [NSNotificationCenter.defaultCenter addObserverForName:YTKACEPreferencesDidChangeNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

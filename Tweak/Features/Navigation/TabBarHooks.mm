@@ -2324,6 +2324,10 @@ static __weak UIView *shortsReplacement;
 static IMP originalReelRootLayout;
 static NSHashTable<UIView *> *shortsTracks;
 static CGFloat shortsFloorInset;
+static CFTimeInterval shortsLastMotion;
+static CGFloat shortsStableEdge;
+static CGSize shortsScreenSize;
+static __weak UIView *shortsStablePager;
 static void YTKACEUpdateShortsFloor(UIView *bar);
 
 // Track both the native scrubber and the optional legacy 3pt progress layer.
@@ -2384,14 +2388,34 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
     }
     CGFloat edge = CGRectGetMaxY(screen) - height;
     UIScrollView *scroll = [pager isKindOfClass:UIScrollView.class] ? (UIScrollView *)pager : nil;
-    if (!scroll.dragging && !scroll.decelerating) {
+    BOOL moving = scroll.tracking || scroll.dragging || scroll.decelerating ||
+        (scroll && CACurrentMediaTime() - shortsLastMotion < .080);
+    if (pager != shortsStablePager || !CGSizeEqualToSize(screen.size, shortsScreenSize)) {
+        shortsStablePager = pager;
+        shortsScreenSize = screen.size;
+        shortsFloorInset = 0;
+        shortsStableEdge = 0;
+    }
+    CGFloat rawEdge = edge;
+    edge = shorts_backdrop::stableEdge(edge, shortsStableEdge, moving);
+    if (!moving || shortsStableEdge == 0) shortsStableEdge = edge;
+    if (!moving) {
         CGFloat best = 0;
         for (UIView *track in shortsTracks) {
             if (track.window != window) continue;
             CGFloat bottom = ShortsTrackEdge(track, window, edge);
-            if (bottom && (!best || bottom < best)) best = bottom;
+            if (bottom && (!best || fabs(bottom-edge) < fabs(best-edge))) best = bottom;
         }
-        shortsFloorInset = best ? edge - best : 0;
+        CGFloat inset = shorts_backdrop::trackInset(edge, best);
+        if (best && edge - best > 6 && YTKACEDebugLogsEnabled()) {
+            static CFTimeInterval lastRejected;
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - lastRejected > .35) {
+                lastRejected = now;
+                YTKACEDebugLog(@"shorts-floor", @"ignored transient edge=%.1f track=%.1f gap=%.1f", edge, best, edge-best);
+            }
+        }
+        shortsFloorInset = inset;
     }
     CGFloat scale = MAX(1.0, window.traitCollection.displayScale);
     CGFloat start = ceil((edge - shortsFloorInset) * scale) / scale;
@@ -2426,8 +2450,8 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
             if (reorder) [host insertSubview:floorView belowSubview:bar];
             floorView.frame = frame;
         }];
-        YTKACEDebugLog(@"shorts-floor", @"pager=%.1f start=%.1f height=%.1f owns=%d tracks=%lu reorder=%d",
-            edge, start, stripHeight, owns, (unsigned long)shortsTracks.count, reorder);
+        YTKACEDebugLog(@"shorts-floor", @"pager=%.1f raw=%.1f moving=%d start=%.1f height=%.1f owns=%d tracks=%lu reorder=%d",
+            edge, rawEdge, moving, start, stripHeight, owns, (unsigned long)shortsTracks.count, reorder);
     }
 }
 
@@ -2435,30 +2459,74 @@ static UIImage *YTKACERenderItemIcon(UIView *item, CGRect *iconRect);
 static UIView *YTKACEFindPivotBar(UIView *root);
 static char reelBottomKey;
 
-// The channel player covers the app's pivot bar. Leave it in its own view
-// hierarchy and forward each button to its original renderer/delegate.
-@interface YTKACEReelTabs : UIControl
+// Channel Shorts cover the application's pivot. Borrow that same view for
+// the reserved comment slot. No cloned buttons, icons or selection state.
+@interface YTKACEReelDock : UIView
 @property(nonatomic, weak) UIView *box;
-@property(nonatomic, weak) UIView *source;
+@property(nonatomic, weak) UIView *bar;
+@property(nonatomic, weak) UIView *host;
+@property(nonatomic, copy) NSArray<NSLayoutConstraint *> *links;
+@property(nonatomic) NSUInteger index;
+@property(nonatomic) CGRect oldBounds;
+@property(nonatomic) CGPoint oldCenter;
 @property(nonatomic) CGFloat oldAlpha;
+@property(nonatomic) CGFloat barAlpha;
 @property(nonatomic) BOOL oldInteraction;
 @property(nonatomic) BOOL oldAccessibilityHidden;
 @property(nonatomic) BOOL suppressed;
-@property(nonatomic, strong) UIView *buttons;
-@property(nonatomic, strong) UIVisualEffectView *glass;
-@property(nonatomic, copy) NSArray<NSString *> *identifiers;
-@property(nonatomic, copy) NSString *selectedID;
+@property(nonatomic) BOOL barHidden;
+@property(nonatomic) BOOL barInteraction;
+@property(nonatomic) BOOL autoresizing;
+@property(nonatomic) BOOL busy;
+@property(nonatomic) CGAffineTransform oldTransform;
+- (void)restoreBox;
+- (void)updateForRoot:(UIView *)root;
 @end
 
-@implementation YTKACEReelTabs
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (!self.window && shortsReplacement == self) shortsReplacement = nil;
+static __weak YTKACEReelDock *activeDock;
+static __weak UIViewController *leavingReel;
+
+@implementation YTKACEReelDock
+- (void)returnBar {
+    UIView *bar = self.bar;
+    UIView *host = self.host;
+    if (activeDock == self) activeDock = nil;
+    if (shortsReplacement == self) shortsReplacement = nil;
+    self.bar = nil;
+    self.host = nil;
+    if (bar && (bar.superview == self || (host && bar.superview == host))) {
+        [UIView performWithoutAnimation:^{
+            if (bar.superview == self) {
+                if (host) [host insertSubview:bar atIndex:MIN(self.index, host.subviews.count)];
+                else [bar removeFromSuperview];
+            }
+            bar.transform = self.oldTransform;
+            bar.bounds = self.oldBounds;
+            bar.center = self.oldCenter;
+            bar.hidden = self.barHidden;
+            bar.alpha = self.barAlpha;
+            bar.userInteractionEnabled = self.barInteraction;
+            bar.translatesAutoresizingMaskIntoConstraints = self.autoresizing;
+            for (NSLayoutConstraint *link in self.links) {
+                id other = link.firstItem == bar ? link.secondItem : link.firstItem;
+                UIView *v = [other isKindOfClass:UILayoutGuide.class] ? [(UILayoutGuide *)other owningView] :
+                    ([other isKindOfClass:UIView.class] ? other : nil);
+                for (UIView *a = host; a && v; a = a.superview) {
+                    if ([v isDescendantOfView:a]) { link.active = YES; break; }
+                }
+            }
+            [host setNeedsLayout];
+            [bar setNeedsLayout];
+        }];
+        YTKACEDebugLog(@"shorts-tabs", @"native return host=%@ links=%lu",
+            NSStringFromClass(host.class), (unsigned long)self.links.count);
+    }
+    self.links = nil;
 }
 - (void)restoreBox {
-    if (shortsReplacement == self) shortsReplacement = nil;
-    [self.buttons removeFromSuperview];
-    self.buttons = nil;
+    if (self.busy) return;
+    self.busy = YES;
+    [self returnBar];
     if (self.suppressed) {
         self.box.alpha = self.oldAlpha;
         self.box.userInteractionEnabled = self.oldInteraction;
@@ -2466,42 +2534,25 @@ static char reelBottomKey;
         self.suppressed = NO;
     }
     [self removeFromSuperview];
-    [self.glass removeFromSuperview];
-    self.glass = nil;
-}
-- (void)activateTab:(UIButton *)sender {
-    if (!self.window || !self.suppressed || sender.tag < 0 ||
-        (NSUInteger)sender.tag >= self.identifiers.count) return;
-    NSString *key = self.identifiers[sender.tag];
-    YTKACEDebugLog(@"shorts-tabs", @"activate index=%ld boxInteractive=%d",
-        (long)sender.tag, self.box.userInteractionEnabled);
-    UIViewController *reel = YTKACEVisibleReelRoot;
-    UIView *bar = self.source;
-    if (!bar || reel.presentedViewController) return;
-    if (reel && ![self isDescendantOfView:reel.viewIfLoaded]) return;
-    void (^selectTab)(void) = ^{
-        for (UIView *item in YTKACESortedPivotItems(bar)) {
-            if (![YTKACEPivotItemIdentifier(item) isEqualToString:key]) continue;
-            YTKACESelectPivotItem(item);
-            return;
-        }
-    };
-    UINavigationController *nav = reel.navigationController;
-    if (nav.topViewController == reel && nav.viewControllers.count > 1) {
-        [nav popViewControllerAnimated:NO];
-        dispatch_async(dispatch_get_main_queue(), selectTab);
-    } else if (reel.presentingViewController && (!nav || nav.topViewController == reel)) {
-        [reel dismissViewControllerAnimated:NO completion:selectTab];
-    } else {
-        selectTab();
-    }
+    self.busy = NO;
 }
 - (void)updateForRoot:(UIView *)root {
+    if (self.busy) return;
     UIView *box = self.box;
-    if (!box || !YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.CommentBoxHidden")) {
+    UIViewController *reel = YTKACEVisibleReelRoot;
+    if (leavingReel && leavingReel == reel && self.suppressed) return;
+    if (!box || !root.window || !reel.viewIfLoaded || leavingReel == reel ||
+        ![root isDescendantOfView:reel.viewIfLoaded] || ![box isDescendantOfView:root] ||
+        !YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.CommentBoxHidden")) {
         [self restoreBox];
         return;
     }
+    CGRect bounds = root.bounds;
+    CGFloat top = CGRectGetMinY([box convertRect:box.bounds toView:root]) - CGRectGetMinY(bounds);
+    CGFloat height = shorts_backdrop::tabSlot(bounds.size.width, bounds.size.height,
+        root.window.safeAreaInsets.bottom, top);
+    if (!height) { [self restoreBox]; return; }
+    self.busy = YES;
     if (!self.suppressed) {
         self.oldAlpha = box.alpha;
         self.oldInteraction = box.userInteractionEnabled;
@@ -2511,125 +2562,116 @@ static char reelBottomKey;
     box.userInteractionEnabled = NO;
     box.accessibilityElementsHidden = YES;
     box.alpha = 0;
-    if (!root.window || ![box isDescendantOfView:root]) {
-        [self removeFromSuperview];
-        return;
-    }
-    CGRect bounds = root.bounds;
-    CGFloat top = CGRectGetMinY([box convertRect:box.bounds toView:root]) - CGRectGetMinY(bounds);
-    CGFloat height = shorts_backdrop::tabSlot(bounds.size.width, bounds.size.height,
-        root.window.safeAreaInsets.bottom, top);
-    if (!height) { [self removeFromSuperview]; return; }
+    if (activeDock && activeDock != self) [activeDock restoreBox];
+    if (self.bar && self.bar.superview != self) [self returnBar];
+    UIView *bar = self.bar ?: shortsBar ?: YTKACEMinimizeBar;
+    if (!bar || bar.window != root.window) bar = YTKACEFindPivotBar(root.window);
     CGRect slot = CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - height, bounds.size.width, height);
-    if (!CGRectEqualToRect(self.frame, slot)) self.frame = slot;
-    self.backgroundColor = YTKACEFeatureEnabled(YTKACEOLEDKey) ? UIColor.blackColor : UIColor.systemBackgroundColor;
-    if (self.superview != root) [root addSubview:self];
-    else if (root.subviews.lastObject != self) [root bringSubviewToFront:self];
-    UIView *reelRoot = YTKACEVisibleReelRoot.viewIfLoaded;
-    if (shortsReplacement != self && reelRoot && [self isDescendantOfView:reelRoot]) {
-        shortsReplacement = self;
-        [shortsFloor removeFromSuperview];
-        shortsFloor = nil;
-        YTKACEDebugLog(@"shorts-tabs", @"slot owns background frame=%@", NSStringFromCGRect(slot));
-    }
-    UIUserInterfaceStyle theme = YTKACEFeatureEnabled(YTKACEOLEDKey) ?
-        UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified;
-    if (self.overrideUserInterfaceStyle != theme) self.overrideUserInterfaceStyle = theme;
-
-    UIView *bar = shortsBar ?: YTKACEMinimizeBar;
-    if (!bar || (bar.window && bar.window != root.window)) bar = YTKACEFindPivotBar(root.window);
-    NSMutableArray<UIView *> *items = [NSMutableArray array];
-    NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (UIView *item in YTKACESortedPivotItems(bar)) {
-        NSString *key = YTKACEPivotItemIdentifier(item);
-        if (!key.length || [keys containsObject:key]) continue;
-        [keys addObject:key];
-        [items addObject:item];
-    }
-    if (!items.count) {
-        if (!self.glass) YTKACEDebugLog(@"shorts-tabs", @"waiting for native items");
-        return;
-    }
-    NSString *selected = YTKACEPivotItemIdentifier(YTKACESelectedPivotItem(bar)) ?: @"";
-    UIView *nativeGlass = objc_getAssociatedObject(bar, YTKACEPivotBarGlassAssociation);
-    CGFloat w = nativeGlass.bounds.size.width;
-    if (w < 44 * items.count) w = 86 * items.count + 16;
-    w = MIN(w, bounds.size.width - 16);
-    CGFloat h = MIN(height, YTKACETabBarCompact() ? 53.0 : 62.0);
-    CGRect target = CGRectMake((bounds.size.width - w) / 2, MIN(10.0, (height - h) / 2), w, h);
-    if (self.glass && self.source == bar && [self.identifiers isEqualToArray:keys] &&
-        [self.selectedID isEqualToString:selected] && CGRectEqualToRect(self.glass.frame, target)) return;
-    [self.glass removeFromSuperview];
-    self.source = bar;
-    self.identifiers = keys;
-    self.selectedID = selected;
-    UIVisualEffect *effect = YTKACEMakeBarGlassEffect() ?:
-        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
-    self.glass = [[UIVisualEffectView alloc] initWithEffect:effect];
-    self.glass.frame = target;
-    self.glass.layer.cornerRadius = h / 2;
-    self.glass.clipsToBounds = YES;
-    self.glass.userInteractionEnabled = NO;
-    [self addSubview:self.glass];
-    // Keep icons out of the effect's compositing subtree.
-    [self.buttons removeFromSuperview];
-    self.buttons = [[UIView alloc] initWithFrame:target];
-    [self addSubview:self.buttons];
-    NSUInteger icons = 0;
-    CGFloat step = (w - 8) / items.count;
-    for (NSUInteger i = 0; i < items.count; ++i) {
-        UIView *item = items[i];
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-        button.tag = (NSInteger)i;
-        button.frame = CGRectMake(4 + step * i, 4, step, h - 8);
-        button.accessibilityLabel = item.accessibilityLabel ?: keys[i];
-        UIImage *icon = YTKACERenderItemIcon(item, NULL) ?: YTKACEFindImageView(item).image;
-        if (icon) {
-            BOOL avatar = [keys[i] isEqualToString:@"FElibrary"] || [keys[i] isEqualToString:@"FEyou"];
-            button.tintColor = UIColor.labelColor;
-            [button setImage:(avatar ? icon : [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate])
-                    forState:UIControlStateNormal];
-            ++icons;
+    BOOL first = !self.bar && bar && bar.superview && bar.window == root.window &&
+        ![root isDescendantOfView:bar] && ![bar isDescendantOfView:box];
+    [UIView performWithoutAnimation:^{
+        if (!CGRectEqualToRect(self.frame, slot)) self.frame = slot;
+        self.backgroundColor = YTKACEFeatureEnabled(YTKACEOLEDKey) ? UIColor.blackColor : UIColor.systemBackgroundColor;
+        if (self.superview != root) [root addSubview:self];
+        else if (root.subviews.lastObject != self) [root bringSubviewToFront:self];
+        if (first) {
+            UIView *host = bar.superview;
+            self.host = host;
+            self.index = [host.subviews indexOfObjectIdenticalTo:bar];
+            self.oldBounds = bar.bounds;
+            self.oldCenter = bar.center;
+            self.oldTransform = bar.transform;
+            self.barAlpha = bar.alpha;
+            self.barHidden = bar.hidden;
+            self.barInteraction = bar.userInteractionEnabled;
+            self.autoresizing = bar.translatesAutoresizingMaskIntoConstraints;
+            NSMutableArray *links = [NSMutableArray array];
+            for (UIView *a = host; a; a = a.superview)
+                for (NSLayoutConstraint *c in a.constraints)
+                    if (c.active && (c.firstItem == bar || c.secondItem == bar)) [links addObject:c];
+            self.links = links;
+            [NSLayoutConstraint deactivateConstraints:links];
+            bar.translatesAutoresizingMaskIntoConstraints = YES;
+            [shortsFloor removeFromSuperview];
+            shortsFloor = nil;
+            shortsReplacement = self;
+            activeDock = self;
+            self.bar = bar;
+            [self addSubview:bar];
+            [bar.layer removeAnimationForKey:@"position"];
+            [bar.layer removeAnimationForKey:@"bounds"];
+            [bar setNeedsLayout];
         }
-        else {
-            button.titleLabel.adjustsFontSizeToFitWidth = YES;
-            [button setTitle:button.accessibilityLabel forState:UIControlStateNormal];
+        if (bar && bar.superview == self) {
+            if (!CGAffineTransformIsIdentity(bar.transform)) bar.transform = CGAffineTransformIdentity;
+            if (bar.hidden) bar.hidden = NO;
+            if (bar.alpha != 1) bar.alpha = 1;
+            if (!bar.userInteractionEnabled) bar.userInteractionEnabled = YES;
+            if (!CGRectEqualToRect(bar.frame, self.bounds)) bar.frame = self.bounds;
         }
-        if ([keys[i] isEqualToString:selected]) {
-            button.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.15];
-            button.layer.cornerRadius = (h - 8) / 2;
-            button.accessibilityTraits |= UIAccessibilityTraitSelected;
-        }
-        [button addTarget:self action:@selector(activateTab:) forControlEvents:UIControlEventTouchUpInside];
-        [self.buttons addSubview:button];
-    }
-    YTKACEDebugLog(@"shorts-tabs", @"slot=%.1f items=%lu icons=%lu boxInteractive=%d",
-        height, (unsigned long)items.count, (unsigned long)icons, box.userInteractionEnabled);
-    if (YTKACEDebugLogsEnabled()) {
-        __weak YTKACEReelTabs *weakTabs = self;
-        __weak UIView *group = self.buttons;
+    }];
+    self.busy = NO;
+    if (first || !bar) YTKACEDebugLog(@"shorts-tabs", @"native=%@ slot=%@ previous=%@ links=%lu boxInteractive=%d",
+        NSStringFromClass(bar.class), NSStringFromCGRect(slot), NSStringFromClass(self.host.class),
+        (unsigned long)self.links.count, box.userInteractionEnabled);
+    if (first && YTKACEDebugLogsEnabled()) {
+        __weak YTKACEReelDock *weak = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            YTKACEReelTabs *live = weakTabs;
-            UIWindow *window = live.window;
-            UIView *buttons = group;
-            if (!window || !buttons || live.buttons != buttons) return;
-            CGRect area = [buttons convertRect:buttons.bounds toView:window];
-            UIView *floorView = shortsFloor;
-            BOOL overlap = floorView.window == window &&
-                CGRectIntersectsRect(area, [floorView convertRect:floorView.bounds toView:window]);
-            YTKACEDebugLog(@"shorts-tabs", @"frame=%@ front=%d hidden=%d alpha=%.2f glass=%.2f floorOverlap=%d owner=%d",
-                NSStringFromCGRect(area), live.superview.subviews.lastObject == live,
-                live.hidden || buttons.hidden, live.alpha * buttons.alpha, live.glass.alpha, overlap, shortsReplacement == live);
+            YTKACEReelDock *dock = weak;
+            if (!dock.window || dock != activeDock) return;
+            UIView *native = dock.bar;
+            YTKACEDebugLog(@"shorts-tabs", @"native attached=%d frame=%@ items=%lu hidden=%d alpha=%.2f front=%d",
+                native.superview == dock, NSStringFromCGRect(native.frame),
+                (unsigned long)YTKACESortedPivotItems(native).count, native.hidden, native.alpha,
+                dock.superview.subviews.lastObject == dock);
         });
     }
 }
 @end
 
+// Restore the original responder chain before the native controller
+// handles a tab press (including a press on the already selected tab).
+static IMP originalReelPivotTap;
+static void ReelPivotTap(id controller, SEL cmd, id renderer) {
+    UIViewController *reel = YTKACEVisibleReelRoot;
+    YTKACEReelDock *dock = activeDock;
+    void (^forward)(void) = ^{
+        ((void (*)(id, SEL, id))originalReelPivotTap)(controller, cmd, renderer);
+    };
+    if (reel && dock.window && !reel.presentedViewController && !leavingReel &&
+        [controller isKindOfClass:UIViewController.class] &&
+        ((UIViewController *)controller).viewIfLoaded.window == dock.window) {
+        UINavigationController *nav = reel.navigationController;
+        BOOL pushed = nav.topViewController == reel && nav.viewControllers.count > 1;
+        BOOL modal = reel.presentingViewController && (!nav || nav.topViewController == reel);
+        YTKACEDebugLog(@"shorts-tabs", @"native tap pushed=%d modal=%d", pushed, modal);
+        if (pushed || modal) {
+            leavingReel = reel;
+            [dock restoreBox];
+            if (pushed) {
+                [nav popViewControllerAnimated:NO];
+                dispatch_async(dispatch_get_main_queue(), forward);
+            } else [reel dismissViewControllerAnimated:NO completion:forward];
+            return;
+        }
+    }
+    forward();
+}
+static IMP originalReelWillLeave;
+static void ReelWillLeave(UIViewController *reel, SEL cmd, BOOL animated) {
+    if (YTKACEVisibleReelRoot == reel) {
+        leavingReel = reel;
+        // Keep the comment target suppressed during an interactive pop.
+        [activeDock returnBar];
+    }
+    ((void (*)(id, SEL, BOOL))originalReelWillLeave)(reel, cmd, animated);
+}
+
 extern "C" void YTKACEReelBottomChanged(UIView *root, UIView *box) {
-    YTKACEReelTabs *tabs = objc_getAssociatedObject(root, &reelBottomKey);
+    YTKACEReelDock *tabs = objc_getAssociatedObject(root, &reelBottomKey);
     if (tabs.box != box || !box) {
         [tabs restoreBox];
-        tabs = box ? [YTKACEReelTabs new] : nil;
+        tabs = box ? [YTKACEReelDock new] : nil;
         tabs.box = box;
         objc_setAssociatedObject(root, &reelBottomKey, tabs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -2638,7 +2680,7 @@ extern "C" void YTKACEReelBottomChanged(UIView *root, UIView *box) {
 
 static void YTKACEReelRootLayout(UIView *root, SEL selector) {
     ((void (*)(id, SEL))originalReelRootLayout)(root, selector);
-    YTKACEReelTabs *tabs = objc_getAssociatedObject(root, &reelBottomKey);
+    YTKACEReelDock *tabs = objc_getAssociatedObject(root, &reelBottomKey);
     [tabs updateForRoot:root];
     if (!root.window || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
     Class pagerClass = NSClassFromString(@"YTAsyncCollectionView");
@@ -2662,6 +2704,7 @@ static void YTKACERefreshBarForShorts(void) {
 static IMP OriginalReelRootWillAppear;
 static void YTKACEReelRootWillAppear(UIViewController *receiver, SEL selector, BOOL animated) {
     ((void (*)(id, SEL, BOOL))OriginalReelRootWillAppear)(receiver, selector, animated);
+    leavingReel = nil;
     YTKACEVisibleReelRoot = receiver;
     [receiver.viewIfLoaded setNeedsLayout];
     YTKACERefreshBarForShorts();
@@ -2685,10 +2728,15 @@ static IMP OriginalReelRootDidDisappear;
 static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector, BOOL animated) {
     ((void (*)(id, SEL, BOOL))OriginalReelRootDidDisappear)(receiver, selector, animated);
     if (YTKACEVisibleReelRoot == receiver) {
-        YTKACEReelTabs *tabs = objc_getAssociatedObject(receiver.viewIfLoaded, &reelBottomKey);
+        YTKACEReelDock *tabs = objc_getAssociatedObject(receiver.viewIfLoaded, &reelBottomKey);
         [tabs restoreBox];
+        [activeDock restoreBox];
+        leavingReel = nil;
         YTKACEVisibleReelRoot = nil;
         shortsPager = nil;
+        shortsStablePager = nil;
+        shortsStableEdge = 0;
+        shortsLastMotion = 0;
         shortsFloorInset = 0;
         [shortsTracks removeAllObjects];
         [shortsFloor removeFromSuperview];
@@ -4267,6 +4315,7 @@ static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
     if (![receiver.superview.superview isKindOfClass:rootClass]) return;
     if (YTKACEFeatureEnabled(YTKACEOLEDKey)) {
         if (!receiver.window) return;
+        shortsLastMotion = CACurrentMediaTime();
         if (shortsPager != receiver) {
             shortsPager = receiver;
             shortsFloorInset = 0;
@@ -4277,8 +4326,15 @@ static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
         NSUInteger ticket = ++generation;
         __weak UIScrollView *weakPager = receiver;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (ticket == generation && weakPager.window && shortsPager == weakPager)
-                YTKACEUpdateShortsFloor(shortsBar);
+            if (ticket != generation || !weakPager.window || shortsPager != weakPager) return;
+            YTKACEUpdateShortsFloor(shortsBar);
+            // The last content offset can precede the end of deceleration.
+            if (weakPager.decelerating || weakPager.dragging || weakPager.tracking) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if (ticket == generation && weakPager.window && shortsPager == weakPager)
+                        YTKACEUpdateShortsFloor(shortsBar);
+                });
+            }
         });
         return;
     }
@@ -4973,10 +5029,13 @@ static void YTKACEPivotBarLayout(UIView *receiver, SEL selector) {
     YTKACEHideCreateViews(receiver);
     YTKACEApplyPivotBarBackground(receiver);
     if (receiver.window) {
+        if (activeDock.bar == receiver && !activeDock.busy &&
+            (receiver.hidden || receiver.alpha < .99 || !receiver.userInteractionEnabled))
+            [activeDock.superview setNeedsLayout];
         shortsBar = receiver;
         UIView *root = YTKACEVisibleReelRoot.viewIfLoaded;
-        YTKACEReelTabs *tabs = objc_getAssociatedObject(root, &reelBottomKey);
-        if (tabs.suppressed && !tabs.glass && root.window == receiver.window)
+        YTKACEReelDock *tabs = objc_getAssociatedObject(root, &reelBottomKey);
+        if (tabs.suppressed && !tabs.bar && root.window == receiver.window)
             [root setNeedsLayout];
         YTKACEUpdateShortsFloor(receiver);
     }
@@ -5119,13 +5178,16 @@ static CGRect YTKACEFloatingOwnGlassFrame(UIView *bar, CGRect frame) {
 }
 
 static void YTKACEPivotSetFrame(UIView *receiver, SEL selector, CGRect frame) {
-    frame = YTKACEFloatingOwnGlassFrame(receiver, YTKACEClassicOffFrame(receiver, frame));
+    if (activeDock.bar == receiver && receiver.superview == activeDock) frame = activeDock.bounds;
+    else frame = YTKACEFloatingOwnGlassFrame(receiver, YTKACEClassicOffFrame(receiver, frame));
     BOOL moved = !CGRectEqualToRect(receiver.frame, frame);
     ((void (*)(id, SEL, CGRect))YTKACEPivotOriginal(receiver, OriginalPivotSetFrame))(receiver, selector, frame);
     if (moved && YTKACEHasStripBeside(receiver)) [receiver setNeedsLayout];
 }
 
 static void YTKACEPivotSetCenter(UIView *receiver, SEL selector, CGPoint center) {
+    if (activeDock.bar == receiver && receiver.superview == activeDock)
+        center = CGPointMake(CGRectGetMidX(activeDock.bounds), CGRectGetMidY(activeDock.bounds));
     BOOL moved = !CGPointEqualToPoint(receiver.center, center);
     ((void (*)(id, SEL, CGPoint))YTKACEPivotOriginal(receiver, OriginalPivotSetCenter))(receiver, selector, center);
     if (moved && YTKACEHasStripBeside(receiver)) [receiver setNeedsLayout];
@@ -5221,6 +5283,12 @@ void YTKACEInstallTabBarHooks(void) {
         }];
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewWillAppear:",
                               (IMP)YTKACEReelRootWillAppear, &OriginalReelRootWillAppear);
+    YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewWillDisappear:",
+                              (IMP)ReelWillLeave, &originalReelWillLeave);
+    if (YTKACEMethodTypesMatch(NSClassFromString(@"YTPivotBarViewController"),
+                               @"didTapItemWithRenderer:", NO, "v24@0:8@16"))
+        YTKACEInstallInstanceHook(@"YTPivotBarViewController", @"didTapItemWithRenderer:",
+                                  (IMP)ReelPivotTap, &originalReelPivotTap);
     YTKACEInstallInstanceHook(@"YTAppReelWatchRootViewController", @"viewDidDisappear:",
                               (IMP)YTKACEReelRootDidDisappear, &OriginalReelRootDidDisappear);
     YTKACEInstallInstanceHook(@"YTSlimStatusBarView", @"layoutSubviews",

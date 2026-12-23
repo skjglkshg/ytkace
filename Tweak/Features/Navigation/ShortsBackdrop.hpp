@@ -1,7 +1,7 @@
 #pragma once
 
 namespace shorts_backdrop {
-// Keep the replacement inside the bottom slot. A full-screen action host
+// Keep the native tab bar inside the bottom slot. A full-screen action host
 // or a detached/preloaded reel must never become a full-screen tap target.
 inline double tabSlot(double width, double height, double bottomInset, double boxTop) {
     if (!(width >= 240 && height > width && bottomInset >= 0 && bottomInset <= 80)) return 0;
@@ -19,6 +19,14 @@ inline double stripHeight(double start, double bottom, double slotTop, bool owns
 
 // Coordinates are relative to the window. Prefer the pager's lower edge,
 // since a floating bar may be narrower and inset from the sides and bottom.
+inline double stableEdge(double measured, double previous, bool moving) {
+    return moving && previous > 0 ? previous : measured;
+}
+// A transition can expose another page's scrubber 51pt above the edge.
+// Only account for the visible line thickness, not its entire touch area.
+inline double trackInset(double edge, double track) {
+    return track > 0 && edge >= track && edge - track <= 6 ? edge - track : 0;
+}
 inline bool validTrack(double width, double edge, double trackWidth, double bottom) {
     // A preloaded page must never move the floor into the middle of a Short.
     return width > 0 && trackWidth >= width * .65 &&

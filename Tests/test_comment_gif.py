@@ -14,6 +14,13 @@ class CommentGIFTest(unittest.TestCase):
 using comment_gif::attachmentOnly;
 int main() {
     using comment_gif::initialSlot;
+    assert(comment_gif::attachmentID("id.comment_image_attachment"));
+    assert(comment_gif::attachmentID("id.comment_image_attachment_1"));
+    assert(!comment_gif::attachmentID("id.comment_author"));
+    assert(!comment_gif::attachmentID("text id.comment_image_attachment"));
+    assert(comment_gif::closeGap(128,128));
+    assert(!comment_gif::closeGap(28,128));
+    assert(!comment_gif::closeGap(128,0));
     assert(initialSlot(128,128) && initialSlot(0,128));
     assert(!initialSlot(128,282) && !initialSlot(0,0));
     assert(!initialSlot(128,127) && !initialSlot(0,NAN));

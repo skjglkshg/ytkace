@@ -27,14 +27,20 @@ inline bool collectID(std::string_view bytes, std::string_view &result) {
     return true;
 }
 
-// Reading the artwork is safe once the offset is stable, even while the
-// collection is finishing a batch. Changing measured heights must wait.
+// Allow one early reservation below the viewport or as a card enters.
+// Never move a partially scrolled-off row or change sizes during a batch.
+inline bool reserve(double age, double top, double viewport, bool updating) {
+    return !updating && viewport > 0 && top >= -1 && top < 2 * viewport &&
+           ((age >= 0 && age <= .035) || top >= viewport - 2);
+}
+inline unsigned retryDelay(unsigned attempt) {
+    return attempt == 0 ? 0 : attempt < 5 ? 16 : attempt < 12 ? 50 : 180;
+}
 enum class Work { wait, inspect, resize };
 inline Work work(double delta, bool tracking, bool dragging, bool decelerating,
                  bool updating, bool prepared) {
-    if (!std::isfinite(delta) || std::abs(delta) > 0.5 || dragging || decelerating)
-        return Work::wait;
-    if (tracking || updating) return prepared ? Work::wait : Work::inspect;
+    if (!std::isfinite(delta)) return Work::wait;
+    if (std::abs(delta) > 0.5 || dragging || decelerating || tracking || updating) return prepared ? Work::wait : Work::inspect;
     return Work::resize;
 }
 
