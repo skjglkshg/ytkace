@@ -392,6 +392,7 @@ void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
         RefreshRotationStatus(current, phase);
     };
     [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        (void)context;
         UIWindow *current = weakWindow;
         if (current && objc_getAssociatedObject(current, &portraitTransitionKey) == token)
             RefreshRotationStatus(current, @"rotate");
