@@ -1,3 +1,4 @@
+#include "../Navigation/ShortsBackdrop.hpp"
 #include "PausedLens.hpp"
 #import "../../YTKACE.h"
 #import "../../Runtime/Localization.h"
@@ -924,7 +925,14 @@ static void YTKACEUpdateShortsProgress(void) {
     [CATransaction setDisableActions:YES];
     track.hidden = view.window == nil || !YTKACEShortsFallbackEnabled();
     if (!track.hidden) {
-        track.frame = CGRectMake(CGRectGetMinX(view.bounds), CGRectGetMaxY(view.bounds) - 3.0, width, 3.0);
+        CGFloat endY = CGRectGetMaxY(view.bounds);
+        UIWindow *window = view.window;
+        if (window && YTKACEFeatureEnabled(YTKACEOLEDKey)) {
+            CGFloat raw = CGRectGetMaxY([view convertRect:view.bounds toView:window]);
+            endY -= raw - shorts_backdrop::bottomEdge(window.bounds.size.width,
+                window.bounds.size.height, window.safeAreaInsets.bottom, raw);
+        }
+        track.frame = CGRectMake(CGRectGetMinX(view.bounds), endY - 3.0, width, 3.0);
         fill.frame = CGRectMake(0.0, 0.0, width * ratio, 3.0);
         YTKACEStyleProgressLayer(fill, width);
     }
@@ -1232,6 +1240,7 @@ static void ScanPausedLens(UIView *root) {
     NSMutableSet<UIView *> *found = [NSMutableSet set];
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:root];
     NSUInteger candidates = 0;
+    NSMutableString *shapes = YTKACEDebugLogsEnabled() ? [NSMutableString string] : nil;
     for (NSUInteger i = 0; i < views.count; ++i) {
         UIView *v = views[i];
         if ((v.hidden && !objc_getAssociatedObject(v, &lensOwned)) || v.alpha < .01) continue;
@@ -1246,7 +1255,13 @@ static void ScanPausedLens(UIView *root) {
         if (fabs(x - root.bounds.size.width * .5) > root.bounds.size.width * .25 ||
             y < root.bounds.size.height * .18 || y > root.bounds.size.height * .66) continue;
         ++candidates;
-        if (!LensMarker(v)) continue;
+        BOOL marker = LensMarker(v);
+        if (shapes && shapes.length < 400 && (marker ||
+            paused_lens::pill(root.bounds.size.width, root.bounds.size.height, x, y, frame.size.width, frame.size.height))) {
+            [shapes appendFormat:@" %@:%.0fx%.0f@%.0f,%.0f marker=%d touch=%d", NSStringFromClass(v.class),
+                frame.size.width, frame.size.height, x, y, marker, v.userInteractionEnabled];
+        }
+        if (!marker) continue;
         UIView *pill = nil;
         for (UIView *p = v; p && p != root; p = p.superview) {
             CGRect r = [p convertRect:p.bounds toView:root];
@@ -1268,7 +1283,7 @@ static void ScanPausedLens(UIView *root) {
             (unsigned long)found.count, found.count ? NSStringFromClass(found.anyObject.class) : @"-"];
         if (![trace isEqual:objc_getAssociatedObject(root, &lensLastTrace)]) {
             objc_setAssociatedObject(root, &lensLastTrace, trace, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            YTKACEDebugLog(@"shorts-lens", @"%@", trace);
+            YTKACEDebugLog(@"shorts-lens", @"%@ shapes=%@", trace, shapes);
         }
     }
 }

@@ -2,6 +2,8 @@
 #import <QuartzCore/QuartzCore.h>
 #include <atomic>
 #include "CommentGIFGeometry.hpp"
+#import "../Downloads/DownloadLog.h"
+#include "RowMotion.inc"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import "../../YTKACE.h"
@@ -92,16 +94,40 @@ static BOOL IsCommentImage(id node) {
     return GIFIdentifier(GIFRead(node, @"accessibilityIdentifier")) ||
         objc_getAssociatedObject(node, &gifHintKey) != nil;
 }
+static void PrepareGIF(id image);
 static void SetGIFIdentifier(id node, SEL cmd, id value) {
-    if (GIFIdentifier(value) && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey))
+    if (GIFIdentifier(value) && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) {
         HintGIF(node, @"identifier");
+    } else if (!GIFIdentifier(value)) {
+        objc_setAssociatedObject(node, &gifHintKey, nil, OBJC_ASSOCIATION_RETAIN);
+    }
     ((void (*)(id, SEL, id))originalGIFIdentifier)(node, cmd, value);
+    if (GIFIdentifier(value)) {
+        __weak id weakNode = node;
+        YTKACEGIFHint *hint = objc_getAssociatedObject(node, &gifHintKey);
+        if (hint) dispatch_async(dispatch_get_main_queue(), ^{
+            id current = weakNode;
+            if (current && objc_getAssociatedObject(current, &gifHintKey) == hint &&
+                YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey) && GIFRead(current, @"supernode"))
+                PrepareGIF(current);
+        });
+    }
 }
 
 // Texture may impose an exact height even after the style changed.
 // The measure hook can run off the main thread. Never inspect UIKit there.
 extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maximum) {
     BOOL slot = comment_gif::initialSlot(minimum, maximum);
+    // Texture can pass an unconstrained maximum even for a 128pt slot.
+    // Only accept this case on the explicitly identified attachment.
+    static Class imageNode = NSClassFromString(@"ELMImageNode");
+    if (!slot && minimum <= 130 && maximum >= 126 && [node isKindOfClass:imageNode]) {
+        YTKACEGIFHint *imageHint = objc_getAssociatedObject(node, &gifHintKey);
+        if (imageHint && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) {
+            imageHint.measured = YES;
+            return YES;
+        }
+    }
     if (!slot && !activeGIFs.load(std::memory_order_relaxed)) return NO;
     YTKACEGIFMarker *marker = objc_getAssociatedObject(node, &gifCollapsedKey);
     YTKACEGIFLayout *marked = marker.owner;
@@ -115,7 +141,7 @@ extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maxim
     // Texture can measure both wrappers before didEnterHierarchy. Read
     // only the node tree, never load a view or change style in a measure.
     Class cell = NSClassFromString(@"ASCellNode");
-    for (int depth = 0; depth < 2; ++depth) {
+    for (int depth = 0; depth < 5; ++depth) {
         if ([node isKindOfClass:cell]) break;
         NSArray *children = GIFRead(node, @"subnodes");
         if (![children isKindOfClass:NSArray.class] || children.count != 1) break;
@@ -224,13 +250,15 @@ static unsigned GIFSettleLayer(CALayer *layer, CGFloat gap) {
         if (![from isKindOfClass:NSValue.class]) continue;
         CGFloat delta = 0;
         if ([basic.keyPath isEqualToString:@"position"] && !strcmp(from.objCType, @encode(CGPoint)))
-            delta = from.CGPointValue.y - layer.position.y;
+            delta = from.CGPointValue.y - (basic.additive ? 0 : layer.position.y);
         else if ([basic.keyPath isEqualToString:@"bounds"] && !strcmp(from.objCType, @encode(CGRect)))
-            delta = from.CGRectValue.size.height - layer.bounds.size.height;
+            delta = from.CGRectValue.size.height - (basic.additive ? 0 : layer.bounds.size.height);
         else if ([basic.keyPath isEqualToString:@"bounds.size"] && !strcmp(from.objCType, @encode(CGSize)))
-            delta = from.CGSizeValue.height - layer.bounds.size.height;
+            delta = from.CGSizeValue.height - (basic.additive ? 0 : layer.bounds.size.height);
         else if ([basic.keyPath isEqualToString:@"position.y"] && [from isKindOfClass:NSNumber.class])
-            delta = [(NSNumber *)from doubleValue] - layer.position.y;
+            delta = [(NSNumber *)from doubleValue] - (basic.additive ? 0 : layer.position.y);
+        if (gap > 0 && count == 0 && YTKACEDebugLogsEnabled() && (RowGeometryAnimation(basic, YES) || RowGeometryAnimation(basic, NO)))
+            YTKACEDebugLog(@"gif-motion", @"property=%@ additive=%d delta=%.1f gap=%.1f", basic.keyPath, basic.additive, delta, gap);
         if (comment_gif::closeGap(delta, gap)) { [layer removeAnimationForKey:key]; ++count; }
     }
     return count;
@@ -245,9 +273,10 @@ static void GIFSettleRow(UIView *view, CGFloat gap, NSString *stage) {
     CALayer *presentation = row.layer.presentationLayer;
     CGFloat rendered = presentation ? presentation.bounds.size.height : -1;
     NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:row.layer];
-    unsigned removed = 0;
+    unsigned removed = SettleResizedCell(row, gap, @"comment-gif");
     for (NSUInteger i = 0; i < layers.count; ++i) {
         CALayer *layer = layers[i];
+        if (i && gap > 0) removed += SettleRowGeometry(layer, gap, YES, @"comment-gif");
         removed += GIFSettleLayer(layer, gap);
         for (CALayer *child in layer.sublayers) {
             if (layers.count >= 64) break;
@@ -284,7 +313,10 @@ static void MeasureGIFRow(id image, YTKACEGIFLayout *state) {
         state.passes += 1;
         YTKACEDebugLog(@"comment-gif", @"pass=%lu early=%d wrappers=%lu initialBox=%.1f row=%.1f",
             (unsigned long)state.passes, state.measuredEarly, (unsigned long)count, wrapper, before);
-        if (count && wrapper == 0 && GIFHeight(image) == 0 && state.passes > 1) return;
+        if (count && wrapper == 0 && GIFHeight(image) == 0 && state.passes > 1) {
+            if (state.gap > 0) GIFSettleRow(v, state.gap, @"rebind");
+            return;
+        }
     }
     SEL resize = NSSelectorFromString(@"nodeDidInvalidateSize:");
     for (UIView *p = v.superview; p; p = p.superview) {
@@ -362,11 +394,17 @@ static void PrepareGIF(id image) {
 }
 
 static void YTKACEImageSetElement(id self, SEL _cmd, id element) {
-    RestoreGIF(self);
     BOOL enabled = YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey);
-    if (enabled && GIFModelAttachment(element)) HintGIF(self, @"model");
+    BOOL attachment = enabled && GIFModelAttachment(element);
+    // Rebinding a known attachment used to restore its 128pt height
+    // briefly, dropping the original gap while the row was animating.
+    if (!attachment || !IsCommentImage(self)) RestoreGIF(self);
+    if (attachment) HintGIF(self, @"model");
     ((void (*)(id, SEL, id))YTKACEOrigImageSetElement)(self, _cmd, element);
-    if (!enabled || !IsCommentImage(self)) return;
+    if (!enabled || !IsCommentImage(self)) {
+        if (attachment) RestoreGIF(self);
+        return;
+    }
     HintGIF(self, @"element");
     if (NSThread.isMainThread) PrepareGIF(self);
     else {
@@ -389,8 +427,12 @@ extern "C" void YTKACEPrepareCommentImage(id image) {
 
 static void GIFEnter(id image, SEL cmd) {
     BOOL known = IsCommentImage(image);
-    if (known && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(image);
-    ((void (*)(id, SEL))OriginalGIFEnter)(image, cmd);
+    if (known && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey) && NSThread.isMainThread) {
+        [UIView performWithoutAnimation:^{
+            PrepareGIF(image);
+            ((void (*)(id, SEL))OriginalGIFEnter)(image, cmd);
+        }];
+    } else ((void (*)(id, SEL))OriginalGIFEnter)(image, cmd);
     if (!IsCommentImage(image)) return;
     [gifImages addObject:image];
     if (!known && YTKACEFeatureEnabled(YTKACECommentGIFsHiddenKey)) PrepareGIF(image);

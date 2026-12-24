@@ -24,6 +24,13 @@ inline double stableEdge(double measured, double previous, bool moving) {
 }
 // A transition can expose another page's scrubber 51pt above the edge.
 // Only account for the visible line thickness, not its entire touch area.
+// The floating bar reserves either 49pt or 64pt above the safe area.
+// Keep the larger clearance for both entry paths, without stacking insets.
+inline double bottomEdge(double width, double height, double safe, double raw) {
+    if (!(width >= 240 && height > width && safe >= 0 && safe <= 80)) return raw;
+    double extra = height - raw - safe;
+    return extra >= 47 && extra <= 65 ? height - safe - 64 : raw;
+}
 inline double trackInset(double edge, double track) {
     return track > 0 && edge >= track && edge - track <= 6 ? edge - track : 0;
 }

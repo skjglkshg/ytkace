@@ -52,7 +52,8 @@ int main() {
     assert(check(false,true,true,false,1) == Check::retry);
     assert(check(false,true,false,true,1) == Check::retry);
     assert(check(true,true,true,true,0) == Check::revert);
-    assert(check(false,true,true,false,3) == Check::revert);
+    assert(check(false,true,true,false,3) == Check::retry);
+    assert(check(false,true,true,false,5) == Check::revert);
     assert(check(false,true,true,true,3) == Check::accept);
     assert(fillsRow(402,402,226));
     assert(!fillsRow(402,181,226));

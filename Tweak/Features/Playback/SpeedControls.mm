@@ -810,9 +810,16 @@ static IMP OriginalHoldDotLayout, OriginalHoldDotFrame, OriginalHoldLabelLayout;
 static __weak UIView *holdDot, *holdLabel;
 static CALayer *dotMask, *dotFill, *nativeDotMask, *labelMask, *nativeLabelMask;
 static CGFloat holdDotDiameter, holdDotAnchor;
+static CFTimeInterval holdAnchorUntil;
+static NSUInteger dotRevision;
+static BOOL normalPending;
 
 static void YTKACEClearHoldDot(void) {
+    ++dotRevision;
+    normalPending = NO;
     if (!dotMask && !labelMask) return;
+    YTKACEDebugLog(@"seek-ui", @"restore dot=%@ displayed=%@",
+        NSStringFromCGRect(holdDot.frame), NSStringFromCGRect(holdDot.layer.presentationLayer.frame));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (dotMask && holdDot.layer.mask == dotMask) holdDot.layer.mask = nativeDotMask;
@@ -832,16 +839,38 @@ static CGFloat YTKACEHoldDotX(CGFloat origin, CGFloat width, CGFloat trackWidth,
                                CGFloat anchor, CGFloat radius) {
     // Near either end the wide pill is clamped against the track edge.
     // Its center is no longer the position of the unexpanded thumb.
-    if (origin <= 0.5 || origin + width >= trackWidth - 0.5)
+    if (CACurrentMediaTime() < holdAnchorUntil || origin <= 0.5 || origin + width >= trackWidth - 0.5)
         return MAX(radius, MIN(width - radius, anchor - origin));
     return width * 0.5;
 }
 
 static void YTKACEUpdateHoldDot(UIView *dot, CGRect previous) {
     if (!YTKACEExpandedSpeedDot(dot.bounds.size) || !dot.window) {
-        if (dot == holdDot) YTKACEClearHoldDot();
+        if (dot != holdDot || normalPending) return;
+        CALayer *shown = dot.layer.presentationLayer;
+        if (!dot.window || !shown || !YTKACEExpandedSpeedDot(shown.bounds.size)) {
+            YTKACEClearHoldDot();
+            return;
+        }
+        // The model has shrunk, but the speed label is still being drawn.
+        // Preserve clipping through the final presentation frames only.
+        normalPending = YES;
+        NSUInteger revision = ++dotRevision;
+        __weak UIView *weakDot = dot;
+        const int waits[] = {16, 50, 100, 180, 320};
+        for (int ms : waits) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (revision != dotRevision) return;
+                UIView *v = weakDot;
+                if (v && YTKACEExpandedSpeedDot(v.bounds.size)) { normalPending = NO; ++dotRevision; return; }
+                CALayer *presentation = v.layer.presentationLayer;
+                if (ms == 320 || !presentation || !YTKACEExpandedSpeedDot(presentation.bounds.size))
+                    YTKACEClearHoldDot();
+            });
+        }
         return;
     }
+    if (dot == holdDot && normalPending) { normalPending = NO; ++dotRevision; }
     UIView *source = holdSource;
     if (!YTKACEHoldPillActive || !source.window || source.window != dot.window) return;
     CALayer *layer = dot.layer;
@@ -860,6 +889,7 @@ static void YTKACEUpdateHoldDot(UIView *dot, CGRect previous) {
         }
         CGFloat size = CGRectGetHeight(previous);
         BOOL normal = size >= 8 && size <= 16 && fabs(CGRectGetWidth(previous) - size) <= 2;
+        holdAnchorUntil = normal ? CACurrentMediaTime() + .10 : 0;
         holdDotDiameter = normal ? size : 12.0;
         holdDotAnchor = normal ? CGRectGetMidX(previous) : CGRectGetMidX(dot.frame);
         if (!normal && CGRectGetMinX(dot.frame) <= CGRectGetMinX(dot.superview.bounds) + 0.5)
@@ -1024,9 +1054,12 @@ static void YTKACEUpdateHoldBadge(UIView *source, BOOL active) {
     scheduledSource = active ? holdSource : nil;
     NSUInteger generation = ++holdGeneration;
     if (!active) {
+        if (holdSource) YTKACETraceSeekFeedback(holdSource, @"hold-release");
+        YTKACEDebugLog(@"seek-ui", @"release mask=%d dot=%@ presented=%@", dotMask != nil,
+            NSStringFromCGRect(holdDot.frame), NSStringFromCGRect(holdDot.layer.presentationLayer.frame));
         holdSource = nil;
         holdBadgeText = nil;
-        if (holdMask || dotMask) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+        if (holdMask || dotMask) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 420 * NSEC_PER_MSEC),
             dispatch_get_main_queue(), ^{
                 if (generation != holdGeneration) return;
                 YTKACEClearHoldMask();

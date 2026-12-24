@@ -60,7 +60,7 @@ enum class Check { accept, retry, revert };
 inline Check check(bool mismatch, bool sameSlot, bool geometry, bool artwork, unsigned pass) {
     if (mismatch) return Check::revert;
     if (sameSlot && geometry && artwork) return Check::accept;
-    return pass < 3 ? Check::retry : Check::revert;
+    return pass < 5 ? Check::retry : Check::revert;
 }
 
 inline bool fillsRow(double rowWidth, double imageWidth, double imageHeight) {

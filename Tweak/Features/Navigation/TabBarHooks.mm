@@ -1,3 +1,4 @@
+#include "SubscriptionDot.hpp"
 #import "../../YTKACE.h"
 #include "ShortsBackdrop.hpp"
 #import "../../Runtime/Hooking.h"
@@ -2397,16 +2398,43 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
         shortsStableEdge = 0;
     }
     CGFloat rawEdge = edge;
+    if (pager.window == window && video.size.width >= screen.size.width * .85)
+        edge = shorts_backdrop::bottomEdge(screen.size.width, screen.size.height,
+            window.safeAreaInsets.bottom, rawEdge);
     edge = shorts_backdrop::stableEdge(edge, shortsStableEdge, moving);
     if (!moving || shortsStableEdge == 0) shortsStableEdge = edge;
     if (!moving) {
         CGFloat best = 0;
         for (UIView *track in shortsTracks) {
-            if (track.window != window) continue;
-            CGFloat bottom = ShortsTrackEdge(track, window, edge);
+            if (track.window != window || (YTKACEVisibleReelRoot.viewIfLoaded &&
+                ![track isDescendantOfView:YTKACEVisibleReelRoot.viewIfLoaded])) continue;
+            CGFloat bottom = ShortsTrackEdge(track, window, rawEdge);
+            if (bottom && [track isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")] &&
+                !moving && rawEdge > edge && bottom > edge + 1 && bottom <= rawEdge + 1 &&
+                CGAffineTransformIsIdentity(track.transform) && track.bounds.size.height <= 80) {
+                // Move the touch target with its line only when it would be covered.
+                static BOOL lifting;
+                if (lifting) continue;
+                lifting = YES;
+                CGFloat shift = MIN(rawEdge - edge, bottom - edge);
+                [UIView performWithoutAnimation:^{
+                    track.center = CGPointMake(track.center.x, track.center.y - shift);
+                }];
+                lifting = NO;
+                YTKACEDebugLog(@"shorts-track", @"raw=%.1f edge=%.1f lift=%.1f", rawEdge, edge, shift);
+                bottom = edge;
+            }
             if (bottom && (!best || fabs(bottom-edge) < fabs(best-edge))) best = bottom;
         }
-        CGFloat inset = shorts_backdrop::trackInset(edge, best);
+        CGFloat inset = edge == rawEdge ? shorts_backdrop::trackInset(edge, best) : 0;
+        if (YTKACEDebugLogsEnabled()) {
+            static CGFloat prevRaw, prevEdge, prevTrack;
+            if (rawEdge != prevRaw || edge != prevEdge || best != prevTrack) {
+                prevRaw = rawEdge; prevEdge = edge; prevTrack = best;
+                YTKACEDebugLog(@"shorts-track", @"pager=%.1f aligned=%.1f measured=%.1f safe=%.1f dock=%d",
+                    rawEdge, edge, best, window.safeAreaInsets.bottom, shortsReplacement.window == window);
+            }
+        }
         if (best && edge - best > 6 && YTKACEDebugLogsEnabled()) {
             static CFTimeInterval lastRejected;
             CFTimeInterval now = CACurrentMediaTime();
@@ -4673,6 +4701,53 @@ static NSString *IndicatorPixels(CALayer *layer) {
     return [NSString stringWithFormat:@"red:%u green:%u other:%u", red, green, other];
 }
 
+// Only process a newly rendered bitmap of the Subscriptions indicator.
+// Replace its contents once, without owning its visibility or notification state.
+static char dotPending, dotLastBitmap;
+static void QueueDotCheck(UIView *dot) {
+    if (!dot.window || dot.hidden || !YTKACEMasterEnabled() ||
+        objc_getAssociatedObject(dot, &dotPending)) return;
+    objc_setAssociatedObject(dot, &dotPending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakDot = dot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 35 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        UIView *v = weakDot;
+        if (!v) return;
+        objc_setAssociatedObject(v, &dotPending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!v.window || v.hidden || !YTKACEMasterEnabled() || v.bounds.size.width > 19 ||
+            v.bounds.size.width < 8 || fabs(v.bounds.size.width-v.bounds.size.height) > 1) return;
+        UIView *item = v.superview;
+        while (item && ![item isKindOfClass:NSClassFromString(@"YTPivotBarItemView")]) item = item.superview;
+        if (!item || ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return;
+        id bitmap = v.layer.contents;
+        if (!bitmap || bitmap == objc_getAssociatedObject(v, &dotLastBitmap) ||
+            CFGetTypeID((__bridge CFTypeRef)bitmap) != CGImageGetTypeID()) return;
+        CGImageRef src = (__bridge CGImageRef)bitmap;
+        size_t n = CGImageGetWidth(src);
+        if (n < 8 || n > 96 || n != CGImageGetHeight(src)) return;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, n, n, 8, n*4, space,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (!ctx) return;
+        CGContextDrawImage(ctx, CGRectMake(0,0,n,n), src);
+        int rim = subscription_dot::clean((unsigned char *)CGBitmapContextGetData(ctx), (int)n);
+        if (rim && v.layer.contents == bitmap) {
+            CGImageRef clean = CGBitmapContextCreateImage(ctx);
+            if (clean) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                v.layer.contents = (__bridge id)clean;
+                [CATransaction commit];
+                CGImageRelease(clean);
+            }
+        }
+        CGContextRelease(ctx);
+        objc_setAssociatedObject(v, &dotLastBitmap, v.layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTKACEDebugLog(@"sub-badge", @"bitmap=%lu greenRim=%d changed=%d after=%@",
+            (unsigned long)n, rim, v.layer.contents != bitmap, IndicatorPixels(v.layer));
+    });
+}
+
 static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutableString *result) {
     if (!layer || depth > 9 || --*budget < 0 || result.length > 1400) return;
     CGFloat width = layer.bounds.size.width, height = layer.bounds.size.height;
@@ -4764,6 +4839,11 @@ static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver);
 static void YTKACEApplyPivotBarBackground(UIView *receiver) {
     YTKACEApplyPivotBarBackgroundInner(receiver);
     YTKACELogPivotState(receiver);
+    if (YTKACEMasterEnabled()) for (UIView *item in YTKACESortedPivotItems(receiver)) {
+        if (![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) continue;
+        for (UIView *child in item.subviews)
+            if ([child isKindOfClass:NSClassFromString(@"YTPivotBarIndicatorView")]) QueueDotCheck(child);
+    }
 }
 
 static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver) {
@@ -5212,6 +5292,7 @@ static void YTKACETabDotSetHidden(UIView *receiver, SEL selector, BOOL hidden) {
 static void YTKACETabDotLayout(UIView *receiver, SEL selector) {
     if (OriginalTabDotLayout != NULL) ((void (*)(id, SEL))OriginalTabDotLayout)(receiver, selector);
     if (YTKACETabDotsHidden() && !receiver.hidden) receiver.hidden = YES;
+    else QueueDotCheck(receiver);
 }
 
 // Off on 21.51+: YouTube always builds the floating bar (YTFloatingPivotBarView). The classic flat
