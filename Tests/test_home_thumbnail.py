@@ -32,6 +32,13 @@ int main() {
     assert(!reserve(.008,-900,874,false));
     assert(!reserve(.008,400,874,true));
     assert(!reserve(.008,1800,874,false));
+    unsigned elapsed = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(rebindAttempt(i, true));
+        elapsed += retryDelay(rebindAttempt(i, true));
+    }
+    assert(elapsed >= 180 && elapsed < 350);
+    assert(!rebindAttempt(4, true) && !rebindAttempt(0, false));
     assert(retryDelay(0)==0 && retryDelay(1)==16);
     assert(work(0,false,true,false,false,false) == Work::inspect);
     assert(work(0,false,false,true,false,true) == Work::wait);

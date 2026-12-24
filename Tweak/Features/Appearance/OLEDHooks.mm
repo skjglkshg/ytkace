@@ -92,9 +92,15 @@ static BOOL YTKACEOLEDLandscape(UIView *view) {
     return UIInterfaceOrientationIsLandscape(orientation);
 }
 
+static char portraitTransitionKey;
+static BOOL ReturningToPortrait(UIView *view) {
+    return view.window && objc_getAssociatedObject(view.window, &portraitTransitionKey) &&
+           YTKACEOLEDActive(view.traitCollection);
+}
+
 static BOOL YTKACEOLEDUseBlackFullscreenBackdrop(UIView *watch) {
-    return YTKACEOLEDActive(watch.traitCollection) && YTKACEOLEDLandscape(watch) &&
-        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen"));
+    return ReturningToPortrait(watch) || (YTKACEOLEDActive(watch.traitCollection) && YTKACEOLEDLandscape(watch) &&
+        YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen")));
 }
 
 static BOOL YTKACEOLEDFullscreenAmbient(UIView *watch, SEL selector) {
@@ -272,6 +278,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
 @end
 
 static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
+    if (ReturningToPortrait(layerView)) return YES;
     id controller = YTKACEOLEDObject(layerView, NSSelectorFromString(@"watchViewController"));
     UIView *watch = YTKACEOLEDObject(controller, NSSelectorFromString(@"watchView"));
     return YTKACEOLEDViewFlag(layerView, NSSelectorFromString(@"isExpanded")) &&
@@ -350,6 +357,57 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// Repaint the existing status surface before YouTube captures its
+// transition snapshot. Never put an extra view above video or controls.
+static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
+    NSUInteger count = 0;
+    for (UIView *view in watchSurfaces.allObjects) {
+        if (view.window != window || ![view isKindOfClass:NSClassFromString(@"YTWatchLayerView")]) continue;
+        YTKACEOLEDWatchStatusBackground(view, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
+        ++count;
+    }
+    YTKACEDebugLog(@"oled-rotation", @"phase=%@ active=%d layers=%lu size=%@",
+        phase, objc_getAssociatedObject(window, &portraitTransitionKey) != nil, (unsigned long)count, NSStringFromCGSize(window.bounds.size));
+}
+
+void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
+                               id<UIViewControllerTransitionCoordinator> coordinator) {
+    if (size.height <= size.width) {
+        if (objc_getAssociatedObject(window, &portraitTransitionKey)) {
+            objc_setAssociatedObject(window, &portraitTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            RefreshRotationStatus(window, @"reverse");
+        }
+        return;
+    }
+    if (!YTKACEOLEDActive(window.traitCollection) ||
+        (window.bounds.size.height >= window.bounds.size.width && !YTKACEOLEDLandscape(window))) return;
+    NSObject *token = [NSObject new];
+    objc_setAssociatedObject(window, &portraitTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    RefreshRotationStatus(window, @"begin");
+    __weak UIWindow *weakWindow = window;
+    void (^finish)(NSString *) = ^(NSString *phase) {
+        UIWindow *current = weakWindow;
+        if (!current || objc_getAssociatedObject(current, &portraitTransitionKey) != token) return;
+        objc_setAssociatedObject(current, &portraitTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        RefreshRotationStatus(current, phase);
+    };
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        UIWindow *current = weakWindow;
+        if (current && objc_getAssociatedObject(current, &portraitTransitionKey) == token)
+            RefreshRotationStatus(current, @"rotate");
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        if (context.isCancelled) finish(@"cancel");
+        else {
+            // Fullscreen can clear after the UIKit rotation has completed.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{ finish(@"handoff"); });
+        }
+    }];
+    // Covers a missing coordinator or a transition already in progress.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MAX(.4, coordinator.transitionDuration) + .85) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ finish(@"timeout"); });
+}
+
 static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
     YTKACETrackWatch(layerView);
@@ -375,7 +433,7 @@ static void YTKACEOLEDWatchCinematicSnapshot(UIView *layerView, SEL selector) {
 }
 
 static UIColor *YTKACEOLEDWatchCinematicColor(UIView *watch, SEL selector) {
-    if (YTKACEOLEDEmbeddedWatch(watch)) return UIColor.blackColor;
+    if (ReturningToPortrait(watch) || YTKACEOLEDEmbeddedWatch(watch)) return UIColor.blackColor;
     return ((id (*)(id, SEL))OriginalWatchCinematicColor)(watch, selector);
 }
 
@@ -430,7 +488,7 @@ static BOOL YTKACEOLEDWatchCinematicDisabled(id controller) {
         while (view && ![view isKindOfClass:watchClass]) view = view.superview;
         watch = view;
     }
-    return YTKACEOLEDEmbeddedWatch(watch);
+    return ReturningToPortrait(watch) || YTKACEOLEDEmbeddedWatch(watch);
 }
 
 static BOOL YTKACEOLEDCinematicAllowed(id controller, SEL selector) {

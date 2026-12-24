@@ -36,6 +36,12 @@ inline bool reserve(double age, double top, double viewport, bool updating, bool
 inline unsigned retryDelay(unsigned attempt) {
     return attempt == 0 ? 0 : attempt < 5 ? 16 : attempt < 12 ? 50 : 180;
 }
+// The old cell normally releases immediately. If the two overlap, cover
+// the 180 ms same-ID cooldown without spinning until the next scroll.
+inline unsigned rebindAttempt(unsigned tries, bool cached) {
+    if (!cached || tries >= 4) return 0;
+    return tries == 0 ? 1 : tries < 3 ? 5 : 12;
+}
 enum class Work { wait, inspect, resize };
 inline Work work(double delta, bool tracking, bool dragging, bool decelerating,
                  bool updating, bool prepared) {

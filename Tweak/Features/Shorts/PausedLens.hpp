@@ -2,6 +2,11 @@
 #include <string_view>
 
 namespace paused_lens {
+// Only extend ownership for a previously identified button. A missing
+// renderer during fade-out must not cause the control to be revealed.
+inline bool hold(bool enabled, bool attached, bool sameStack, double elapsed) {
+    return enabled && attached && sameStack && elapsed >= 0 && elapsed < .48;
+}
 inline bool label(std::string_view text) {
     return text == "レンズ" || text == "google レンズ" ||
            text == "googleレンズ" || text == "lens" || text == "google lens";

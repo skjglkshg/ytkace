@@ -65,7 +65,8 @@ static void YTKACESetShortsHidden(UIView *view, BOOL hidden) {
 // Shorts header buttons we hid stay hidden: YouTube swaps Ask and Messages in
 // the same spot as you scroll, and shows the one it wants without a new layout.
 static void CheckPausedLens(UIView *source);
-static char remixOwned, lensOwned;
+static char remixOwned, lensOwned, lensNativeHidden, lensStack, lensExit;
+static BOOL HoldLensExit(UIView *button);
 static BOOL IsRemixButton(UIView *view);
 static IMP YTKACEOrigDisplayViewSetHidden;
 static const void *YTKACEShortsTopHiddenKey = &YTKACEShortsTopHiddenKey;
@@ -89,10 +90,13 @@ static void YTKACENodeViewLayout(UIView *self, SEL _cmd) {
 static void YTKACEDisplayViewSetHidden(UIView *self, SEL _cmd, BOOL hidden) {
     if (!hidden && objc_getAssociatedObject(self, YTKACEShortsTopHiddenKey) != nil) hidden = YES;
     if (!hidden && objc_getAssociatedObject(self, &remixOwned) && IsRemixButton(self)) hidden = YES;
-    if (!hidden && objc_getAssociatedObject(self, &lensOwned) &&
-        YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LensHidden")) {
-        // Re-evaluate a transient reveal after a native pause layout.
-        CheckPausedLens(self);
+    if (objc_getAssociatedObject(self, &lensOwned)) {
+        objc_setAssociatedObject(self, &lensNativeHidden, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!hidden && HoldLensExit(self)) {
+            hidden = YES;
+            YTKACEDebugLog(@"shorts-lens", @"resume reveal blocked");
+        }
+        if (!hidden || !self.hidden) CheckPausedLens(self);
     }
     const BOOL shown = !hidden && self.hidden;
     ((void (*)(id, SEL, BOOL))YTKACEOrigDisplayViewSetHidden)(self, _cmd, hidden);
@@ -1224,13 +1228,63 @@ static void SetLensButton(UIView *button, BOOL hide) {
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (button.userInteractionEnabled) button.userInteractionEnabled = NO;
-        if (!button.hidden) button.hidden = YES;
+        if (!button.hidden) {
+            // Our own hide must not overwrite the visibility requested by YouTube.
+            NSNumber *native = objc_getAssociatedObject(button, &lensNativeHidden);
+            button.hidden = YES;
+            objc_setAssociatedObject(button, &lensNativeHidden, native, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     } else if (old) {
         objc_setAssociatedObject(button, &lensOwned, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [lensButtons removeObject:button];
         button.userInteractionEnabled = old.boolValue;
-        button.hidden = NO;
+        NSNumber *native = objc_getAssociatedObject(button, &lensNativeHidden);
+        objc_setAssociatedObject(button, &lensNativeHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, &lensStack, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, &lensExit, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        button.hidden = native.boolValue;
     }
+}
+
+static UIView *LensRoot(UIView *source) {
+    UIView *root = nil;
+    for (UIView *v = source; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        if ([v isKindOfClass:NSClassFromString(@"YTReelContainerView")]) { root = v; break; }
+        if (!root && v.bounds.size.height >= 240 && v.bounds.size.width >= 240 &&
+            [NSStringFromClass(v.class) containsString:@"Reel"]) root = v;
+    }
+    return root;
+}
+
+static UIView *LensNeonChild(UIView *button) {
+    for (UIView *child in button.subviews)
+        if ([child isKindOfClass:NSClassFromString(@"YTNeonView")]) return child;
+    return nil;
+}
+
+// Retain the exact wrapper through the exit animation, even when alpha
+// reaches zero or the renderer is removed before the last visible frame.
+static BOOL HoldLensExit(UIView *button) {
+    NSObject *stack = objc_getAssociatedObject(button, &lensStack);
+    UIView *neon = LensNeonChild(button);
+    BOOL same = neon && stack && objc_getAssociatedObject(neon, &lensStack) == stack;
+    NSNumber *start = objc_getAssociatedObject(button, &lensExit);
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!paused_lens::hold(YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LensHidden"),
+                           button.window && LensRoot(button), same, start ? now-start.doubleValue : 0)) return NO;
+    if (!start) {
+        NSNumber *token = @(now);
+        objc_setAssociatedObject(button, &lensExit, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *weak = button;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 490 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *v = weak;
+            if (!v || objc_getAssociatedObject(v, &lensExit) != token) return;
+            if (!v.window || !LensRoot(v)) SetLensButton(v, NO);
+            else CheckPausedLens(v);
+        });
+        YTKACEDebugLog(@"shorts-lens", @"hold exit stack=1");
+    }
+    return YES;
 }
 
 static BOOL LensLabel(NSString *value) {
@@ -1289,6 +1343,10 @@ static void ScanPausedLens(UIView *root) {
         if (!marker && renderer && paused_lens::neon(root.bounds.size.width, root.bounds.size.height,
                 x, y, frame.size.width, frame.size.height, LensNeonStack(v), renderer)) {
             [found addObject:v];
+            UIView *child = LensNeonChild(v);
+            NSObject *token = objc_getAssociatedObject(child, &lensStack) ?: [NSObject new];
+            objc_setAssociatedObject(child, &lensStack, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(v, &lensStack, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             neonFound = YES;
             continue;
         }
@@ -1310,9 +1368,12 @@ static void ScanPausedLens(UIView *root) {
     }
     for (UIView *v in lensButtons.allObjects) {
         if (!v.window || ([v isDescendantOfView:root] && ![found containsObject:v] &&
-                          views.count < 320)) SetLensButton(v, NO);
+                          views.count < 320 && !HoldLensExit(v))) SetLensButton(v, NO);
     }
-    for (UIView *v in found) SetLensButton(v, YES);
+    for (UIView *v in found) {
+        objc_setAssociatedObject(v, &lensExit, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SetLensButton(v, YES);
+    }
     if (YTKACEDebugLogsEnabled()) {
         NSString *trace = [NSString stringWithFormat:@"root=%@ nodes=%lu candidates=%lu hidden=%lu button=%@ renderer=%d neon=%d",
             NSStringFromClass(root.class), (unsigned long)views.count, (unsigned long)candidates,
@@ -1326,12 +1387,7 @@ static void ScanPausedLens(UIView *root) {
 
 static void CheckPausedLens(UIView *source) {
     if (!NSThread.isMainThread || !source.window || (!lensButtons.count && !YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LensHidden"))) return;
-    UIView *root = nil;
-    for (UIView *v = source; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
-        if ([v isKindOfClass:NSClassFromString(@"YTReelContainerView")]) { root = v; break; }
-        if (!root && v.bounds.size.height >= 240 && v.bounds.size.width >= 240 &&
-            [NSStringFromClass(v.class) containsString:@"Reel"]) root = v;
-    }
+    UIView *root = LensRoot(source);
     if (!root || objc_getAssociatedObject(root, &lensPending)) return;
     objc_setAssociatedObject(root, &lensPending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weak = root;

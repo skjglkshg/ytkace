@@ -210,13 +210,23 @@ void YTKACEFullscreenVideoActivated(id player) {
     });
 }
 
+// Share this selector with the OLED status backdrop. The hook registry
+// allows only one replacement per class and selector.
+void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
+                               id<UIViewControllerTransitionCoordinator> coordinator);
+
 // Unfolding the Duo resizes the window from the outer screen to the inner one without
 // starting a video, so the check at activation never runs again. The player either
 // drops out of fullscreen or is left minimized; put it back into fullscreen.
 static void YTKACEWatchTransitionToSize(UIViewController *receiver, SEL selector, CGSize size,
                                         id<UIViewControllerTransitionCoordinator> coordinator) {
     UIWindow *window = receiver.viewIfLoaded.window;
-    const BOOL unfolding = DUOIsDuo() && YTKACEFeatureEnabled(@"YTKACE.Preference.Player.FullscreenOnUnfold") &&
+    if (window) YTKACEOLEDWatchTransition(window, size, coordinator);
+    if (!DUOIsDuo()) {
+        ((void (*)(id, SEL, CGSize, id))OriginalWatchTransitionToSize)(receiver, selector, size, coordinator);
+        return;
+    }
+    const BOOL unfolding = YTKACEFeatureEnabled(@"YTKACE.Preference.Player.FullscreenOnUnfold") &&
         window != nil && YTKACEDuoWindowIsClosed(window.bounds.size) && !YTKACEDuoWindowIsClosed(size);
     id player = unfolding ? YTKACESponsorActiveController() : nil;
     id overlay = YTKACEMainOverlay(player);
@@ -281,10 +291,8 @@ void YTKACEInstallFullscreenHooks(void) {
                                   (IMP)YTKACERequestFullscreenGeometry, &OriginalRequestFullscreenGeometry);
         YTKACEInstallInstanceHook(watchLayer, @"didCompleteFullscreenPresentAnimation",
                                   (IMP)YTKACECompleteFullscreenPresentation, &OriginalCompleteFullscreenPresentation);
-        if (DUOIsDuo()) {
-            YTKACEInstallInstanceHook(watchLayer, @"viewWillTransitionToSize:withTransitionCoordinator:",
-                                      (IMP)YTKACEWatchTransitionToSize, &OriginalWatchTransitionToSize);
-        }
+        YTKACEInstallInstanceHook(watchLayer, @"viewWillTransitionToSize:withTransitionCoordinator:",
+                                  (IMP)YTKACEWatchTransitionToSize, &OriginalWatchTransitionToSize);
     }
 
     static YTKACEFullscreenObserver *observer;

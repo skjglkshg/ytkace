@@ -12,6 +12,12 @@ class PausedLensTest(unittest.TestCase):
 #include <cassert>
 int main() {
     using namespace paused_lens;
+    assert(hold(true,true,true,0));
+    assert(hold(true,true,true,.32));
+    assert(!hold(true,true,true,.48));
+    assert(!hold(false,true,true,.1));
+    assert(!hold(true,false,true,.1));
+    assert(!hold(true,true,false,.1));
     assert(label("レンズ") && label("google レンズ") && label("lens"));
     assert(!label("レンズの紹介") && !label("検索") && !label("pause"));
     assert(neon(402,792,201,328,82,32,true,true));
