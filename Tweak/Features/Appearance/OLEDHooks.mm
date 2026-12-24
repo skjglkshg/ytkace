@@ -360,10 +360,47 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// Repaint the existing status surface before YouTube captures its
-// transition snapshot. Never put an extra view above video or controls.
+// During rotation the player snapshot can be above the black statusBarView.
+// Cover only the portrait status inset, without creating a touch target.
+static char rotationCoverKey, portraitInsetKey;
+static void RotationCover(UIWindow *window, UIView *owner, NSString *phase) {
+    if (!window) return;
+    CALayer *cover = objc_getAssociatedObject(window, &rotationCoverKey);
+    CGSize size = window.bounds.size;
+    CGFloat inset = window.safeAreaInsets.top;
+    if (inset < 20) inset = [objc_getAssociatedObject(window, &portraitInsetKey) doubleValue];
+    BOOL show = owner && owner.window == window && !owner.hidden && owner.alpha > .01 &&
+        size.height > size.width && inset >= 20 && inset <= 100 &&
+        objc_getAssociatedObject(window, &portraitTransitionKey) && YTKACEOLEDActive(window.traitCollection);
+    if (!show && !cover) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (show) {
+        if (!cover) {
+            cover = [CALayer layer];
+            cover.backgroundColor = UIColor.blackColor.CGColor;
+            cover.zPosition = 1;
+            objc_setAssociatedObject(window, &rotationCoverKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        cover.frame = CGRectMake(0, 0, size.width, inset);
+        if (cover.superlayer != window.layer) [window.layer addSublayer:cover];
+    } else {
+        [cover removeFromSuperlayer];
+        objc_setAssociatedObject(window, &rotationCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction commit];
+    if (YTKACEDebugLogsEnabled()) {
+        UIView *status = YTKACEOLEDObject(owner, NSSelectorFromString(@"statusBarView"));
+        YTKACEDebugLog(@"oled-cover", @"phase=%@ portrait=%d inset=%.1f attached=%d status=%@ top=%@",
+            phase, size.height > size.width, inset, cover.superlayer == window.layer,
+            NSStringFromCGRect([status convertRect:status.bounds toView:window]),
+            NSStringFromClass(window.subviews.lastObject.class));
+    }
+}
+
 static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
     NSUInteger count = 0;
+    UIView *owner = nil;
     for (UIView *view in watchSurfaces.allObjects) {
         if (![view isKindOfClass:NSClassFromString(@"YTWatchLayerView")]) continue;
         if (view.window != window) {
@@ -371,8 +408,10 @@ static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
             continue;
         }
         YTKACEOLEDWatchStatusBackground(view, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
+        if (!view.hidden && view.alpha > .01) owner = view;
         ++count;
     }
+    RotationCover(window, owner, phase);
     YTKACEDebugLog(@"oled-rotation", @"phase=%@ active=%d layers=%lu size=%@",
         phase, objc_getAssociatedObject(window, &portraitTransitionKey) != nil, (unsigned long)count, NSStringFromCGSize(window.bounds.size));
 }
@@ -391,7 +430,10 @@ static void WatchRotation(UIWindow *window, BOOL portrait, BOOL confirmedExit, N
         !YTKACEOLEDActive(window.traitCollection)) return;
     BOOL landscape = window.bounds.size.width > window.bounds.size.height || YTKACEOLEDLandscape(window);
     if (!confirmedExit && !landscape && !ReturningToPortrait(window)) return;
-    if (!coordinator && ReturningToPortrait(window)) return;
+    if (!coordinator && objc_getAssociatedObject(window, &portraitTransitionKey)) {
+        RefreshRotationStatus(window, @"geometry");
+        return;
+    }
     YTKACEDebugLog(@"oled-rotation", @"trigger=%@ landscape=%d coordinator=%d", source, landscape, coordinator != nil);
     NSObject *token = [NSObject new];
     objc_setAssociatedObject(window, &portraitTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -445,6 +487,9 @@ static void ObserveWatchGeometry(UIView *view, BOOL player) {
     UIWindow *window = view.window;
     if (!window || !YTKACEOLEDActive(view.traitCollection)) return;
     BOOL landscape = window.bounds.size.width > window.bounds.size.height;
+    if (!landscape && window.safeAreaInsets.top >= 20 &&
+        [objc_getAssociatedObject(window, &portraitInsetKey) doubleValue] != window.safeAreaInsets.top)
+        objc_setAssociatedObject(window, &portraitInsetKey, @(window.safeAreaInsets.top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNumber *last = objc_getAssociatedObject(window, &watchLandscapeKey);
     if (!last || last.boolValue != landscape) {
         objc_setAssociatedObject(window, &watchLandscapeKey, @(landscape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1265,10 +1310,30 @@ static void YTKACELiveChatDidLayout(UIViewController *receiver, SEL selector) {
     }
 }
 
+// Some live players bypass YTWatchLayerViewController during dismissal.
+// Prime the watch surface from the root transition, before child layout.
+static IMP originalAppRotation;
+static void AppRotation(UIViewController *app, SEL cmd, CGSize size,
+                        id<UIViewControllerTransitionCoordinator> coordinator) {
+    UIWindow *window = app.viewIfLoaded.window;
+    if (window && (objc_getAssociatedObject(window, &portraitTransitionKey) ||
+                   [objc_getAssociatedObject(window, &watchFullscreenKey) boolValue])) {
+        for (UIView *view in watchSurfaces.allObjects) {
+            if (view.window == window && !view.hidden && [view isKindOfClass:NSClassFromString(@"YTWatchLayerView")]) {
+                WatchRotation(window, size.height > size.width, YES, @"app", coordinator);
+                break;
+            }
+        }
+    }
+    ((void (*)(id, SEL, CGSize, id))originalAppRotation)(app, cmd, size, coordinator);
+}
+
 void YTKACEInstallOLEDHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         YTKACEOLEDOriginals = [NSMutableDictionary dictionary];
+        YTKACEInstallInstanceHook(@"YTAppViewController", @"viewWillTransitionToSize:withTransitionCoordinator:",
+            (IMP)AppRotation, &originalAppRotation);
         for (NSString *event in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification,
                                    YTKACEPreferencesDidChangeNotification]) {
             [NSNotificationCenter.defaultCenter addObserverForName:event object:nil

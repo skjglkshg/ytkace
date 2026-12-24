@@ -80,6 +80,14 @@ inline bool trimPadding(double width, double row, double bottom, double metaEnd)
            metaEnd >= bottom + 28 && row - bottom <= 200 && std::abs(row - metaEnd - 24) <= 1;
 }
 
+inline double trimmedRow(double width, double row, double bottom, double metaEnd) {
+    return trimPadding(width, row, bottom, metaEnd) ? row - 8 : row;
+}
+// Do not re-use a search measurement solely because the numeric index matches.
+inline bool canTransfer(bool sameFeed, bool samePath, bool sameVideo, double from, double to) {
+    return sameFeed && samePath && sameVideo && from >= 240 && std::abs(from-to) < 1;
+}
+
 // A preview can replace its image while the collection commits a new
 // size. Retry transient gaps, but never transfer a thumbnail across IDs.
 enum class Check { accept, retry, revert };

@@ -1722,10 +1722,12 @@ static void YTKACEReelLayout(UIView *receiver, SEL selector) {
     YTKACEConfigureReelView(receiver, NO);
 }
 
+extern "C" void YTKACEPrepareReelSpacing(UIView *overlay);
 static void YTKACEReelOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEInvokeShortsOriginal(receiver, selector);
     YTKACEConfigureReelView(receiver, YES);
     YTKACEConfigureReelProgress(receiver);
+    YTKACEPrepareReelSpacing(receiver);
 }
 
 static void YTKACEShortsControllerLayout(UIViewController *receiver,

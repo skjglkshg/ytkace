@@ -2,7 +2,7 @@
 
 
 
-static const NSUInteger YTKACEDownloadLogLimit = 512 * 1024;
+static const NSUInteger YTKACEDownloadLogLimit = 4 * 1024 * 1024;
 
 static NSURL *YTKACEDownloadLogURL(void) {
     static NSURL *cached = nil;
@@ -99,6 +99,20 @@ static BOOL YTKACELogFlushScheduled;
 static NSString *YTKACELastLogLine;
 static CFAbsoluteTime YTKACELastLogTime;
 static NSUInteger YTKACELogRepeats;
+// Only collapse identical high-frequency samples within one flush.
+// Keep resize, verification, errors and rotation events in sequence.
+static NSMutableDictionary<NSString *, NSNumber *> *sampleCounts;
+static BOOL RepeatedSample(NSString *tag, NSString *body) {
+    if (![tag isEqualToString:@"home-wide"] && ![tag isEqualToString:@"home-image"] &&
+        ![tag isEqualToString:@"thumb-layout"] && ![tag isEqualToString:@"home-first"] &&
+        ![tag isEqualToString:@"home-thumbnail"] && ![tag isEqualToString:@"thumb-rebind"] &&
+        ![tag isEqualToString:@"comment-gif"] && ![tag isEqualToString:@"oled-home"]) return NO;
+    if (!sampleCounts) sampleCounts = [NSMutableDictionary dictionary];
+    NSNumber *count = sampleCounts[body];
+    if (!count && sampleCounts.count >= 128) return NO;
+    sampleCounts[body] = @(count.unsignedIntegerValue+1);
+    return count != nil;
+}
 static const NSUInteger YTKACELogBufferLimit = 32 * 1024;
 
 static NSString *YTKACELogStamp(CFAbsoluteTime time) {
@@ -128,27 +142,41 @@ static void YTKACENoteLogRepeats(void) {
 static void YTKACEFlushLog(void) {
     YTKACELogFlushScheduled = NO;
     YTKACENoteLogRepeats();
+    NSUInteger duplicates = 0;
+    for (NSNumber *count in sampleCounts.allValues) duplicates += count.unsignedIntegerValue-1;
+    [sampleCounts removeAllObjects];
+    if (duplicates) YTKACEBufferLogLine([NSString stringWithFormat:@"%@ [log] coalesced %lu duplicate samples\n",
+        YTKACELogStamp(CFAbsoluteTimeGetCurrent()), (unsigned long)duplicates]);
     NSData *bytes = YTKACELogBuffer;
     if (bytes.length == 0) return;
     YTKACELogBuffer = nil;
     NSURL *URL = YTKACEDownloadLogURL();
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingToURL:URL error:nil];
     unsigned long long size = 0;
+    NSData *data = nil;
     if (handle == nil ||
         ![handle seekToEndReturningOffset:&size error:nil] ||
         ![handle writeData:bytes error:nil]) {
         [handle closeAndReturnError:nil];
-        NSMutableData *data = [([NSData dataWithContentsOfURL:URL] ?: NSData.data) mutableCopy];
-        [data appendData:bytes];
-        [data writeToURL:URL atomically:YES];
-        return;
+        NSMutableData *combined = [([NSData dataWithContentsOfURL:URL] ?: NSData.data) mutableCopy];
+        [combined appendData:bytes];
+        if (combined.length <= YTKACEDownloadLogLimit) {
+            [combined writeToURL:URL atomically:YES];
+            return;
+        }
+        data = combined;
+    } else {
+        [handle closeAndReturnError:nil];
+        if (size + bytes.length <= YTKACEDownloadLogLimit) return;
+        data = [NSData dataWithContentsOfURL:URL];
     }
-    [handle closeAndReturnError:nil];
-    if (size + bytes.length <= YTKACEDownloadLogLimit) return;
-    NSData *data = [NSData dataWithContentsOfURL:URL];
     NSUInteger keep = YTKACEDownloadLogLimit * 3 / 4;
     if (data.length > keep) {
-        [[data subdataWithRange:NSMakeRange(data.length - keep, keep)] writeToURL:URL atomically:YES];
+        // Start at a complete record, never in a UTF-8 continuation byte.
+        NSData *newline = [@"\n" dataUsingEncoding:NSUTF8StringEncoding];
+        NSRange split = [data rangeOfData:newline options:0 range:NSMakeRange(data.length-keep, keep)];
+        NSUInteger start = split.location == NSNotFound ? 0 : NSMaxRange(split);
+        [[data subdataWithRange:NSMakeRange(start, data.length-start)] writeToURL:URL atomically:YES];
     }
 }
 
@@ -158,6 +186,7 @@ static void YTKACEWriteLogLine(NSString *identifier, NSString *message) {
     dispatch_async(YTKACEDownloadLogQueue(), ^{
         NSString *body = [NSString stringWithFormat:@"[%@] %@",
                           identifier.length == 0 ? @"download" : identifier, message];
+        if (RepeatedSample(identifier, body)) return;
         if (YTKACELastLogLine != nil && [body isEqualToString:YTKACELastLogLine] &&
             time - YTKACELastLogTime < 1.0) {
             YTKACELogRepeats++;
@@ -194,6 +223,7 @@ void YTKACEClearDownloadLog(void) {
         YTKACELogBuffer = nil;
         YTKACELogRepeats = 0;
         YTKACELastLogLine = nil;
+        [sampleCounts removeAllObjects];
         [NSFileManager.defaultManager removeItemAtURL:YTKACEDownloadLogURL() error:nil];
     });
 }

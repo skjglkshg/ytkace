@@ -66,6 +66,17 @@ int main() {
     assert(!narrowArtwork(402,322,0,80,181,226));
     assert(!narrowArtwork(402,322,0,0,72,90));
     assert(!narrowArtwork(402,322,NAN,0,181,226));
+    // Recorded rows, including the two-line title and a second pass.
+    assert(trimmedRow(402,322,226.3,298)==314);
+    assert(trimmedRow(402,345,226.3,321)==337);
+    assert(trimmedRow(402,314,226.3,298)==314);
+    assert(trimmedRow(402,650,503,626)==650);
+    assert(canTransfer(true,true,true,402,402));
+    assert(!canTransfer(false,true,true,402,402));
+    assert(!canTransfer(true,false,true,402,402));
+    assert(!canTransfer(true,true,false,402,402));
+    assert(!canTransfer(true,true,true,402,390));
+    assert(!canTransfer(true,true,true,402,NAN));
     assert(trimPadding(402,322,226,298));
     assert(trimPadding(402,302,226.33,278.33));
     assert(!trimPadding(402,314,226,298));

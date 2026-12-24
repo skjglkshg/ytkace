@@ -25,6 +25,13 @@ int main() {
     assert(lift(776,776,776) == 0);
     assert(lift(792,740,792) == 0);
     assert(lift(792,776,NAN) == 0);
+    using shorts_backdrop::dockLift;
+    assert(dockLift(true,792,bottomEdge(402,874,34,792))==16);
+    assert(dockLift(true,791,776)==15);
+    assert(dockLift(false,792,776)==0);
+    assert(dockLift(true,776,776)==0);
+    assert(dockLift(true,792,740)==0);
+    assert(dockLift(true,NAN,776)==0);
     using shorts_backdrop::controlsLift;
     assert(controlsLift(true,792,776,776)==16);
     assert(controlsLift(true,791,776,775)==15);

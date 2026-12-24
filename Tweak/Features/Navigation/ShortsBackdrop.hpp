@@ -36,6 +36,12 @@ inline double lift(double raw, double edge, double line) {
     if (!(raw > edge && raw - edge <= 20 && line > edge && line <= raw + 1)) return 0;
     return line - edge;
 }
+// Predict the channel inset from the dock before a scrubber exists.
+// A swiping page's line is in motion and cannot be a layout anchor.
+inline double dockLift(bool dock, double raw, double aligned) {
+    double shift = raw - aligned;
+    return dock && aligned > 0 && shift >= 1 && shift <= 20 ? shift : 0;
+}
 // The channel dock is the only path that shortens the bottom controls.
 // Ignore a preloaded scrubber or a native line that failed to move.
 inline double controlsLift(bool dock, double raw, double edge, double measured) {
