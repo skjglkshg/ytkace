@@ -14,6 +14,17 @@ class ShortsBackdropTest(unittest.TestCase):
 using shorts_backdrop::height;
 int main() {
     using shorts_backdrop::tabSlot;
+    using shorts_backdrop::bottomEdge;
+    using shorts_backdrop::lift;
+    assert(bottomEdge(402,874,34,792) == 776);
+    assert(bottomEdge(402,874,34,776) == 776);
+    assert(lift(792,776,792) == 16);
+    assert(lift(792,776,776) == 0);
+    assert(lift(792,776,740) == 0);
+    assert(lift(792,776,874) == 0);
+    assert(lift(776,776,776) == 0);
+    assert(lift(792,740,792) == 0);
+    assert(lift(792,776,NAN) == 0);
     using shorts_backdrop::trackInset;
     using shorts_backdrop::stableEdge;
     assert(trackInset(791,740) == 0 && trackInset(792,741) == 0);

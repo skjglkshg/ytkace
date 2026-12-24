@@ -21,8 +21,15 @@ int main() {
     assert(work(298,false,true,true,false,true) == Work::wait);
     assert(reserve(.008,400,874,false));
     assert(reserve(.5,880,874,false));
-    assert(!reserve(.1,400,874,false));
-    assert(!reserve(.008,-200,874,false));
+    assert(reserve(.1,400,874,false));
+    assert(reserve(.057,864.7,874,false));
+    assert(reserve(.054,693.7,768,false));
+    assert(reserve(.001,-543.7,874,false));
+    assert(reserve(.001,-595.3,768,false));
+    assert(reserve(1.37,-595.3,768,false,true));
+    assert(!reserve(1.37,-595.3,768,true,true));
+    assert(!reserve(.5,400,874,false));
+    assert(!reserve(.008,-900,874,false));
     assert(!reserve(.008,400,874,true));
     assert(!reserve(.008,1800,874,false));
     assert(retryDelay(0)==0 && retryDelay(1)==16);

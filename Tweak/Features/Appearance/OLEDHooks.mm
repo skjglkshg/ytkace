@@ -218,7 +218,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
         [layer removeObserver:self forKeyPath:@"backgroundColor" context:&surfaceObserverKey];
         [layer removeObserver:self forKeyPath:@"sublayers" context:&surfaceObserverKey];
         [layer removeObserver:self forKeyPath:@"hidden" context:&surfaceObserverKey];
-        if (!self.watchStatus) [layer removeObserver:self forKeyPath:@"bounds" context:&surfaceObserverKey];
+        [layer removeObserver:self forKeyPath:@"bounds" context:&surfaceObserverKey];
         [_observed removeObject:layer];
     }
     for (CALayer *layer in layers) {
@@ -226,7 +226,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector);
         [layer addObserver:self forKeyPath:@"backgroundColor" options:0 context:&surfaceObserverKey];
         [layer addObserver:self forKeyPath:@"sublayers" options:0 context:&surfaceObserverKey];
         [layer addObserver:self forKeyPath:@"hidden" options:0 context:&surfaceObserverKey];
-        if (!self.watchStatus) [layer addObserver:self forKeyPath:@"bounds" options:(NSKeyValueObservingOptionOld | NSKeyValueObservingOptionNew) context:&surfaceObserverKey];
+        [layer addObserver:self forKeyPath:@"bounds" options:(NSKeyValueObservingOptionOld | NSKeyValueObservingOptionNew) context:&surfaceObserverKey];
         [_observed addObject:layer];
     }
 }
@@ -289,6 +289,9 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
         observer.watchStatus = YES;
         objc_setAssociatedObject(layerView, &surfaceObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    BOOL logStatus = YTKACEDebugLogsEnabled() && layerView.window != nil;
+    BOOL priorBlack = logStatus && statusBar.layer.backgroundColor &&
+        CGColorEqualToColor(statusBar.layer.backgroundColor, UIColor.blackColor.CGColor);
     observer.painting = YES;
     UIView *previous = observer.statusBar;
     [CATransaction begin];
@@ -324,6 +327,25 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
     observer.painting = NO;
     if (!black && OriginalWatchStatusBackground)
         ((void (*)(id, SEL))OriginalWatchStatusBackground)(layerView, selector);
+    if (logStatus) {
+        static char statusTraceKey;
+        BOOL actual = statusBar.layer.backgroundColor &&
+            CGColorEqualToColor(statusBar.layer.backgroundColor, UIColor.blackColor.CGColor);
+        UIView *player = YTKACEOLEDObject(YTKACEOLEDObject(layerView, NSSelectorFromString(@"watchViewController")),
+                                          NSSelectorFromString(@"watchView"));
+        NSInteger bits = (black ? 1 : 0) | (priorBlack ? 2 : 0) | (actual ? 4 : 0) |
+            (statusBar.window ? 8 : 0) | (statusBar.hidden ? 16 : 0) |
+            (YTKACEOLEDViewFlag(layerView, NSSelectorFromString(@"isExpanded")) ? 32 : 0) |
+            (YTKACEOLEDViewFlag(player, NSSelectorFromString(@"isFullscreen")) ? 64 : 0) |
+            (YTKACEOLEDLandscape(layerView) ? 128 : 0);
+        NSNumber *prior = objc_getAssociatedObject(layerView, &statusTraceKey);
+        if (!prior || prior.integerValue != bits || (black && previous != statusBar)) {
+            objc_setAssociatedObject(layerView, &statusTraceKey, @(bits), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEDebugLog(@"oled-watch", @"target=%d before=%d after=%d attached=%d hidden=%d expanded=%d fullscreen=%d landscape=%d frame=%@ alpha=%.2f",
+                black, priorBlack, actual, !!(bits&8), !!(bits&16), !!(bits&32), !!(bits&64),
+                !!(bits&128), NSStringFromCGRect(statusBar.frame), statusBar.alpha);
+        }
+    }
     objc_setAssociatedObject(layerView, &YTKACEBlackWatchStatusKey, black ? @YES : nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -331,6 +353,15 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
 static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
     YTKACETrackWatch(layerView);
+    static char lastLandscapeKey;
+    if (layerView.window && YTKACEOLEDActive(layerView.traitCollection)) {
+        BOOL landscape = layerView.window.bounds.size.width > layerView.window.bounds.size.height;
+        NSNumber *last = objc_getAssociatedObject(layerView, &lastLandscapeKey);
+        if (!last || last.boolValue != landscape) {
+            objc_setAssociatedObject(layerView, &lastLandscapeKey, @(landscape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (last && !landscape) YTKACERefreshWatchSurfaces();
+        }
+    }
     SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
     if (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey)) {
         YTKACEOLEDWatchStatusBackground(layerView, update);
@@ -370,6 +401,14 @@ static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
     }
     YTKACETrackWatch(watch);
     BOOL embedded = YTKACEOLEDEmbeddedWatch(watch);
+    // The watch layer can finish layout before the player clears fullscreen.
+    // Revisit the status surface only on transitions, never on every frame.
+    static char embeddedTransitionKey;
+    NSNumber *previousMode = objc_getAssociatedObject(watch, &embeddedTransitionKey);
+    if (!previousMode || previousMode.boolValue != embedded) {
+        objc_setAssociatedObject(watch, &embeddedTransitionKey, @(embedded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (embedded && watch.window) YTKACERefreshWatchSurfaces();
+    }
     if (YTKACEDebugLogsEnabled()) {
         static char watchStateKey;
         NSNumber *last = objc_getAssociatedObject(watch, &watchStateKey);

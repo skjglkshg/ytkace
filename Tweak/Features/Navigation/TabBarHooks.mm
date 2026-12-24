@@ -1,6 +1,7 @@
 #include "SubscriptionDot.hpp"
 #import "../../YTKACE.h"
 #include "ShortsBackdrop.hpp"
+#include <cmath>
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Localization.h"
 #import "../../Runtime/Preferences.h"
@@ -2346,7 +2347,7 @@ static CGFloat ShortsTrackEdge(UIView *track, UIWindow *window, CGFloat edge) {
     CGFloat width = window.bounds.size.width;
     if (!shorts_backdrop::validTrack(width, edge, rect.size.width, CGRectGetMaxY(rect))) return 0;
     // A scrubber can have a much taller touch target than its visible line.
-    if (rect.size.height > 6 && rect.size.height <= 80) {
+    if (rect.size.height > 6 && [track isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")]) {
         CGFloat line = 0;
         NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:track.layer];
         for (NSUInteger i = 0; i < layers.count; ++i) {
@@ -2366,11 +2367,34 @@ static CGFloat ShortsTrackEdge(UIView *track, UIWindow *window, CGFloat edge) {
     return CGRectGetMaxY(rect);
 }
 
+// Keep the gesture recognizers on their native view. Convert the offset
+// through its parent, including when YouTube applies a transition transform.
+static char scrubberPlacementKey;
+static BOOL aligningScrubber;
+static void RestoreShortsPlacement(UIView *track) {
+    NSValue *stored = objc_getAssociatedObject(track, &scrubberPlacementKey);
+    if (!stored) return;
+    objc_setAssociatedObject(track, &scrubberPlacementKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGRect placement = stored.CGRectValue;
+    if (CGPointEqualToPoint(track.center, placement.origin)) {
+        aligningScrubber = YES;
+        [UIView performWithoutAnimation:^{
+            track.center = CGPointMake(placement.size.width, placement.size.height);
+        }];
+        aligningScrubber = NO;
+    }
+}
+static void RestoreShortsPlacements(void) {
+    for (UIView *track in shortsTracks.allObjects) RestoreShortsPlacement(track);
+}
+
 static void YTKACEUpdateShortsFloor(UIView *bar) {
     UIWindow *window = bar.window;
     UIView *host = bar.superview;
+    if (aligningScrubber) return;
     UIView *floorView = shortsFloor;
     if (!window || !host || !YTKACEFeatureEnabled(YTKACEOLEDKey) || !YTKACEShortsOnScreen(bar)) {
+        RestoreShortsPlacements();
         [floorView removeFromSuperview];
         shortsFloor = nil;
         return;
@@ -2383,6 +2407,7 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
     CGFloat height = shorts_backdrop::height(screen.size.width, screen.size.height,
         top - CGRectGetMinY(screen), video.size.width, CGRectGetMaxY(video) - CGRectGetMinY(screen));
     if (height == 0) {
+        RestoreShortsPlacements();
         [floorView removeFromSuperview];
         shortsFloor = nil;
         return;
@@ -2405,28 +2430,54 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
     if (!moving || shortsStableEdge == 0) shortsStableEdge = edge;
     if (!moving) {
         CGFloat best = 0;
-        for (UIView *track in shortsTracks) {
+        for (UIView *track in shortsTracks.allObjects) {
             if (track.window != window || (YTKACEVisibleReelRoot.viewIfLoaded &&
                 ![track isDescendantOfView:YTKACEVisibleReelRoot.viewIfLoaded])) continue;
+            BOOL native = [track isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")];
+            if (native && rawEdge <= edge) RestoreShortsPlacement(track);
             CGFloat bottom = ShortsTrackEdge(track, window, rawEdge);
-            if (bottom && [track isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")] &&
-                !moving && rawEdge > edge && bottom > edge + 1 && bottom <= rawEdge + 1 &&
-                CGAffineTransformIsIdentity(track.transform) && track.bounds.size.height <= 80) {
-                // Move the touch target with its line only when it would be covered.
-                static BOOL lifting;
-                if (lifting) continue;
-                lifting = YES;
-                CGFloat shift = MIN(rawEdge - edge, bottom - edge);
-                [UIView performWithoutAnimation:^{
-                    track.center = CGPointMake(track.center.x, track.center.y - shift);
-                }];
-                lifting = NO;
-                YTKACEDebugLog(@"shorts-track", @"raw=%.1f edge=%.1f lift=%.1f", rawEdge, edge, shift);
-                bottom = edge;
+            // The fallback overlay spans the entire reel. Its own 3pt
+            // progress layer is aligned by YTKACEUpdateShortsProgress.
+            if (!native && bottom > edge && rawEdge > edge) bottom = edge;
+            CGFloat shift = shorts_backdrop::lift(rawEdge, edge, bottom);
+            if (native && shift && track.superview) {
+                CGPoint origin = track.center;
+                CGPoint target = [track.superview convertPoint:origin toView:window];
+                target.y -= shift;
+                CGPoint corrected = [track.superview convertPoint:target fromView:window];
+                NSValue *old = objc_getAssociatedObject(track, &scrubberPlacementKey);
+                CGRect previous = old ? old.CGRectValue : CGRectZero;
+                // Never accumulate translations if the native frame has not changed.
+                if ((!old || !CGPointEqualToPoint(origin, previous.origin)) &&
+                    std::isfinite(corrected.y) && std::isfinite(corrected.x) &&
+                    fabs(corrected.y-origin.y) <= 24 && fabs(corrected.x-origin.x) <= 1) {
+                    aligningScrubber = YES;
+                    [UIView performWithoutAnimation:^{ track.center = corrected; }];
+                    CGRect placement = CGRectMake(track.center.x, track.center.y, origin.x, origin.y);
+                    objc_setAssociatedObject(track, &scrubberPlacementKey, [NSValue valueWithCGRect:placement],
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    aligningScrubber = NO;
+                    CGFloat after = ShortsTrackEdge(track, window, rawEdge);
+                    BOOL clipped = NO;
+                    for (UIView *v = track.superview; v && v != window; v = v.superview) {
+                        if (!v.clipsToBounds) continue;
+                        CGRect bounds = [v convertRect:v.bounds toView:window];
+                        if (after < CGRectGetMinY(bounds) + 2 || after > CGRectGetMaxY(bounds) + 1) {
+                            clipped = YES;
+                            break;
+                        }
+                    }
+                    if (!after || clipped) RestoreShortsPlacement(track);
+                    else bottom = after;
+                    YTKACEDebugLog(@"shorts-track", @"raw=%.1f edge=%.1f lift=%.1f after=%.1f host=%.1f clipped=%d",
+                        rawEdge, edge, shift, after, track.bounds.size.height, clipped);
+                }
             }
             if (bottom && (!best || fabs(bottom-edge) < fabs(best-edge))) best = bottom;
         }
         CGFloat inset = edge == rawEdge ? shorts_backdrop::trackInset(edge, best) : 0;
+        // Leave an uncovered native line if UIKit rejected the placement.
+        if (shorts_backdrop::lift(rawEdge, edge, best)) inset = edge - best;
         if (YTKACEDebugLogsEnabled()) {
             static CGFloat prevRaw, prevEdge, prevTrack;
             if (rawEdge != prevRaw || edge != prevEdge || best != prevTrack) {
@@ -2766,6 +2817,7 @@ static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector,
         shortsStableEdge = 0;
         shortsLastMotion = 0;
         shortsFloorInset = 0;
+        RestoreShortsPlacements();
         [shortsTracks removeAllObjects];
         [shortsFloor removeFromSuperview];
         shortsFloor = nil;

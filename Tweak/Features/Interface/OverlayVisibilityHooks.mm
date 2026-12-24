@@ -1195,7 +1195,7 @@ static BOOL HomeMoving(UICollectionView *feed) {
 @property(nonatomic) NSUInteger imageChecks;
 @property(nonatomic) BOOL provisional;
 @property(nonatomic) BOOL prepared;
-@property(nonatomic) BOOL retriedID;
+@property(nonatomic) unsigned idChecks;
 @property(nonatomic, weak) UICollectionViewCell *cell;
 @property(nonatomic, weak) CALayer *outer;
 @property(nonatomic) BOOL attempted;
@@ -1249,13 +1249,14 @@ static BOOL HomeReserveResize(UICollectionView *feed, NSIndexPath *path, NSStrin
         objc_setAssociatedObject(feed, &homeAttempts, times, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CFTimeInterval now = CACurrentMediaTime();
-    if (times[slot] && now - times[slot].doubleValue < 4) return NO;
-    if (times.count >= 24) {
+    // Throttle a failed rebind, not a confirmed video returning from cache.
+    if (times[slot].doubleValue > now) return NO;
+    if (!times[slot] && times.count >= 24) {
         for (NSString *old in times.allKeys)
-            if (now - times[old].doubleValue >= 4) [times removeObjectForKey:old];
+            if (times[old].doubleValue <= now) [times removeObjectForKey:old];
         if (times.count >= 24) return NO;
     }
-    times[slot] = @(now);
+    times[slot] = @(now + (videoID.length ? .18 : 4.0));
     return YES;
 }
 
@@ -1616,7 +1617,7 @@ static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt) {
         }
         if (home_thumbnail::reserve(CACurrentMediaTime() - current.discovered,
                 current.cell.frame.origin.y - feed.bounds.origin.y, feed.bounds.size.height,
-                feed.hasUncommittedUpdates)) work = home_thumbnail::Work::resize;
+                feed.hasUncommittedUpdates, current.wideImage != nil)) work = home_thumbnail::Work::resize;
         if (feed.hasUncommittedUpdates) work = home_thumbnail::Work::wait;
         if (work == home_thumbnail::Work::wait) {
             // Back off while a visible card is busy. A subsequent layout
@@ -1691,10 +1692,10 @@ static NSString *HomeArtworkID(YTKACEHomeThumbState *state, CALayer *art) {
 static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     NSString *key = HomeArtworkID(state, art);
     if (!key) {
-        if (!state.retriedID) {
-            state.retriedID = YES;
+        if (state.idChecks < 7) {
+            state.idChecks += 1;
             state.attempted = NO;
-            ScheduleHomeResize(state, 8);
+            ScheduleHomeResize(state, state.idChecks);
         } else HomeReason(state.cell, @"wide-id-unavailable");
         return;
     }
@@ -1892,7 +1893,7 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     HomeLogImage(state, art, pixels, state.wideImage ? @"wide-ready" : @"before");
     BOOL early = home_thumbnail::reserve(CACurrentMediaTime() - state.discovered,
         state.cell.frame.origin.y - state.feed.bounds.origin.y, state.feed.bounds.size.height,
-        state.feed.hasUncommittedUpdates);
+        state.feed.hasUncommittedUpdates, state.wideImage != nil);
     // The card has already passed the Home, duration and template filters.
     // Start independent image I/O even if the first bitmap is still decoding.
     BOOL pendingImage = art && !pixels.width && [HomeThumbNode(art) isKindOfClass:NSClassFromString(@"ELMImageNode")];
@@ -1907,7 +1908,10 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     if (!home_thumbnail::landscapeSource(pixels.width, pixels.height)) {
         if (!pendingImage && pixels.width >= pixels.height) return;
         if (!state.wideImage && !state.wideTask) RequestHomeWide(state, art);
+        if (!state.wideID && state.idChecks == 1)
+            YTKACEDebugLog(@"home-first", @"waiting for ID section=%ld item=%ld search=%d", (long)now.section, (long)now.item, state.search);
         if (!state.wideImage && (!early || !state.wideTask)) return;
+        if (state.wideImage && !state.feed.hasUncommittedUpdates) early = YES;
         if (![state.wideID isEqualToString:HomeArtworkID(state, art)]) {
             HomeReason(state.cell, @"wide-rebound");
             return;
@@ -2359,7 +2363,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
                     [CATransaction commit];
                 }
             }
-            if (!state.attempted && !state.pending && !HomeMoving(state.feed)) ScheduleHomeResize(state, 0);
+            if (!state.attempted && !state.pending && (state.wideImage || !HomeMoving(state.feed))) ScheduleHomeResize(state, 0);
             return;
         }
     }

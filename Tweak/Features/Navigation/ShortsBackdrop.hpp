@@ -31,6 +31,11 @@ inline double bottomEdge(double width, double height, double safe, double raw) {
     double extra = height - raw - safe;
     return extra >= 47 && extra <= 65 ? height - safe - 64 : raw;
 }
+// Only correct a measured overlap within the native floating tab slot.
+inline double lift(double raw, double edge, double line) {
+    if (!(raw > edge && raw - edge <= 20 && line > edge && line <= raw + 1)) return 0;
+    return line - edge;
+}
 inline double trackInset(double edge, double track) {
     return track > 0 && edge >= track && edge - track <= 6 ? edge - track : 0;
 }

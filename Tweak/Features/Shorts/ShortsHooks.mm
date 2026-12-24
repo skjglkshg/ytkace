@@ -64,7 +64,8 @@ static void YTKACESetShortsHidden(UIView *view, BOOL hidden) {
 
 // Shorts header buttons we hid stay hidden: YouTube swaps Ask and Messages in
 // the same spot as you scroll, and shows the one it wants without a new layout.
-static char remixOwned;
+static void CheckPausedLens(UIView *source);
+static char remixOwned, lensOwned;
 static BOOL IsRemixButton(UIView *view);
 static IMP YTKACEOrigDisplayViewSetHidden;
 static const void *YTKACEShortsTopHiddenKey = &YTKACEShortsTopHiddenKey;
@@ -88,6 +89,11 @@ static void YTKACENodeViewLayout(UIView *self, SEL _cmd) {
 static void YTKACEDisplayViewSetHidden(UIView *self, SEL _cmd, BOOL hidden) {
     if (!hidden && objc_getAssociatedObject(self, YTKACEShortsTopHiddenKey) != nil) hidden = YES;
     if (!hidden && objc_getAssociatedObject(self, &remixOwned) && IsRemixButton(self)) hidden = YES;
+    if (!hidden && objc_getAssociatedObject(self, &lensOwned) &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LensHidden")) {
+        // Re-evaluate a transient reveal after a native pause layout.
+        CheckPausedLens(self);
+    }
     const BOOL shown = !hidden && self.hidden;
     ((void (*)(id, SEL, BOOL))YTKACEOrigDisplayViewSetHidden)(self, _cmd, hidden);
     // A header button appearing (Mute when a Short is paused): lay the row out again so
@@ -136,7 +142,6 @@ static void UpdateRemixTree(UIView *view) {
     for (UIView *child in view.subviews) UpdateRemixTree(child);
 }
 
-static void CheckPausedLens(UIView *source);
 
 static void ReelElementMove(UIView *view, SEL cmd) {
     ((void (*)(id, SEL))originalElementMove)(view, cmd);
@@ -1182,8 +1187,31 @@ static void YTKACELogShortsTopBar(UIView *bar) {
 // A paused Short can mount the Lens control outside the element renderer.
 // Track only the compact button. The surrounding pause surface must still
 // receive taps. Keep its original state for reuse and for switching off.
-static char lensOwned, lensPending, lensLastTrace;
+static char lensPending, lensLastTrace;
 static NSHashTable<UIView *> *lensButtons;
+static NSHashTable<UIView *> *lensRenderers;
+
+static BOOL LensRendererInRoot(UIView *root) {
+    for (UIView *renderer in lensRenderers.allObjects) {
+        if (renderer.window == root.window && [renderer isDescendantOfView:root]) return YES;
+    }
+    return NO;
+}
+
+// Match the wrapper as well as the painted layers so the invisible
+// control cannot continue intercepting taps. Do not hide the pause surface.
+static BOOL LensNeonStack(UIView *wrapper) {
+    if (![NSStringFromClass(wrapper.class) isEqualToString:@"_ASDisplayView"]) return NO;
+    for (UIView *neon in wrapper.subviews) {
+        if (![neon isKindOfClass:NSClassFromString(@"YTNeonView")] ||
+            !CGSizeEqualToSize(neon.bounds.size, wrapper.bounds.size)) continue;
+        for (UIView *metal in neon.subviews) {
+            if ([metal isKindOfClass:NSClassFromString(@"YTNeonMetalView")] &&
+                CGSizeEqualToSize(metal.bounds.size, neon.bounds.size)) return YES;
+        }
+    }
+    return NO;
+}
 
 static void SetLensButton(UIView *button, BOOL hide) {
     NSNumber *old = objc_getAssociatedObject(button, &lensOwned);
@@ -1240,6 +1268,8 @@ static void ScanPausedLens(UIView *root) {
     NSMutableSet<UIView *> *found = [NSMutableSet set];
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:root];
     NSUInteger candidates = 0;
+    BOOL renderer = LensRendererInRoot(root);
+    BOOL neonFound = NO;
     NSMutableString *shapes = YTKACEDebugLogsEnabled() ? [NSMutableString string] : nil;
     for (NSUInteger i = 0; i < views.count; ++i) {
         UIView *v = views[i];
@@ -1256,6 +1286,12 @@ static void ScanPausedLens(UIView *root) {
             y < root.bounds.size.height * .18 || y > root.bounds.size.height * .66) continue;
         ++candidates;
         BOOL marker = LensMarker(v);
+        if (!marker && renderer && paused_lens::neon(root.bounds.size.width, root.bounds.size.height,
+                x, y, frame.size.width, frame.size.height, LensNeonStack(v), renderer)) {
+            [found addObject:v];
+            neonFound = YES;
+            continue;
+        }
         if (shapes && shapes.length < 400 && (marker ||
             paused_lens::pill(root.bounds.size.width, root.bounds.size.height, x, y, frame.size.width, frame.size.height))) {
             [shapes appendFormat:@" %@:%.0fx%.0f@%.0f,%.0f marker=%d touch=%d", NSStringFromClass(v.class),
@@ -1278,9 +1314,9 @@ static void ScanPausedLens(UIView *root) {
     }
     for (UIView *v in found) SetLensButton(v, YES);
     if (YTKACEDebugLogsEnabled()) {
-        NSString *trace = [NSString stringWithFormat:@"root=%@ nodes=%lu candidates=%lu hidden=%lu button=%@",
+        NSString *trace = [NSString stringWithFormat:@"root=%@ nodes=%lu candidates=%lu hidden=%lu button=%@ renderer=%d neon=%d",
             NSStringFromClass(root.class), (unsigned long)views.count, (unsigned long)candidates,
-            (unsigned long)found.count, found.count ? NSStringFromClass(found.anyObject.class) : @"-"];
+            (unsigned long)found.count, found.count ? NSStringFromClass(found.anyObject.class) : @"-", renderer, neonFound];
         if (![trace isEqual:objc_getAssociatedObject(root, &lensLastTrace)]) {
             objc_setAssociatedObject(root, &lensLastTrace, trace, OBJC_ASSOCIATION_COPY_NONATOMIC);
             YTKACEDebugLog(@"shorts-lens", @"%@ shapes=%@", trace, shapes);
@@ -1430,8 +1466,18 @@ static BOOL YTKACEIsLensElement(UIView *receiver) {
 static void YTKACEApplyLensVisibility(UIView *receiver) {
     if (![receiver respondsToSelector:@selector(elementView)]) return;
     UIView *element = ((id (*)(id, SEL))objc_msgSend)(receiver, @selector(elementView));
-    if (![element isKindOfClass:UIView.class]) return;
+    if (![element isKindOfClass:UIView.class]) {
+        [lensRenderers removeObject:receiver];
+        return;
+    }
     BOOL hide = YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LensHidden") && YTKACEIsLensElement(receiver);
+    if (hide) {
+        if (!lensRenderers) lensRenderers = [NSHashTable weakObjectsHashTable];
+        [lensRenderers addObject:receiver];
+        CheckPausedLens(receiver);
+    } else if (lensRenderers.count) {
+        [lensRenderers removeObject:receiver];
+    }
     if (hide && objc_getAssociatedObject(element, &lensOwned)) SetLensButton(element, NO);
     if (hide && !element.hidden) YTKACEDebugLog(@"shorts-lens", @"renderer matched class=%@", NSStringFromClass(receiver.class));
     YTKACESetShortsHidden(element, hide);

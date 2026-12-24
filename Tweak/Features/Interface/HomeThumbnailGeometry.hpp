@@ -27,11 +27,11 @@ inline bool collectID(std::string_view bytes, std::string_view &result) {
     return true;
 }
 
-// Allow one early reservation below the viewport or as a card enters.
-// Never move a partially scrolled-off row or change sizes during a batch.
-inline bool reserve(double age, double top, double viewport, bool updating) {
-    return !updating && viewport > 0 && top >= -1 && top < 2 * viewport &&
-           ((age >= 0 && age <= .035) || top >= viewport - 2);
+// Texture may bind the video ID after the first layout. Include rows
+// returning through the upper edge, but never mutate a batch in flight.
+inline bool reserve(double age, double top, double viewport, bool updating, bool ready = false) {
+    return !updating && viewport > 0 && top > -viewport && top < 2 * viewport &&
+           age >= 0 && (age <= .35 || ready || top >= viewport - 2);
 }
 inline unsigned retryDelay(unsigned attempt) {
     return attempt == 0 ? 0 : attempt < 5 ? 16 : attempt < 12 ? 50 : 180;

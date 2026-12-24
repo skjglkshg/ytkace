@@ -114,6 +114,8 @@ static double LiveRangeAhead(NSArray<NSValue *> *ranges, double now) {
     NSMapTable<NSURLSessionTask *, NSNumber *> *mediaBytes;
     double lastMediaByte;
     unsigned droppedTasks;
+    double nextSummary;
+    unsigned readCount, passedCount, blockedCount, filteredCount;
     __weak id player;
     __weak id video;
     __weak AVPlayerItem *observedItem;
@@ -130,6 +132,8 @@ static double LiveRangeAhead(NSArray<NSValue *> *ranges, double now) {
 static YTKACELiveTrace *trace;
 static void LiveEvent(id owner, NSString *line) {
     if (!liveTraceID.load() || !NSThread.isMainThread || !trace || owner != trace->player) return;
+    if ([line hasPrefix:@"native recovery "])
+        YTKACEDebugLog(@"live", @"%u %@", trace->generation, line);
     [trace record:line];
 }
 
@@ -220,6 +224,10 @@ static void LiveEvent(id owner, NSString *line) {
     if (totalFiltered) [self record:[NSString stringWithFormat:
         @"filtered reads (app) ads=%u slots=%u placements=%u next=%u params=%u",
         counts[LiveAds], counts[LiveSlots], counts[LivePlacements], counts[LiveNext], counts[LiveParams]]];
+    readCount += reads;
+    passedCount += nativeReads;
+    blockedCount += blocks;
+    filteredCount += totalFiltered;
     if (now - lastActive > 15) { [self finish]; return; }
 
     id media = LiveObject(active, @"mediaPlayer");
@@ -347,6 +355,13 @@ static void LiveEvent(id owner, NSString *line) {
     droppedTasks = 0;
     // On this player state 4 also occurs when dismissing the mini player.
     // Do not report it as a stall without independent buffering evidence.
+    if (!nextSummary || now >= nextSummary) {
+        nextSummary = now + 30;
+        YTKACEDebugLog(@"live", @"%u +%.1fs nativeRecovery=%d fix=%ld ads=%d appReads=%u appLivePassed=%u appBlocked=%u appFiltered=%u buffering=%.0f ahead=%.2f stalls=%.0f",
+            generation, now-started, LiveUseNativeRecovery(pvc), (long)YTKACEPlaybackFixMode(),
+            YTKACEFeatureEnabled(YTKACENoAdsKey), readCount, passedCount, blockedCount,
+            filteredCount, buffering, ahead, stalls);
+    }
     bool waitingForData = buffering == 1 || stallNotice;
     bool stopped = paused == 1 || (paused < 0 && state == 4 && ![(UIViewController *)pvc viewIfLoaded].window);
     auto change = progress.sample(now, position, stopped && !waitingForData, waitingForData, sought);

@@ -14,6 +14,13 @@ int main() {
     using namespace paused_lens;
     assert(label("レンズ") && label("google レンズ") && label("lens"));
     assert(!label("レンズの紹介") && !label("検索") && !label("pause"));
+    assert(neon(402,792,201,328,82,32,true,true));
+    assert(neon(402,776,201,328,82,32,true,true));
+    assert(!neon(402,792,201,328,82,32,false,true));
+    assert(!neon(402,792,201,328,82,32,true,false));
+    assert(!neon(402,792,201,396,82,32,true,true));
+    assert(!neon(402,792,145,348,178,32,true,true));
+    assert(!neon(402,792,219,311,100,24,true,true));
     // Recorded vertical Short and a landscape layout.
     assert(pill(402, 776, 201, 320, 84, 32));
     assert(pill(874, 402, 437, 140, 96, 34));
