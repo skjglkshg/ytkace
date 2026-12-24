@@ -78,7 +78,16 @@ static UIInterfaceOrientationMask YTKACEWatchSupportedOrientations(id receiver, 
     return mask;
 }
 
+void YTKACEOLEDOrientationIntent(UIWindow *window, BOOL portrait, NSString *source);
+static void WatchOrientationIntent(UIViewController *receiver, BOOL portrait, NSString *source) {
+    if (!NSThread.isMainThread || YTKACEWatchHasLensOverlay(receiver)) return;
+    UIWindow *window = receiver.viewIfLoaded.window;
+    if (window) YTKACEOLEDOrientationIntent(window, portrait, source);
+}
+
 static void YTKACELegacyUpdateOrientations(id receiver, SEL selector, UIInterfaceOrientation orientation) {
+    if (orientation != UIInterfaceOrientationUnknown)
+        WatchOrientationIntent(receiver, UIInterfaceOrientationIsPortrait(orientation), @"orientation");
     if (UIInterfaceOrientationIsLandscape(orientation)) {
         UIInterfaceOrientation preferred = YTKACEPreferredFullscreenOrientation();
         if (preferred != UIInterfaceOrientationUnknown) orientation = preferred;
@@ -88,6 +97,9 @@ static void YTKACELegacyUpdateOrientations(id receiver, SEL selector, UIInterfac
 
 static void YTKACERequestFullscreenGeometry(id receiver, SEL selector, UIInterfaceOrientationMask mask,
                                            void (^errorHandler)(NSError *)) {
+    BOOL portrait = (mask & UIInterfaceOrientationMaskPortrait) != 0;
+    BOOL landscape = (mask & UIInterfaceOrientationMaskLandscape) != 0;
+    if (portrait != landscape) WatchOrientationIntent(receiver, portrait, @"geometry");
     ((void (*)(id, SEL, UIInterfaceOrientationMask, void (^)(NSError *)))OriginalRequestFullscreenGeometry)(
         receiver, selector, YTKACEConstrainFullscreenLandscape(mask), errorHandler);
 }

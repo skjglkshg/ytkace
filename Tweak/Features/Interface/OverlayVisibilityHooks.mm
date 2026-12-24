@@ -1128,7 +1128,7 @@ static BOOL LiveSurface(CALayer *part) {
 // An exact 4:5 range from Elements wins over all three style heights. Only
 // adjust nodes identified on the main thread, never inspect UIKit here.
 struct HomeSizeRange { CGSize min, max; };
-static char homeThumbSize;
+static char homeThumbSize, homePaddingSize, homePaddingOwner;
 static IMP originalHomeMeasure;
 
 extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maximum);
@@ -1148,7 +1148,22 @@ static id HomeMeasure(id node, SEL cmd, HomeSizeRange range, CGSize parent) {
             }
         }
     }
-    return ((id (*)(id, SEL, HomeSizeRange, CGSize))originalHomeMeasure)(node, cmd, range, parent);
+    auto measure = (id (*)(id, SEL, HomeSizeRange, CGSize))originalHomeMeasure;
+    id layout = measure(node, cmd, range, parent);
+    // The marker belongs to a measured Home video row, never to its image.
+    // Recheck the natural layout so rotation or text changes cannot crop it.
+    if (range.max.width >= 240 && layout) {
+        NSValue *marker = objc_getAssociatedObject(node, &homePaddingSize);
+        if (marker && [layout respondsToSelector:@selector(size)]) {
+            CGSize before = marker.CGSizeValue;
+            CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(layout, @selector(size));
+            if (home_thumbnail::sameCard(before.width, before.height, size.width, size.height)) {
+                range.min.height = range.max.height = before.height - 8;
+                layout = measure(node, cmd, range, parent);
+            }
+        }
+    }
+    return layout;
 }
 
 static void InstallHomeMeasure(void) {
@@ -1181,9 +1196,15 @@ static BOOL HomeMoving(UICollectionView *feed) {
     return feed.tracking || feed.dragging || feed.decelerating || feed.hasUncommittedUpdates;
 }
 
+@class YTKACEWideFlight;
 @interface YTKACEHomeThumbState : NSObject
 @property(nonatomic, weak) CALayer *media;
-@property(nonatomic, strong) NSURLSessionDataTask *wideTask;
+@property(nonatomic, weak) YTKACEWideFlight *wideTask;
+@property(nonatomic, weak) CALayer *timeText;
+@property(nonatomic, weak) CALayer *movedBadge;
+@property(nonatomic) CGPoint originalBadgePosition;
+@property(nonatomic) CGPoint appliedBadgePosition;
+@property(nonatomic) BOOL artworkOnly;
 @property(nonatomic, strong) UIImage *wideImage;
 @property(nonatomic, copy) NSString *wideID;
 @property(nonatomic, strong) CALayer *wideLayer;
@@ -1226,11 +1247,21 @@ static BOOL IsSearchResultsFeed(UICollectionView *feed) {
     return NO;
 }
 
-static BOOL HomeThumbFeed(UICollectionView *feed) {
+static NSString *const WideHomeKey = @"YTKACE.Preference.Feed.HomeWideThumbnails";
+static NSString *const WideSearchKey = @"YTKACE.Preference.Feed.SearchWideThumbnails";
+static NSHashTable<UICollectionView *> *wideFeeds;
+static BOOL HomeCardFeed(UICollectionView *feed) {
     UIWindow *window = feed.window;
     return window && window.bounds.size.height > window.bounds.size.width &&
            YTKACEMasterEnabled() &&
            (IsSearchResultsFeed(feed) || YTKACEIsHomeThumbnailFeed(feed));
+}
+
+static BOOL HomeThumbFeed(UICollectionView *feed) {
+    if (!HomeCardFeed(feed)) return NO;
+    if (!wideFeeds) wideFeeds = [NSHashTable weakObjectsHashTable];
+    if (![wideFeeds containsObject:feed]) [wideFeeds addObject:feed];
+    return YTKACEFeatureEnabled(IsSearchResultsFeed(feed) ? WideSearchKey : WideHomeKey);
 }
 
 static BOOL HomeMediaAttached(YTKACEHomeThumbState *state) {
@@ -1292,6 +1323,42 @@ static NSArray<NSString *> *HomeThumbKeys(void) {
     return keys;
 }
 
+@interface YTKACEWideFlight : NSObject
+@property(nonatomic, strong) NSURLSessionDataTask *task;
+@property(nonatomic, strong) NSHashTable<YTKACEHomeThumbState *> *listeners;
+@end
+@implementation YTKACEWideFlight
+@end
+
+// Main queue only. Allow the incoming cell to take over the in-flight request.
+static NSMutableDictionary<NSString *, YTKACEWideFlight *> *wideFlights;
+static NSCache<NSString *, UIImage *> *wideCache;
+static NSURLSession *wideSession;
+static void LeaveWideFlight(YTKACEHomeThumbState *state) {
+    YTKACEWideFlight *flight = state.wideTask;
+    if (!flight) return;
+    state.wideTask = nil;
+    [flight.listeners removeObject:state];
+    if (flight.listeners.count) return;
+    NSString *key = state.wideID;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (wideFlights[key] != flight || flight.listeners.allObjects.count) return;
+        [wideFlights removeObjectForKey:key];
+        [flight.task cancel];
+    });
+}
+
+static void ResetWideBadge(YTKACEHomeThumbState *state) {
+    CALayer *badge = state.movedBadge;
+    if (badge && CGPointEqualToPoint(badge.position, state.appliedBadgePosition)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        badge.position = state.originalBadgePosition;
+        [CATransaction commit];
+    }
+    state.movedBadge = nil;
+}
+
 static void RestoreHomeThumb(YTKACEHomeThumbState *state, BOOL rollback) {
     if (state.restored && rollback) return;
     // Release only our own reservation on reuse. A failed measurement
@@ -1305,8 +1372,9 @@ static void RestoreHomeThumb(YTKACEHomeThumbState *state, BOOL rollback) {
         }
     }
     state.restored = YES;
-    [state.wideTask cancel];
-    state.wideTask = nil;
+    state.verifying = NO;
+    LeaveWideFlight(state);
+    ResetWideBadge(state);
     [state.wideLayer removeFromSuperlayer];
     state.wideLayer = nil;
     state.wideImage = nil;
@@ -1520,6 +1588,8 @@ static void HomeLogImage(YTKACEHomeThumbState *state, CALayer *art, CGSize pixel
 // a background, or may already have been styled on an earlier layout pass.
 static void ScheduleHomeResize(YTKACEHomeThumbState *state, unsigned attempt);
 static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize);
+static void BindMeasuredWideCard(UICollectionViewCell *cell, UICollectionView *feed, CALayer *text);
+static void AlignWideBadge(YTKACEHomeThumbState *state);
 static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     if (!text || !NSThread.isMainThread) return;
     UICollectionViewCell *cell = nil;
@@ -1538,13 +1608,27 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
         if (media && fabs(size.width - media.bounds.size.width) <= 2 &&
             fabs(size.height - media.bounds.size.height) <= 2) outer = p;
     }
-    if (!cell || objc_getAssociatedObject(cell, &homeThumbState) ||
-        cell.bounds.size.width < 240 || cell.bounds.size.height <= cell.bounds.size.width) return;
+    if (!cell || cell.bounds.size.width < 240) return;
+    YTKACEHomeThumbState *existing = objc_getAssociatedObject(cell, &homeThumbState);
+    if (existing && !existing.restored) {
+        if (existing.timeText != text) {
+            ResetWideBadge(existing);
+            existing.timeText = text;
+        }
+        if (existing.wideLayer.superlayer && !existing.wideLayer.hidden) AlignWideBadge(existing);
+        return;
+    }
     UIView *parent = cell.superview;
     while (parent && ![parent isKindOfClass:UICollectionView.class]) parent = parent.superview;
     UICollectionView *feed = (UICollectionView *)parent;
     if (!feed.window || !YTKACEMasterEnabled()) return;
     if (!HomeThumbFeed(feed)) { HomeReason(cell, @"surface-or-orientation"); return; }
+    if (cell.bounds.size.height <= cell.bounds.size.width) {
+        if (DurationString(label) && !HomeThumbExcluded(textNode, text, cell.layer))
+            BindMeasuredWideCard(cell, feed, text);
+        return;
+    }
+    if (existing) return;
     // In some templates the time layer is a sibling of the image. Follow
     // only the leading, full-width wrappers above the metadata row.
     if (!media || cell.bounds.size.height - media.bounds.size.height < 28) {
@@ -1582,6 +1666,7 @@ static void FitHomeThumb(id textNode, CALayer *text, NSString *label) {
     // Track the actual artwork, not the transient duration label. YouTube
     // removes the label when it inserts its inline preview, even when muted.
     YTKACEHomeThumbState *state = [YTKACEHomeThumbState new];
+    state.timeText = text;
     state.discovered = CACurrentMediaTime();
     state.search = IsSearchResultsFeed(feed);
     state.media = media;
@@ -1706,90 +1791,116 @@ static NSString *HomeArtworkID(YTKACEHomeThumbState *state, CALayer *art) {
     return found;
 }
 
-// Fetch once per nearby portrait card. Revalidate the binding after
-// the network round trip, before permitting any measurement change.
+static BOOL RepairWideArtwork(YTKACEHomeThumbState *state);
+
+static void ReceiveHomeWide(YTKACEHomeThumbState *current, NSString *key, UIImage *image) {
+    current.wideTask = nil;
+    if (current.restored || ![key isEqualToString:current.wideID] ||
+        objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
+    if (!image || !HomeThumbFeed(current.feed) || current.search != IsSearchResultsFeed(current.feed)) {
+        HomeReason(current.cell, @"wide-unavailable");
+        RestoreHomeThumb(current, YES);
+        return;
+    }
+    current.wideImage = image;
+    current.prepared = YES;
+    if (current.artworkOnly) {
+        if (!RepairWideArtwork(current)) RestoreHomeThumb(current, NO);
+        return;
+    }
+    if (!current.provisional) {
+        current.attempted = NO;
+        ScheduleHomeResize(current, 0);
+        return;
+    }
+    BOOL bound = [current.path isEqual:[current.feed indexPathForCell:current.cell]] &&
+                 [key isEqualToString:HomeArtworkID(current, current.artwork)];
+    YTKACEDebugLog(@"home-first", @"swap row=%ld ms=%.1f bound=%d",
+        (long)current.path.section, (CACurrentMediaTime()-current.discovered)*1000, bound);
+    // A temporarily unbound cell must pass verification before we draw.
+    if (!bound) {
+        if (!current.verifying) RestoreHomeThumb(current, YES);
+        return;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    current.wideLayer.contents = (__bridge id)image.CGImage;
+    current.wideLayer.backgroundColor = NULL;
+    [CATransaction commit];
+    current.provisional = NO;
+}
+
+static void FetchWideTier(NSString *key, YTKACEWideFlight *flight, BOOL high) {
+    NSString *tier = high ? @"maxresdefault.jpg" : @"mqdefault.jpg";
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@", key, tier]];
+    __weak YTKACEWideFlight *weakFlight = flight;
+    flight.task = [wideSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+        UIImage *image = nil;
+        CGSize actual = CGSizeZero;
+        if (!error && status == 200 && data.length && data.length <= 2 * 1024 * 1024) {
+            UIImage *decoded = [UIImage imageWithData:data];
+            if (decoded.CGImage) actual = CGSizeMake(CGImageGetWidth(decoded.CGImage), CGImageGetHeight(decoded.CGImage));
+            if (home_thumbnail::usableDownload(actual.width, actual.height, high)) image = decoded;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            YTKACEWideFlight *live = weakFlight;
+            if (!live || wideFlights[key] != live) return;
+            NSArray *listeners = live.listeners.allObjects;
+            YTKACEDebugLog(@"home-wide", @"tier=%@ status=%ld error=%ld pixels=%.0fx%.0f accepted=%d subscribers=%lu",
+                tier, (long)status, (long)error.code, actual.width, actual.height, image != nil, (unsigned long)listeners.count);
+            if (!image && high && listeners.count) {
+                FetchWideTier(key, live, NO);
+                return;
+            }
+            [wideFlights removeObjectForKey:key];
+            if (image) [wideCache setObject:image forKey:key cost:(NSUInteger)(actual.width * actual.height * 4)];
+            for (YTKACEHomeThumbState *listener in listeners)
+                if (listener.wideTask == live) ReceiveHomeWide(listener, key, image);
+        });
+    }];
+    [flight.task resume];
+}
+
 static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
     NSString *key = HomeArtworkID(state, art);
     if (!key) {
-        if (state.idChecks < 7) {
+        if (!state.artworkOnly && state.idChecks < 7) {
             state.idChecks += 1;
             state.attempted = NO;
             ScheduleHomeResize(state, state.idChecks - 1);
         } else HomeReason(state.cell, @"wide-id-unavailable");
         return;
     }
-    static NSCache<NSString *, UIImage *> *cache;
-    static NSURLSession *session;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        cache = [NSCache new];
-        cache.countLimit = 20;
+        wideCache = [NSCache new];
+        wideCache.totalCostLimit = 48 * 1024 * 1024;
+        wideCache.countLimit = 36;
+        wideFlights = [NSMutableDictionary dictionary];
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         config.HTTPShouldSetCookies = NO;
-        config.HTTPMaximumConnectionsPerHost = 2;
-        config.timeoutIntervalForResource = 6;
-        session = [NSURLSession sessionWithConfiguration:config];
+        config.HTTPMaximumConnectionsPerHost = 3;
+        config.timeoutIntervalForResource = 5;
+        wideSession = [NSURLSession sessionWithConfiguration:config];
     });
     state.wideID = key;
-    state.wideImage = [cache objectForKey:key];
+    state.wideImage = [wideCache objectForKey:key];
     if (state.wideImage) {
         YTKACEDebugLog(@"home-wide", @"row=%ld cached", (long)state.path.section);
         state.prepared = YES;
         return;
     }
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg", key]];
-    __weak YTKACEHomeThumbState *weak = state;
-    YTKACEDebugLog(@"home-wide", @"row=%ld request", (long)state.path.section);
-    state.wideTask = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        UIImage *image = nil;
-        CGSize actual = CGSizeZero;
-        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
-        if (!error && [response isKindOfClass:NSHTTPURLResponse.class] &&
-            [(NSHTTPURLResponse *)response statusCode] == 200 && data.length && data.length <= 512 * 1024) {
-            UIImage *decoded = [UIImage imageWithData:data];
-            if (decoded.CGImage) actual = CGSizeMake(CGImageGetWidth(decoded.CGImage), CGImageGetHeight(decoded.CGImage));
-            if (decoded.CGImage && home_thumbnail::landscapeSource(CGImageGetWidth(decoded.CGImage),
-                CGImageGetHeight(decoded.CGImage))) image = decoded;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // A completed request remains useful when its original cell
-            // has left the screen. Only a matching live binding may draw it.
-            if (image) [cache setObject:image forKey:key];
-            YTKACEHomeThumbState *current = weak;
-            if (!current || current.restored ||
-                objc_getAssociatedObject(current.cell, &homeThumbState) != current) return;
-            current.wideTask = nil;
-            YTKACEDebugLog(@"home-wide", @"row=%ld status=%ld error=%ld pixels=%.0fx%.0f accepted=%d",
-                (long)current.path.section, (long)status, (long)error.code, actual.width, actual.height, image != nil);
-            if (!image) {
-                HomeReason(current.cell, @"wide-unavailable");
-                if (current.provisional) [UIView performWithoutAnimation:^{ RestoreHomeThumb(current, YES); }];
-                return;
-            }
-            current.wideImage = image;
-            current.prepared = YES;
-            if (current.provisional) {
-                // Before verification the placeholder is hidden. Let the
-                // verifier handle transient nil paths during the batch.
-                BOOL bound = current.verifying || (HomeThumbFeed(current.feed) &&
-                    [current.path isEqual:[current.feed indexPathForCell:current.cell]] &&
-                    [key isEqualToString:HomeArtworkID(current, current.artwork)]);
-                YTKACEDebugLog(@"home-first", @"swap row=%ld ms=%.1f bound=%d",
-                    (long)current.path.section, (CACurrentMediaTime()-current.discovered)*1000, bound);
-                if (!bound) { RestoreHomeThumb(current, YES); return; }
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                current.wideLayer.contents = (__bridge id)image.CGImage;
-                current.wideLayer.backgroundColor = NULL;
-                [CATransaction commit];
-                current.provisional = NO;
-                return;
-            }
-            current.attempted = NO;
-            ScheduleHomeResize(current, 0);
-        });
-    }];
-    [state.wideTask resume];
+    YTKACEWideFlight *flight = wideFlights[key];
+    if (!flight) {
+        flight = [YTKACEWideFlight new];
+        flight.listeners = [NSHashTable weakObjectsHashTable];
+        wideFlights[key] = flight;
+    }
+    [flight.listeners addObject:state];
+    state.wideTask = flight;
+    YTKACEDebugLog(@"home-wide", @"row=%ld %@", (long)state.path.section, flight.task ? @"joined" : @"request");
+    if (!flight.task) FetchWideTier(key, flight, YES);
 }
 
 static BOOL HomeLayerInCard(CALayer *layer, UICollectionViewCell *cell) {
@@ -1814,6 +1925,38 @@ static CALayer *HomeWideHost(YTKACEHomeThumbState *state, CALayer *art) {
     return nil;
 }
 
+// Only move a compact duration pill anchored to the narrowed image.
+// Keep it in its own hierarchy so native updates and touches still work.
+static void AlignWideBadge(YTKACEHomeThumbState *state) {
+    CALayer *text = state.timeText, *host = state.wideLayer.superlayer;
+    if (!host || !text || !HomeLayerInCard(text, state.cell) || !HomeLayerInCard(host, state.cell)) return;
+    CALayer *badge = text;
+    for (CALayer *p = text.superlayer; p && p != host; p = p.superlayer) {
+        CGSize size = p.bounds.size;
+        if (size.width > 132 || size.height > 40 || size.width < 12 || size.height < 8) break;
+        badge = p;
+    }
+    if (badge != state.movedBadge) ResetWideBadge(state);
+    CGRect rect = [badge convertRect:badge.bounds toLayer:host];
+    CGFloat right = CGRectGetMaxX(rect), bottom = CGRectGetMaxY(rect);
+    CGFloat width = host.bounds.size.width;
+    if (right < width * .28 || right > width * .77 || bottom < host.bounds.size.height - 36 ||
+        bottom > host.bounds.size.height + 2 || badge.bounds.size.width > 132) return;
+    for (CALayer *p = badge.superlayer; p && p != state.cell.layer; p = p.superlayer)
+        if (p.masksToBounds && p.bounds.size.width < width - 2) return;
+    CGPoint anchor = [badge.superlayer convertPoint:badge.position toLayer:host];
+    anchor.x += width - 8 - right;
+    CGPoint target = [host convertPoint:anchor toLayer:badge.superlayer];
+    if (!std::isfinite(target.x) || !std::isfinite(target.y)) return;
+    state.movedBadge = badge;
+    state.originalBadgePosition = badge.position;
+    state.appliedBadgePosition = target;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    badge.position = target;
+    [CATransaction commit];
+}
+
 static BOOL HomePlaceArtwork(YTKACEHomeThumbState *state, CALayer *art, CALayer *host) {
     CALayer *replacement = state.wideLayer;
     if (!replacement || !art || !host) return NO;
@@ -1828,9 +1971,93 @@ static BOOL HomePlaceArtwork(YTKACEHomeThumbState *state, CALayer *art, CALayer 
         else [host insertSublayer:replacement above:branch];
     }
     replacement.frame = host.bounds;
+    if (state.wideImage) {
+        replacement.contents = (__bridge id)state.wideImage.CGImage;
+        replacement.backgroundColor = NULL;
+        state.provisional = NO;
+    }
     replacement.hidden = NO;
+    AlignWideBadge(state);
     [CATransaction commit];
     return YES;
+}
+
+// A recycled Texture row may keep a 16:9 size while losing only its
+// replacement. Discover the original image even if it is left-aligned.
+static CALayer *NarrowWideImage(YTKACEHomeThumbState *state) {
+    UICollectionViewCell *cell = state.cell;
+    if (!cell || !cell.contentView) return nil;
+    NSMutableArray<CALayer *> *layers = [NSMutableArray arrayWithObject:cell.contentView.layer];
+    for (NSUInteger i = 0; i < layers.count; ++i) {
+        CALayer *layer = layers[i];
+        if (layer == state.wideLayer || layer.hidden || layer.opacity < .01) continue;
+        CGSize size = layer.bounds.size;
+        if (size.width < state.width * .30 || size.height < state.width * .45) continue;
+        if (size.width < state.width * .6) {
+            CGRect r = [layer convertRect:layer.bounds toLayer:cell.layer];
+            if (home_thumbnail::narrowArtwork(state.width, cell.bounds.size.height, r.origin.x, r.origin.y,
+                    r.size.width, r.size.height) && HomeWideHost(state, layer)) {
+                id node = HomeThumbNode(layer);
+                if ([node isKindOfClass:NSClassFromString(@"ELMImageNode")] ||
+                    [node isKindOfClass:NSClassFromString(@"ASImageNode")] ||
+                    [layer.delegate isKindOfClass:UIImageView.class]) return layer;
+            }
+        }
+        for (CALayer *child in layer.sublayers) {
+            if (layers.count >= 48) break;
+            if (child.bounds.size.height >= state.width * .45) [layers addObject:child];
+        }
+    }
+    return nil;
+}
+
+static BOOL RepairWideArtwork(YTKACEHomeThumbState *state) {
+    if (!state.wideImage || !state.wideID || state.restored || !HomeThumbFeed(state.feed) ||
+        state.search != IsSearchResultsFeed(state.feed) ||
+        ![state.path isEqual:[state.feed indexPathForCell:state.cell]]) return NO;
+    CALayer *art = state.artwork;
+    CALayer *host = HomeWideHost(state, art);
+    if (!host) {
+        art = NarrowWideImage(state);
+        host = HomeWideHost(state, art);
+    }
+    if (!host || ![state.wideID isEqualToString:HomeArtworkID(state, art)]) return NO;
+    if (!state.wideLayer) {
+        CALayer *layer = [CALayer layer];
+        layer.contentsGravity = kCAGravityResizeAspectFill;
+        layer.masksToBounds = YES;
+        state.wideLayer = layer;
+    }
+    if (!HomePlaceArtwork(state, art, host)) return NO;
+    state.media = host;
+    state.artwork = art;
+    YTKACEDebugLog(@"thumb-rebind", @"surface=%@ artwork restored item=%ld width=%.1f",
+        state.search ? @"search" : @"home", (long)state.path.item, host.bounds.size.width);
+    return YES;
+}
+
+static void BindMeasuredWideCard(UICollectionViewCell *cell, UICollectionView *feed, CALayer *text) {
+    CGFloat width = cell.bounds.size.width;
+    if (fabs(width - feed.bounds.size.width) > 8 || !cell.window) return;
+    NSIndexPath *path = [feed indexPathForCell:cell];
+    if (!path) return;
+    YTKACEHomeThumbState *state = [YTKACEHomeThumbState new];
+    state.discovered = CACurrentMediaTime();
+    state.width = width;
+    state.cell = cell;
+    state.path = path;
+    state.feed = feed;
+    state.timeText = text;
+    state.search = IsSearchResultsFeed(feed);
+    state.artworkOnly = state.attempted = YES;
+    CALayer *art = NarrowWideImage(state);
+    if (!art || !HomeNearby(state)) return;
+    state.artwork = art;
+    state.media = HomeWideHost(state, art);
+    RequestHomeWide(state, art);
+    if (!state.wideID) return;
+    objc_setAssociatedObject(cell, &homeThumbState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (state.wideImage && !RepairWideArtwork(state)) RestoreHomeThumb(state, NO);
 }
 
 static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGFloat oldRow, unsigned pass) {
@@ -1846,7 +2073,7 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
     if (same && !host) {
         // Reacquire a replaced image only from this cell.
         if (!HomeMediaAttached(state)) state.media = cell.contentView.layer;
-        CALayer *fresh = HomeImageLayer(state, &pixels);
+        CALayer *fresh = NarrowWideImage(state) ?: HomeImageLayer(state, &pixels);
         if (fresh && HomeWideHost(state, fresh) &&
             (state.wideID || home_thumbnail::landscapeSource(pixels.width, pixels.height))) {
             art = fresh;
@@ -1940,6 +2167,7 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
             return;
         }
     } else {
+        LeaveWideFlight(state);
         state.wideImage = nil;
         state.wideID = nil;
     }
@@ -2060,7 +2288,7 @@ static UIView *HomeFeedHit(UICollectionView *feed, SEL cmd, CGPoint point, UIEve
     UICollectionViewCell *cell = path ? [feed cellForItemAtIndexPath:path] : nil;
     if (!cell || cell.hidden || cell.alpha <= .01 || cell.bounds.size.width < 240) return hit;
     YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
-    BOOL portrait = state && state.feed == feed && HomeMediaAttached(state) &&
+    BOOL portrait = state && !state.restored && state.feed == feed && HomeMediaAttached(state) &&
         (!state.path || [path isEqual:state.path]);
     if ((!portrait && !YTKACEDebugLogsEnabled()) || !HomeThumbFeed(feed)) return hit;
     CGPoint local = [cell convertPoint:point fromView:feed];
@@ -2334,13 +2562,49 @@ static void RefreshBadgeNode(id node, CALayer *ancestor) {
         ApplyDuration(node, layer, raw);
 }
 
-// Sample geometry only. Never ask Texture to measure or force a layout.
+// Remove only measured whitespace. Reuse invalidates the association, even
+// if the ASCellNode is recycled separately from its collection view cell.
+static void ReleaseHomePadding(UICollectionViewCell *cell) {
+    NSHashTable *nodes = objc_getAssociatedObject(cell, &homePaddingOwner);
+    id node = nodes.anyObject;
+    if (!nodes) return;
+    objc_setAssociatedObject(cell, &homePaddingOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (node && objc_getAssociatedObject(node, &homePaddingOwner) == nodes) {
+        objc_setAssociatedObject(node, &homePaddingSize, nil, OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(node, &homePaddingOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SEL invalidate = NSSelectorFromString(@"invalidateCalculatedLayout");
+        if ([node respondsToSelector:invalidate]) ((void (*)(id, SEL))objc_msgSend)(node, invalidate);
+    }
+}
+
+static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, CGFloat bottom, CGFloat end) {
+    CGFloat width = cell.bounds.size.width, row = cell.bounds.size.height;
+    if (!originalHomeMeasure || !home_thumbnail::trimPadding(width, row, bottom, end) ||
+        feed.hasUncommittedUpdates || !YTKACEIsHomeThumbnailFeed(feed)) return;
+    id node = HomeImageField(cell, @"node") ?: HomeThumbNode(cell.contentView.layer);
+    Class cellClass = NSClassFromString(@"ASCellNode");
+    for (int i=0; node && i<12 && ![node isKindOfClass:cellClass]; ++i)
+        node = YTKACEElementsValue(node, @"supernode");
+    if (![node isKindOfClass:cellClass]) return;
+    NSValue *marker = objc_getAssociatedObject(node, &homePaddingSize);
+    if (marker && CGSizeEqualToSize(marker.CGSizeValue, cell.bounds.size)) return;
+    ReleaseHomePadding(cell);
+    NSHashTable *nodes = [NSHashTable weakObjectsHashTable];
+    [nodes addObject:node];
+    objc_setAssociatedObject(cell, &homePaddingOwner, nodes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(node, &homePaddingOwner, nodes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(node, &homePaddingSize, [NSValue valueWithCGSize:cell.bounds.size], OBJC_ASSOCIATION_RETAIN);
+    YTKACEDebugLog(@"feed-padding", @"home before=%.1f target=%.1f row=%.1f", row-end, row-end-8, row);
+    [UIView performWithoutAnimation:^{ HomeThumbRemeasure(node, feed); }];
+}
+
 // -1 means the relevant layer or next visible cell was unavailable.
 static char spacingTicket;
 static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path,
                              NSString *phase) {
-    if (!cell.window || !YTKACEDebugLogsEnabled() || ![path isEqual:[feed indexPathForCell:cell]] ||
-        !HomeThumbFeed(feed) || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8) return;
+    if (!cell.window || !feed || ![cell isDescendantOfView:feed] || ![path isEqual:[feed indexPathForCell:cell]] ||
+        !HomeCardFeed(feed) || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8) return;
+    BOOL trace = YTKACEDebugLogsEnabled();
     CGFloat width = cell.bounds.size.width, row = cell.bounds.size.height;
     if (row < width * .5 || row > width * 2.2) return;
     YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
@@ -2362,7 +2626,8 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
             bottom = MAX(bottom, CGRectGetMaxY(r));
     }
     if (bottom < 0) return;
-    NSMutableString *lines = [NSMutableString string];
+    NSMutableString *lines = trace ? [NSMutableString string] : nil;
+    BOOL hasText = NO;
     for (CALayer *layer in layers) {
         CGRect r = [layer convertRect:layer.bounds toLayer:cell.layer];
         if (r.origin.y < bottom - 2 || r.size.height < 3 || r.size.width < 3 ||
@@ -2374,11 +2639,15 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
         }
         BOOL label = [layer.delegate isKindOfClass:UILabel.class] ||
             [layer isKindOfClass:CATextLayer.class] || [HomeThumbNode(layer) respondsToSelector:@selector(attributedText)];
-        if (label && lines.length < 100) [lines appendFormat:@" %.1f+%.1f", r.origin.y-bottom, r.size.height];
+        if (label) hasText = YES;
+        if (label && trace && lines.length < 100) [lines appendFormat:@" %.1f+%.1f", r.origin.y-bottom, r.size.height];
         if (!label && (!layer.contents || layer.sublayers.count)) continue;
         metaTop = MIN(metaTop, r.origin.y);
         metaEnd = MAX(metaEnd, CGRectGetMaxY(r));
     }
+    if (hasText && !state.verifying && !IsSearchResultsFeed(feed))
+        TrimHomePadding(cell, feed, bottom, metaEnd);
+    if (!trace) return;
     CGFloat next = CGFLOAT_MAX;
     for (UICollectionViewCell *other in feed.visibleCells) {
         if (other != cell && other.frame.origin.y > cell.frame.origin.y &&
@@ -2416,18 +2685,25 @@ static void ScheduleCardSpacing(UICollectionViewCell *cell, UICollectionView *fe
 // Recheck only the already-linked labels, never traverse the entire feed.
 void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     static char rowHeightKey;
-    if (reuse) objc_setAssociatedObject(cell, &rowHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    else if (YTKACEDebugLogsEnabled() && cell.window && cell.bounds.size.width >= 240) {
+    if (reuse || !cell.window) {
+        objc_setAssociatedObject(cell, &rowHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!reuse) ReleaseHomePadding(cell);
+    } else if (cell.bounds.size.width >= 240) {
         NSNumber *old = objc_getAssociatedObject(cell, &rowHeightKey);
         CGFloat now = cell.bounds.size.height;
         if (!old || fabs(old.doubleValue - now) >= 2) {
             UIView *v = cell.superview;
             while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;
             UICollectionView *list = (UICollectionView *)v;
-            if (HomeThumbFeed(list)) {
+            if (HomeCardFeed(list)) {
                 NSIndexPath *path = [list indexPathForCell:cell];
-                ScheduleCardSpacing(cell, list, path);
-                if (old) YTKACEDebugLog(@"feed-resize", @"%@ row=%ld/%ld %.1f->%.1f y=%.1f moving=%d wide=%d",
+                if (old && objc_getAssociatedObject(cell, &homePaddingOwner) &&
+                    fabs(old.doubleValue - now - 8) <= 1) SettleResizedCell(cell, 8, @"feed-padding");
+                if (YTKACEDebugLogsEnabled() || (!IsSearchResultsFeed(list) && !objc_getAssociatedObject(cell, &homePaddingOwner) &&
+                    now >= home_thumbnail::height(cell.bounds.size.width) + 52 &&
+                    now <= home_thumbnail::height(cell.bounds.size.width) + 200))
+                    ScheduleCardSpacing(cell, list, path);
+                if (old && YTKACEDebugLogsEnabled()) YTKACEDebugLog(@"feed-resize", @"%@ row=%ld/%ld %.1f->%.1f y=%.1f moving=%d wide=%d",
                     IsSearchResultsFeed(list) ? @"search" : @"home", (long)path.section, (long)path.item,
                     old.doubleValue, now, cell.frame.origin.y-list.bounds.origin.y,
                     HomeMoving(list), objc_getAssociatedObject(cell, &homeThumbState)!=nil);
@@ -2436,6 +2712,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         }
     }
     if (reuse) {
+        ReleaseHomePadding(cell);
         objc_setAssociatedObject(cell, &spacingTicket, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(cell, &homeSample, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(cell, &homeLastReason, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2444,6 +2721,12 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     if (state) {
         NSIndexPath *path = reuse ? nil : [state.feed indexPathForCell:cell];
         BOOL moved = path && state.path && ![state.path isEqual:path];
+        if (!reuse && !moved && !state.restored && (!HomeThumbFeed(state.feed) ||
+            state.search != IsSearchResultsFeed(state.feed))) {
+            RestoreHomeThumb(state, YES);
+            objc_setAssociatedObject(cell, &homeThumbState, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
         if (!reuse && !moved && state.verifying) {
             if (path && state.originalRow > cell.bounds.size.height + 8) {
                 CGFloat gap = state.originalRow - cell.bounds.size.height;
@@ -2455,10 +2738,18 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
             }
             return;
         }
-        if (reuse || moved || !HomeMediaAttached(state) || !HomeThumbFeed(state.feed) || (state.path && !path)) {
+        if (!reuse && !moved && path && state.wideImage && state.wideLayer && !state.restored) {
+            CALayer *host = HomeWideHost(state, state.artwork);
+            if (!host || state.wideLayer.superlayer != host || state.wideLayer.hidden) {
+                if (RepairWideArtwork(state)) return;
+                RestoreHomeThumb(state, NO);
+                state = nil;
+            } else AlignWideBadge(state);
+        }
+        if (!state || reuse || moved || !HomeMediaAttached(state) || (state.path && !path)) {
             if (state.saved.count) YTKACEDebugLog(@"home-verify", @"release reuse=%d moved=%d path=%d attached=%d verifying=%d",
                 reuse, moved, path != nil, HomeMediaAttached(state), state.verifying);
-            RestoreHomeThumb(state, NO);
+            if (state) RestoreHomeThumb(state, NO);
         } else {
             CALayer *replacement = state.wideLayer;
             CALayer *art = replacement.superlayer;
@@ -2487,7 +2778,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     }
     UIWindow *homeWindow = cell.window ?: cell.superview.window;
     if (reuse || !homeWindow || cell.bounds.size.width < 240 ||
-        cell.bounds.size.height < cell.bounds.size.width || homeWindow.bounds.size.height <= homeWindow.bounds.size.width)
+        cell.bounds.size.height < cell.bounds.size.width * .60 || homeWindow.bounds.size.height <= homeWindow.bounds.size.width)
         return;
     NSHashTable *labels = objc_getAssociatedObject(cell.layer, &badgeNodes);
     if (!YTKACEMasterEnabled()) return;
@@ -2499,18 +2790,18 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         CALayer *next = nil;
         for (CALayer *child in parent.sublayers) {
             if (child.bounds.size.width >= cell.bounds.size.width * 0.85 &&
-                child.bounds.size.height >= cell.bounds.size.width) { next = child; break; }
+                child.bounds.size.height >= cell.bounds.size.width * .50) { next = child; break; }
         }
         parent = next;
     }
-    if (!labels.count && YTKACEDebugLogsEnabled()) HomeReason(cell, @"no-badge-yet");
+    if (!labels.count && YTKACEDebugLogsEnabled() && cell.bounds.size.height > cell.bounds.size.width) HomeReason(cell, @"no-badge-yet");
     for (id label in labels.allObjects) {
         RefreshBadgeNode(label, cell.layer);
         if (objc_getAssociatedObject(cell, &homeThumbState)) break;
     }
     // Some Home templates have no usable duration badge. Sample once after
     // layout, with no tap routing or resizing for these unclassified rows.
-    if (!YTKACEDebugLogsEnabled() || objc_getAssociatedObject(cell, &homeThumbState) ||
+    if (cell.bounds.size.height < cell.bounds.size.width || !YTKACEDebugLogsEnabled() || objc_getAssociatedObject(cell, &homeThumbState) ||
         objc_getAssociatedObject(cell, &homeSample)) return;
     UIView *parentView = cell.superview;
     while (parentView && ![parentView isKindOfClass:UICollectionView.class]) parentView = parentView.superview;
@@ -2565,6 +2856,28 @@ void YTKACEBadgeImageChanged(id node) {
     if (layer.bounds.size.width < 72 || layer.bounds.size.height < 40) {
         RefreshThumbnailIcon(node, layer);
         return;
+    }
+    // A search refresh can replace the artwork without changing the
+    // index path or laying out the cell. Revalidate on image delivery.
+    if (layer.bounds.size.height >= 110 && layer.bounds.size.width >= 90) {
+        for (CALayer *parent = layer; parent; parent = parent.superlayer) {
+            if ([parent.delegate isKindOfClass:UIScrollView.class]) break;
+            if (![parent.delegate isKindOfClass:UICollectionViewCell.class]) continue;
+            UICollectionViewCell *cell = (UICollectionViewCell *)parent.delegate;
+            YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
+            if (state.wideID && !state.restored && !state.verifying) {
+                NSString *key = HomeArtworkID(state, layer);
+                if (key && ![key isEqualToString:state.wideID]) {
+                    YTKACEDebugLog(@"thumb-rebind", @"image identity changed");
+                    RestoreHomeThumb(state, NO);
+                    [cell setNeedsLayout];
+                } else if (state.wideImage && (!HomeLayerInCard(state.artwork, cell) ||
+                          !state.wideLayer.superlayer)) {
+                    [cell setNeedsLayout];
+                }
+            }
+            break;
+        }
     }
     if (objc_getAssociatedObject(node, &badgeLinked)) {
         objc_setAssociatedObject(node, &badgeLinked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3614,6 +3927,23 @@ static id YTKACECreatePanelNavigation(id self, SEL _cmd, id command, id parent, 
 
 void YTKACEInstallOverlayVisibilityHooks(void) {
     InstallHomeMeasure();
+    [NSNotificationCenter.defaultCenter addObserverForName:YTKACEPreferencesDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSString *key = note.userInfo[@"key"];
+        BOOL search = [key isEqualToString:WideSearchKey];
+        if (!search && ![key isEqualToString:WideHomeKey]) return;
+        for (UICollectionView *feed in wideFeeds.allObjects) {
+            if (!feed.window || IsSearchResultsFeed(feed) != search) continue;
+            for (UICollectionViewCell *cell in feed.visibleCells) {
+                YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
+                if (state && state.search == search) {
+                    RestoreHomeThumb(state, YES);
+                    objc_setAssociatedObject(cell, &homeThumbState, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                [cell setNeedsLayout];
+            }
+        }
+    }];
     YTKACEInstallInstanceHook(@"YTAsyncCollectionView", @"hitTest:withEvent:", (IMP)HomeFeedHit, &originalHomeHit);
     YTKACEInstallInstanceHook(@"YTEngagementPanelViewControllerManager",
                               @"createNavigationControllerWithRootShowCommand:parentResponder:delegate:",

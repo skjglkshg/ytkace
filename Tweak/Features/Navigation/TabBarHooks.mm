@@ -2384,7 +2384,111 @@ static void RestoreShortsPlacement(UIView *track) {
         aligningScrubber = NO;
     }
 }
+// Keep the rail's existing transforms (including hidden-button compaction).
+// Move the actual interactive UIView, never just its drawing layer.
+static NSHashTable<UIView *> *liftedShortsControls;
+static char shortsControlPlacement;
+static void RestoreShortsControl(UIView *view) {
+    NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
+    if (!saved) return;
+    CGRect placement = saved.CGRectValue;
+    objc_setAssociatedObject(view, &shortsControlPlacement, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (CGPointEqualToPoint(view.center, placement.origin))
+        view.center = CGPointMake(placement.size.width, placement.size.height);
+}
+
+static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGFloat lift) {
+    if (!lift && !liftedShortsControls.count) return;
+    if (!liftedShortsControls) liftedShortsControls = [NSHashTable weakObjectsHashTable];
+    NSMutableSet<UIView *> *targets = [NSMutableSet set];
+    NSUInteger left = 0, right = 0;
+    if (lift && root.window == window) {
+        CGFloat width = window.bounds.size.width;
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+        for (NSUInteger i=0; i<queue.count; ++i) {
+            UIView *view = queue[i];
+            if (view.hidden || view.alpha < .01 || view == shortsReplacement ||
+                [view isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")] ||
+                [view isKindOfClass:NSClassFromString(@"YTPlayerView")]) continue;
+            CGRect frame = [view convertRect:view.bounds toView:window];
+            if (view != root && view.clipsToBounds &&
+                (CGRectGetMaxY(frame) < raw * .38 || frame.origin.y >= raw)) continue;
+            CGFloat w = frame.size.width, h = frame.size.height;
+            CGFloat x = CGRectGetMidX(frame), y = CGRectGetMidY(frame);
+            BOOL compact = h >= 16 && CGRectGetMaxY(frame) <= raw + 5;
+            BOOL metadata = compact && frame.origin.y >= raw * .60 && w >= width * .32 &&
+                frame.origin.x >= -2 && frame.origin.x < width * .24 && h <= raw * .38;
+            BOOL rail = compact && x > width * .78 && x < width && w >= 24 && w < width * .23 &&
+                frame.origin.y >= raw * .32 && h <= raw * .68;
+            if (metadata || rail) {
+                NSString *key = view.accessibilityIdentifier.lowercaseString;
+                BOOL action = [key hasPrefix:@"id.reel_"] || [key isEqualToString:@"ytkace shorts download"] ||
+                    [key isEqualToString:@"id.ytkace_dislike_button"];
+                BOOL info = [key containsString:@"shorts-video-title"] || [key containsString:@"reel_metadata"];
+                BOOL group = [view isKindOfClass:NSClassFromString(@"YTReelElementAsyncComponentView")] ||
+                             [view isKindOfClass:NSClassFromString(@"YTReelElementComponentView")] ||
+                             [view isKindOfClass:NSClassFromString(@"_ASDisplayView")];
+                BOOL nearBottom = CGRectGetMaxY(frame) >= raw - 148 - lift;
+                // Exclude pause controls, comments and other sheets outside the reel.
+                BOOL inside = NO;
+                for (UIView *p = view; p && p != root; p = p.superview) {
+                    if ([p isKindOfClass:NSClassFromString(@"YTReelContainerView")] ||
+                        [p isKindOfClass:NSClassFromString(@"YTReelWatchPlaybackOverlayView")]) {
+                        inside = YES;
+                        break;
+                    }
+                }
+                group = group && inside;
+                if ((metadata && (info || (group && nearBottom))) ||
+                    (rail && (action || (group && (h >= 90 || y >= raw * .45))))) {
+                    [targets addObject:view];
+                    if (rail) ++right; else ++left;
+                    continue; // Never offset children of a shifted parent.
+                }
+            }
+            for (UIView *child in view.subviews) {
+                if (queue.count >= 300) break;
+                [queue addObject:child];
+            }
+        }
+    }
+    aligningScrubber = YES;
+    [UIView performWithoutAnimation:^{
+        for (UIView *old in liftedShortsControls.allObjects) {
+            if ([targets containsObject:old]) continue;
+            RestoreShortsControl(old);
+            [liftedShortsControls removeObject:old];
+        }
+        for (UIView *view in targets) {
+            NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
+            CGRect prior = saved.CGRectValue;
+            CGPoint origin = view.center;
+            if (saved && CGPointEqualToPoint(prior.origin, origin))
+                origin = CGPointMake(prior.size.width, prior.size.height);
+            CGPoint point = [view.superview convertPoint:origin toView:window];
+            point.y -= lift;
+            CGPoint target = [view.superview convertPoint:point fromView:window];
+            if (!std::isfinite(target.y) || fabs(target.y-origin.y)>24 || fabs(target.x-origin.x)>1) continue;
+            if (saved && CGPointEqualToPoint(target, view.center)) continue;
+            view.center = target;
+            CGRect placement = CGRectMake(view.center.x, view.center.y, origin.x, origin.y);
+            objc_setAssociatedObject(view, &shortsControlPlacement, [NSValue valueWithCGRect:placement],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [liftedShortsControls addObject:view];
+        }
+    }];
+    aligningScrubber = NO;
+    static NSUInteger lastLeft, lastRight;
+    static CGFloat lastLift;
+    if (lift != lastLift || left != lastLeft || right != lastRight) {
+        YTKACEDebugLog(@"shorts-controls", @"lift=%.1f metadata=%lu rail=%lu moved=%lu",
+            lift, (unsigned long)left, (unsigned long)right, (unsigned long)liftedShortsControls.count);
+        lastLeft = left; lastRight = right; lastLift = lift;
+    }
+}
+
 static void RestoreShortsPlacements(void) {
+    AlignShortsControls(nil, nil, 0, 0);
     for (UIView *track in shortsTracks.allObjects) RestoreShortsPlacement(track);
 }
 
@@ -2475,6 +2579,10 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
             }
             if (bottom && (!best || fabs(bottom-edge) < fabs(best-edge))) best = bottom;
         }
+        UIView *reel = YTKACEVisibleReelRoot.viewIfLoaded;
+        BOOL dock = reel && shortsReplacement.window == window && !shortsReplacement.hidden &&
+                    [shortsReplacement isDescendantOfView:reel];
+        AlignShortsControls(reel, window, rawEdge, shorts_backdrop::controlsLift(dock, rawEdge, edge, best));
         CGFloat inset = edge == rawEdge ? shorts_backdrop::trackInset(edge, best) : 0;
         // Leave an uncovered native line if UIKit rejected the placement.
         if (shorts_backdrop::lift(rawEdge, edge, best)) inset = edge - best;

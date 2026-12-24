@@ -83,6 +83,8 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Player.DuoAvoidCameraHole": @NO,
         @"YTKACE.Preference.Player.AmbientDisabled": @NO,
         @"YTKACE.Preference.Feed.AISummariesHidden": @NO,
+        @"YTKACE.Preference.Feed.HomeWideThumbnails": @YES,
+        @"YTKACE.Preference.Feed.SearchWideThumbnails": @YES,
         @"YTKACE.Preference.Feed.WebSearchResultsHidden": @NO,
         @"YTKACE.Preference.Feed.HomeJoinPromosHidden": @NO,
         @"YTKACE.Preference.Gestures.SwipeToSeek": @NO,

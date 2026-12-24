@@ -60,6 +60,26 @@ inline bool landscapeSource(double pixelsWide, double pixelsHigh) {
            std::abs(pixelsHigh - height(pixelsWide)) <= pixelsWide * 0.015;
 }
 
+inline bool usableDownload(double width, double pixelsHigh, bool high) {
+    return landscapeSource(width, pixelsHigh) && width >= (high ? 640 : 320) && width <= 2560;
+}
+
+// Confirm that the image, unlike its outer frame, is still portrait.
+inline bool narrowArtwork(double width, double row, double x, double y, double w, double h) {
+    return width >= 240 && row >= height(width) + 28 && row <= height(width) + 200 &&
+        x >= -2 && x + w <= width + 2 && y >= -2 && y <= 24 &&
+        w >= width * .30 && w <= width * .58 && std::abs(h - height(width)) <= 3 && h > w;
+}
+
+inline bool sameCard(double width, double row, double newWidth, double newHeight) {
+    return width >= 240 && row >= height(width) + 52 &&
+        std::abs(width - newWidth) <= 1 && std::abs(row - newHeight) <= 1;
+}
+inline bool trimPadding(double width, double row, double bottom, double metaEnd) {
+    return width >= 240 && std::abs(bottom - height(width)) <= 3 &&
+           metaEnd >= bottom + 28 && row - bottom <= 200 && std::abs(row - metaEnd - 24) <= 1;
+}
+
 // A preview can replace its image while the collection commits a new
 // size. Retry transient gaps, but never transfer a thumbnail across IDs.
 enum class Check { accept, retry, revert };

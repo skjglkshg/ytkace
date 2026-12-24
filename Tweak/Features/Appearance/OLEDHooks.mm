@@ -92,7 +92,7 @@ static BOOL YTKACEOLEDLandscape(UIView *view) {
     return UIInterfaceOrientationIsLandscape(orientation);
 }
 
-static char portraitTransitionKey;
+static char portraitTransitionKey, watchLandscapeKey, watchFullscreenKey;
 static BOOL ReturningToPortrait(UIView *view) {
     return view.window && objc_getAssociatedObject(view.window, &portraitTransitionKey) &&
            YTKACEOLEDActive(view.traitCollection);
@@ -308,6 +308,9 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
         YTKACEWatchEffects(layerView, previous, NO);
     }
     observer.statusBar = statusBar;
+    // The status view can be transparent or detached while the fullscreen
+    // controller hands off to the embedded one. Paint behind the video too.
+    YTKACEApplyOLEDBackground(layerView, ReturningToPortrait(layerView), YES);
     YTKACEApplyOLEDBackground(statusBar, black, YES);
     YTKACEWatchEffects(layerView, statusBar, black);
     if (black) {
@@ -362,7 +365,11 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
 static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
     NSUInteger count = 0;
     for (UIView *view in watchSurfaces.allObjects) {
-        if (view.window != window || ![view isKindOfClass:NSClassFromString(@"YTWatchLayerView")]) continue;
+        if (![view isKindOfClass:NSClassFromString(@"YTWatchLayerView")]) continue;
+        if (view.window != window) {
+            if (!view.window) YTKACEApplyOLEDBackground(view, NO, YES);
+            continue;
+        }
         YTKACEOLEDWatchStatusBackground(view, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
         ++count;
     }
@@ -370,21 +377,35 @@ static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
         phase, objc_getAssociatedObject(window, &portraitTransitionKey) != nil, (unsigned long)count, NSStringFromCGSize(window.bounds.size));
 }
 
-void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
-                               id<UIViewControllerTransitionCoordinator> coordinator) {
-    if (size.height <= size.width) {
+static void WatchRotation(UIWindow *window, BOOL portrait, BOOL confirmedExit, NSString *source,
+                          id<UIViewControllerTransitionCoordinator> coordinator) {
+    if (!window || !NSThread.isMainThread) return;
+    if (!portrait) {
         if (objc_getAssociatedObject(window, &portraitTransitionKey)) {
             objc_setAssociatedObject(window, &portraitTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             RefreshRotationStatus(window, @"reverse");
         }
         return;
     }
-    if (!YTKACEOLEDActive(window.traitCollection) ||
-        (window.bounds.size.height >= window.bounds.size.width && !YTKACEOLEDLandscape(window))) return;
+    if (window.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPhone ||
+        !YTKACEOLEDActive(window.traitCollection)) return;
+    BOOL landscape = window.bounds.size.width > window.bounds.size.height || YTKACEOLEDLandscape(window);
+    if (!confirmedExit && !landscape && !ReturningToPortrait(window)) return;
+    if (!coordinator && ReturningToPortrait(window)) return;
+    YTKACEDebugLog(@"oled-rotation", @"trigger=%@ landscape=%d coordinator=%d", source, landscape, coordinator != nil);
     NSObject *token = [NSObject new];
     objc_setAssociatedObject(window, &portraitTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     RefreshRotationStatus(window, @"begin");
     __weak UIWindow *weakWindow = window;
+    // Reacquire newly attached watch layers after an internal player swap.
+    for (NSNumber *delay in @[@0, @80, @250, @500]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.intValue * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            UIWindow *current = weakWindow;
+            if (current && objc_getAssociatedObject(current, &portraitTransitionKey) == token)
+                RefreshRotationStatus(current, @"recheck");
+        });
+    }
     void (^finish)(NSString *) = ^(NSString *phase) {
         UIWindow *current = weakWindow;
         if (!current || objc_getAssociatedObject(current, &portraitTransitionKey) != token) return;
@@ -409,18 +430,40 @@ void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
                    dispatch_get_main_queue(), ^{ finish(@"timeout"); });
 }
 
+void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
+                               id<UIViewControllerTransitionCoordinator> coordinator) {
+    // UIKit can already report portrait bounds at callback time.
+    BOOL previousLandscape = [objc_getAssociatedObject(window, &watchLandscapeKey) boolValue];
+    WatchRotation(window, size.height > size.width, previousLandscape, @"resize", coordinator);
+}
+
+void YTKACEOLEDOrientationIntent(UIWindow *window, BOOL portrait, NSString *source) {
+    WatchRotation(window, portrait, [objc_getAssociatedObject(window, &watchFullscreenKey) boolValue], source, nil);
+}
+
+static void ObserveWatchGeometry(UIView *view, BOOL player) {
+    UIWindow *window = view.window;
+    if (!window || !YTKACEOLEDActive(view.traitCollection)) return;
+    BOOL landscape = window.bounds.size.width > window.bounds.size.height;
+    NSNumber *last = objc_getAssociatedObject(window, &watchLandscapeKey);
+    if (!last || last.boolValue != landscape) {
+        objc_setAssociatedObject(window, &watchLandscapeKey, @(landscape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (last) WatchRotation(window, !landscape, YES, @"window", nil);
+    }
+    if (!player) return;
+    BOOL fullscreen = YTKACEOLEDViewFlag(view, NSSelectorFromString(@"isFullscreen"));
+    NSNumber *previous = objc_getAssociatedObject(window, &watchFullscreenKey);
+    if (previous && previous.boolValue == fullscreen) return;
+    objc_setAssociatedObject(window, &watchFullscreenKey, @(fullscreen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YTKACEDebugLog(@"oled-rotation", @"fullscreen=%d landscape=%d", fullscreen, landscape);
+    if (previous.boolValue && !fullscreen)
+        WatchRotation(window, YES, YES, @"fullscreen-exit", nil);
+}
+
 static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
+    ObserveWatchGeometry(layerView, NO);
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
     YTKACETrackWatch(layerView);
-    static char lastLandscapeKey;
-    if (layerView.window && YTKACEOLEDActive(layerView.traitCollection)) {
-        BOOL landscape = layerView.window.bounds.size.width > layerView.window.bounds.size.height;
-        NSNumber *last = objc_getAssociatedObject(layerView, &lastLandscapeKey);
-        if (!last || last.boolValue != landscape) {
-            objc_setAssociatedObject(layerView, &lastLandscapeKey, @(landscape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (last && !landscape) YTKACERefreshWatchSurfaces();
-        }
-    }
     SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
     if (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey)) {
         YTKACEOLEDWatchStatusBackground(layerView, update);
@@ -453,6 +496,7 @@ static void YTKACEOLEDWatchNextBackground(UIView *watch, SEL selector) {
 }
 
 static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
+    ObserveWatchGeometry(watch, YES);
     ((void (*)(id, SEL))OriginalWatchLayout)(watch, selector);
     if (!YTKACEOLEDViewFlag(watch, NSSelectorFromString(@"isFullscreen"))) {
         UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));

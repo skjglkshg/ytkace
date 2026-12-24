@@ -1442,6 +1442,9 @@ This requires a YouTube restart to take effect.";
 "The volume button that shows when you pause a Short." = "The volume button that shows when you pause a Short.";
 "The ✦ button in the top bar." = "The ✦ button in the top bar.";
 
+"16:9 Thumbnails on Home" = "16:9 Thumbnails on Home";
+"16:9 Thumbnails in Search" = "16:9 Thumbnails in Search";
+"Show vertical videos with a wide thumbnail. Prefer high resolution when available." = "Show vertical videos with a wide thumbnail. Prefer high resolution when available.";
 "Hide Web Search Results" = "Hide Web Search Results";
 "Hide Google web result cards in YouTube search." = "Hide Google web result cards in YouTube search.";
 "Hide From YouTube Promotions" = "Hide From YouTube Promotions";

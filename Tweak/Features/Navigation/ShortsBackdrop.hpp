@@ -36,6 +36,13 @@ inline double lift(double raw, double edge, double line) {
     if (!(raw > edge && raw - edge <= 20 && line > edge && line <= raw + 1)) return 0;
     return line - edge;
 }
+// The channel dock is the only path that shortens the bottom controls.
+// Ignore a preloaded scrubber or a native line that failed to move.
+inline double controlsLift(bool dock, double raw, double edge, double measured) {
+    double shift = raw - edge;
+    return dock && shift >= 1 && shift <= 20 && measured >= edge - 3 &&
+           measured <= edge + 1 ? shift : 0;
+}
 inline double trackInset(double edge, double track) {
     return track > 0 && edge >= track && edge - track <= 6 ? edge - track : 0;
 }

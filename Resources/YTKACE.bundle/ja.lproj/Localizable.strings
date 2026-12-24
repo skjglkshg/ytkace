@@ -1425,6 +1425,9 @@ This requires a YouTube restart to take effect." = "✅ 再生の復帰機能は
 "The volume button that shows when you pause a Short." = "Shorts を一時停止すると表示される音量ボタン。";
 "The ✦ button in the top bar." = "トップバーの ✦ ボタン。";
 
+"16:9 Thumbnails on Home" = "ホームの縦動画サムネを16:9で表示";
+"16:9 Thumbnails in Search" = "検索結果の縦動画サムネを16:9で表示";
+"Show vertical videos with a wide thumbnail. Prefer high resolution when available." = "通常の縦動画を横長のサムネイルで表示します。取得できる場合は高画質版を使います。";
 "Hide Web Search Results" = "ウェブの検索結果を非表示";
 "Hide Google web result cards in YouTube search." = "YouTubeの検索結果に表示されるGoogleのウェブ検索カードを非表示にします。";
 "Hide From YouTube Promotions" = "「YouTube より」の案内を非表示";

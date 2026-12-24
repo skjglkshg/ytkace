@@ -25,6 +25,15 @@ int main() {
     assert(lift(776,776,776) == 0);
     assert(lift(792,740,792) == 0);
     assert(lift(792,776,NAN) == 0);
+    using shorts_backdrop::controlsLift;
+    assert(controlsLift(true,792,776,776)==16);
+    assert(controlsLift(true,791,776,775)==15);
+    assert(controlsLift(false,792,776,776)==0);
+    assert(controlsLift(true,792,776,792)==0);
+    assert(controlsLift(true,792,776,740)==0);
+    assert(controlsLift(true,776,776,776)==0);
+    assert(controlsLift(true,792,776,NAN)==0);
+    assert(controlsLift(true,792,740,740)==0);
     using shorts_backdrop::trackInset;
     using shorts_backdrop::stableEdge;
     assert(trackInset(791,740) == 0 && trackInset(792,741) == 0);
