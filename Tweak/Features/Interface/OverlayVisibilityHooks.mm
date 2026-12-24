@@ -1509,16 +1509,6 @@ static id HomeThumbNode(CALayer *layer) {
     return node;
 }
 
-static id ThumbnailCellNode(UICollectionViewCell *cell) {
-    id root = HomeImageField(cell, @"node") ?: HomeThumbNode(cell.contentView.layer);
-    Class cls = NSClassFromString(@"ASCellNode");
-    for (int i=0; root && i<12; ++i) {
-        if ([root isKindOfClass:cls]) return root;
-        root = YTKACEElementsValue(root, @"supernode");
-    }
-    return nil;
-}
-
 // Inspect only the visible card, once it stops moving. Keep the UIKit image
 // and the layer's rendered backing separate: Texture can crop the latter.
 static id HomeImageField(id object, NSString *name) {
@@ -1534,6 +1524,16 @@ static id HomeImageField(id object, NSString *name) {
         if (result[0] == '@') return ((id (*)(id, SEL))objc_msgSend)(object, selector);
         if (result[0] && strchr("sSiIlLqQfd", result[0])) return [object valueForKey:name];
     } @catch (__unused NSException *exception) {}
+    return nil;
+}
+
+static id ThumbnailCellNode(UICollectionViewCell *cell) {
+    id root = HomeImageField(cell, @"node") ?: HomeThumbNode(cell.contentView.layer);
+    Class cls = NSClassFromString(@"ASCellNode");
+    for (int i=0; root && i<12; ++i) {
+        if ([root isKindOfClass:cls]) return root;
+        root = YTKACEElementsValue(root, @"supernode");
+    }
     return nil;
 }
 
