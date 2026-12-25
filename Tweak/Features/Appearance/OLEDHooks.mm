@@ -1,4 +1,5 @@
 #import "../../YTKACE.h"
+#include "WatchInset.hpp"
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Preferences.h"
 #import "../Interface/NavigationVisibility.h"
@@ -285,6 +286,50 @@ static BOOL YTKACEOLEDEmbeddedStatus(UIView *layerView) {
         YTKACEOLEDEmbeddedWatch(watch);
 }
 
+static char rotationCoverKey, portraitInsetKey, watchInsetKey, watchReadyKey;
+
+// Keep a local backing above ambient/snapshot siblings. It follows the
+// expanded watch surface instead of covering the application window after
+// rotation. The window's actual status area is the only rectangle painted.
+static void PaintWatchInset(UIView *owner, UIView *status, BOOL black) {
+    UIWindow *window = owner.window;
+    CALayer *strip = objc_getAssociatedObject(owner, &watchInsetKey);
+    UIView *player = YTKACEOLEDObject(YTKACEOLEDObject(owner, NSSelectorFromString(@"watchViewController")),
+                                      NSSelectorFromString(@"watchView"));
+    CGSize size = window.bounds.size;
+    CGFloat inset = window.safeAreaInsets.top;
+    if (inset < 20 && window) inset = [objc_getAssociatedObject(window, &portraitInsetKey) doubleValue];
+    BOOL eligible = black && window && !owner.hidden && owner.alpha > .01 &&
+        window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
+        YTKACEOLEDActive(owner.traitCollection) && status.window == window &&
+        watch_inset::paint(true, YTKACEOLEDViewFlag(owner, NSSelectorFromString(@"isExpanded")),
+            YTKACEOLEDViewFlag(player, NSSelectorFromString(@"isFullscreen")),
+            size.width, size.height, inset, owner.bounds.size.width);
+    CGRect area = eligible ? [status convertRect:status.bounds toView:window] : CGRectZero;
+    if (!eligible || fabs(area.origin.y) > 2 || fabs(area.size.height-inset) > 2 ||
+        area.size.width < size.width - 1) {
+        if (strip) {
+            [strip removeFromSuperlayer];
+            objc_setAssociatedObject(owner, &watchInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEDebugLog(@"oled-inset", @"released");
+        }
+        return;
+    }
+    if (!strip) {
+        strip = [CALayer layer];
+        strip.zPosition = 1;
+        strip.backgroundColor = UIColor.blackColor.CGColor;
+        objc_setAssociatedObject(owner, &watchInsetKey, strip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGRect frame = [owner convertRect:CGRectMake(0, 0, size.width, inset) fromView:window];
+    if (strip.superlayer != owner.layer || !CGRectEqualToRect(frame,strip.frame)) {
+        strip.frame = frame;
+        if (strip.superlayer != owner.layer) [owner.layer addSublayer:strip];
+        YTKACEDebugLog(@"oled-inset", @"expanded=1 area=%@ local=%d", NSStringFromCGRect(area),
+                       strip.superlayer == owner.layer);
+    }
+}
+
 static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
     BOOL black = YTKACEOLEDEmbeddedStatus(layerView);
     UIView *statusBar = YTKACEOLEDObject(layerView, NSSelectorFromString(@"statusBarView"));
@@ -313,6 +358,7 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
     YTKACEApplyOLEDBackground(layerView, ReturningToPortrait(layerView), YES);
     YTKACEApplyOLEDBackground(statusBar, black, YES);
     YTKACEWatchEffects(layerView, statusBar, black);
+    PaintWatchInset(layerView, statusBar, black);
     if (black) {
         // A later ambient update can write to the CALayer without changing
         // the UIView's cached background or triggering layout.
@@ -362,7 +408,6 @@ static void YTKACEOLEDWatchStatusBackground(UIView *layerView, SEL selector) {
 
 // During rotation the player snapshot can be above the black statusBarView.
 // Cover only the portrait status inset, without creating a touch target.
-static char rotationCoverKey, portraitInsetKey;
 static void RotationCover(UIWindow *window, UIView *owner, NSString *phase) {
     if (!window) return;
     CALayer *cover = objc_getAssociatedObject(window, &rotationCoverKey);
@@ -408,8 +453,22 @@ static void RefreshRotationStatus(UIWindow *window, NSString *phase) {
             continue;
         }
         YTKACEOLEDWatchStatusBackground(view, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
-        if (!view.hidden && view.alpha > .01) owner = view;
+        if (!view.hidden && view.alpha > .01 &&
+            (!owner || objc_getAssociatedObject(view, &watchInsetKey))) owner = view;
         ++count;
+    }
+    id token = objc_getAssociatedObject(window, &portraitTransitionKey);
+    if (token && owner) {
+        UIView *player = YTKACEOLEDObject(YTKACEOLEDObject(owner, NSSelectorFromString(@"watchViewController")),
+                                          NSSelectorFromString(@"watchView"));
+        CALayer *strip = objc_getAssociatedObject(owner, &watchInsetKey);
+        BOOL ready = player && objc_getAssociatedObject(player, &watchReadyKey) == token;
+        if (watch_inset::handoff(ready, YTKACEOLEDEmbeddedWatch(player), strip.superlayer == owner.layer,
+                                 !YTKACEOLEDLandscape(owner))) {
+            objc_setAssociatedObject(window, &portraitTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YTKACEOLEDWatchStatusBackground(owner, NSSelectorFromString(@"updateStatusBarBackgroundColor"));
+            phase = @"embedded";
+        }
     }
     RotationCover(window, owner, phase);
     YTKACEDebugLog(@"oled-rotation", @"phase=%@ active=%d layers=%lu size=%@",
@@ -440,7 +499,7 @@ static void WatchRotation(UIWindow *window, BOOL portrait, BOOL confirmedExit, N
     RefreshRotationStatus(window, @"begin");
     __weak UIWindow *weakWindow = window;
     // Reacquire newly attached watch layers after an internal player swap.
-    for (NSNumber *delay in @[@0, @80, @250, @500]) {
+    for (NSNumber *delay in @[@0, @80, @250, @500, @1000, @2000, @3200]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.intValue * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
             UIWindow *current = weakWindow;
@@ -462,14 +521,15 @@ static void WatchRotation(UIWindow *window, BOOL portrait, BOOL confirmedExit, N
     } completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         if (context.isCancelled) finish(@"cancel");
         else {
-            // Fullscreen can clear after the UIKit rotation has completed.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{ finish(@"handoff"); });
+            UIWindow *current = weakWindow;
+            if (current && objc_getAssociatedObject(current, &portraitTransitionKey) == token)
+                RefreshRotationStatus(current, @"coordinator");
         }
     }];
-    // Covers a missing coordinator or a transition already in progress.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MAX(.4, coordinator.transitionDuration) + .85) * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ finish(@"timeout"); });
+    // This is only a leak guard for an interrupted dismissal. A healthy
+    // rotation releases the window cover in the embedded layout callback.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{ finish(@"abandoned"); });
 }
 
 void YTKACEOLEDWatchTransition(UIWindow *window, CGSize size,
@@ -501,14 +561,23 @@ static void ObserveWatchGeometry(UIView *view, BOOL player) {
     if (previous && previous.boolValue == fullscreen) return;
     objc_setAssociatedObject(window, &watchFullscreenKey, @(fullscreen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEDebugLog(@"oled-rotation", @"fullscreen=%d landscape=%d", fullscreen, landscape);
+    if (fullscreen && objc_getAssociatedObject(window, &portraitTransitionKey))
+        WatchRotation(window, NO, YES, @"fullscreen-enter", nil);
     if (previous.boolValue && !fullscreen)
         WatchRotation(window, YES, YES, @"fullscreen-exit", nil);
 }
 
 static void YTKACEOLEDWatchLayerLayout(UIView *layerView, SEL selector) {
     ObserveWatchGeometry(layerView, NO);
+    BOOL hadInset = objc_getAssociatedObject(layerView, &watchInsetKey) != nil;
     ((void (*)(id, SEL))OriginalWatchLayerLayout)(layerView, selector);
     YTKACETrackWatch(layerView);
+    // A user can minimize immediately while the old transition is still
+    // running. Do not leave a window-level cover over the feed.
+    if (hadInset && ReturningToPortrait(layerView) &&
+        !YTKACEOLEDViewFlag(layerView, NSSelectorFromString(@"isExpanded"))) {
+        WatchRotation(layerView.window, NO, YES, @"minimized", nil);
+    }
     SEL update = NSSelectorFromString(@"updateStatusBarBackgroundColor");
     if (YTKACEOLEDEmbeddedStatus(layerView) || objc_getAssociatedObject(layerView, &YTKACEBlackWatchStatusKey)) {
         YTKACEOLEDWatchStatusBackground(layerView, update);
@@ -549,6 +618,13 @@ static void YTKACEOLEDWatchLayout(UIView *watch, SEL selector) {
     }
     YTKACETrackWatch(watch);
     BOOL embedded = YTKACEOLEDEmbeddedWatch(watch);
+    UIWindow *window = watch.window;
+    id token = window ? objc_getAssociatedObject(window, &portraitTransitionKey) : nil;
+    if (token && embedded && !YTKACEOLEDLandscape(watch) &&
+        objc_getAssociatedObject(watch, &watchReadyKey) != token) {
+        objc_setAssociatedObject(watch, &watchReadyKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        RefreshRotationStatus(window, @"watch-layout");
+    }
     // The watch layer can finish layout before the player clears fullscreen.
     // Revisit the status surface only on transitions, never on every frame.
     static char embeddedTransitionKey;

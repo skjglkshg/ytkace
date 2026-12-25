@@ -3402,7 +3402,9 @@ static void YTKACEObserveFeed(UICollectionView *feed, BOOL reload) {
     }
 }
 
+extern "C" void YTKACEHomePlayerChanged(BOOL attached);
 void YTKACETraceMiniTransition(UIView *mini) {
+    YTKACEHomePlayerChanged(mini.window != nil);
     if (!YTKACEDebugLogsEnabled()) return;
     YTKACEDebugLog(@"feed-player", @"mini attached=%d", mini.window != nil);
     for (UICollectionView *feed in observedFeeds.allObjects) {

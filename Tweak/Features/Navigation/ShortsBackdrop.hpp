@@ -42,6 +42,18 @@ inline double dockLift(bool dock, double raw, double aligned) {
     double shift = raw - aligned;
     return dock && aligned > 0 && shift >= 1 && shift <= 20 ? shift : 0;
 }
+// The slot is laid out before the pager and the async title. During the
+// transition its window position is animated, so use local heights first.
+inline double controlBottom(double screen, double slot, double page, double pager) {
+    if (!(screen > 0 && slot >= 54 && slot <= 128 && slot < screen)) return 0;
+    const double dock = screen - slot;
+    if (page >= dock - 2 && page <= dock + 2) return page;
+    if (pager >= dock - 2 && pager <= dock + 2) return pager;
+    return dock;
+}
+inline double nativeY(double y, double placed, double original) {
+    return y == placed ? original : y;
+}
 // The channel dock is the only path that shortens the bottom controls.
 // Ignore a preloaded scrubber or a native line that failed to move.
 inline double controlsLift(bool dock, double raw, double edge, double measured) {

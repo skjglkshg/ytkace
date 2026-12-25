@@ -147,12 +147,15 @@ static void UpdateRemixTree(UIView *view) {
 }
 
 
+extern "C" void YTKACEPrepareReelSpacing(UIView *overlay);
+
 static void ReelElementMove(UIView *view, SEL cmd) {
     ((void (*)(id, SEL))originalElementMove)(view, cmd);
     if (view.window) {
         CheckPausedLens(view);
         UpdateRemixTree(view);
         ArrangeRail(RailHost(view));
+        YTKACEPrepareReelSpacing(view);
     }
 }
 
@@ -1547,6 +1550,7 @@ static void YTKACEElementUpdate(UIView *receiver, SEL selector, id renderer, id 
     objc_setAssociatedObject(receiver, YTKACELensElementAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEApplyLensVisibility(receiver);
     CheckPausedLens(receiver);
+    YTKACEPrepareReelSpacing(receiver);
 }
 
 static IMP OriginalAsyncElementUpdate;
@@ -1555,6 +1559,7 @@ static void YTKACEAsyncElementUpdate(UIView *receiver, SEL selector, id renderer
     objc_setAssociatedObject(receiver, YTKACELensElementAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEApplyLensVisibility(receiver);
     CheckPausedLens(receiver);
+    YTKACEPrepareReelSpacing(receiver);
 }
 
 static void YTKACEReelElementLayout(UIView *receiver, SEL selector) {
@@ -1564,6 +1569,7 @@ static void YTKACEReelElementLayout(UIView *receiver, SEL selector) {
     if (receiver.window) {
         UpdateRemixTree(receiver);
         ArrangeRail(RailHost(receiver));
+        YTKACEPrepareReelSpacing(receiver);
     }
     if (!YTKACEShortsNewFullscreenActive() || receiver.alpha <= 0.01 || receiver.window == nil) return;
     Class containerClass = NSClassFromString(@"YTReelContainerView");
@@ -1717,12 +1723,23 @@ static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
     }
 }
 
+// The container can lay out after the overlay on push. Synchronous and
+// asynchronous renderers also mount outside the overlay layout callback.
+static IMP originalPageLayout, originalSyncComponentLayout;
+static void ReelPageLayout(UIView *view, SEL cmd) {
+    ((void (*)(id, SEL))originalPageLayout)(view, cmd);
+    YTKACEPrepareReelSpacing(view);
+}
+static void ReelSyncComponentLayout(UIView *view, SEL cmd) {
+    ((void (*)(id, SEL))originalSyncComponentLayout)(view, cmd);
+    YTKACEPrepareReelSpacing(view);
+}
+
 static void YTKACEReelLayout(UIView *receiver, SEL selector) {
     YTKACEInvokeShortsOriginal(receiver, selector);
     YTKACEConfigureReelView(receiver, NO);
 }
 
-extern "C" void YTKACEPrepareReelSpacing(UIView *overlay);
 static void YTKACEReelOverlayLayout(UIView *receiver, SEL selector) {
     YTKACEInvokeShortsOriginal(receiver, selector);
     YTKACEConfigureReelView(receiver, YES);
@@ -1999,6 +2016,10 @@ void YTKACEInstallShortsHooks(void) {
     }
     YTKACEInstallInstanceHook(@"YTReelScrubberHostView", @"layoutSubviews",
                               (IMP)YTKACEShortsScrubberLayout, &OriginalShortsScrubberLayout);
+    YTKACEInstallInstanceHook(@"YTReelContainerView", @"layoutSubviews",
+                              (IMP)ReelPageLayout, &originalPageLayout);
+    YTKACEInstallInstanceHook(@"YTReelElementComponentView", @"layoutSubviews",
+                              (IMP)ReelSyncComponentLayout, &originalSyncComponentLayout);
     YTKACEInstallInstanceHook(@"YTReelElementAsyncComponentView", @"didMoveToWindow",
                               (IMP)ReelElementMove, &originalElementMove);
     YTKACEInstallInstanceHook(@"YTReelElementAsyncComponentView", @"layoutSubviews",

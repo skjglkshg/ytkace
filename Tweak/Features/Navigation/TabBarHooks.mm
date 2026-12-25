@@ -2407,7 +2407,9 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
         for (NSUInteger i=0; i<queue.count; ++i) {
             UIView *view = queue[i];
-            if (view.hidden || view.alpha < .01 || view == shortsReplacement ||
+            // An entering page may still be transparent. Its controls must
+            // already have their final centers when the fade starts.
+            if (view.hidden || view == shortsReplacement ||
                 [view isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")] ||
                 [view isKindOfClass:NSClassFromString(@"YTPlayerView")]) continue;
             CGRect frame = [view convertRect:view.bounds toView:window];
@@ -2423,6 +2425,9 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
                 }
                 if (page == YTKACEVisibleReelRoot.viewIfLoaded) break;
             }
+            NSValue *placed = objc_getAssociatedObject(view, &shortsControlPlacement);
+            if (placed && CGPointEqualToPoint(placed.CGRectValue.origin, view.center))
+                frame.origin.y += placed.CGRectValue.size.height - view.center.y;
             if (view != root && view.clipsToBounds && frame.size.height < raw*.85 &&
                 (CGRectGetMaxY(frame) < raw * .38 || frame.origin.y >= raw)) continue;
             CGFloat w = frame.size.width, h = frame.size.height;
@@ -2476,14 +2481,25 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
             NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
             CGRect prior = saved.CGRectValue;
             CGPoint origin = view.center;
-            if (saved && CGPointEqualToPoint(prior.origin, origin))
-                origin = CGPointMake(prior.size.width, prior.size.height);
+            if (saved && prior.origin.x == origin.x)
+                origin.y = shorts_backdrop::nativeY(origin.y, prior.origin.y, prior.size.height);
             CGPoint point = [view.superview convertPoint:origin toView:window];
             point.y -= lift;
             CGPoint target = [view.superview convertPoint:point fromView:window];
             if (!std::isfinite(target.y) || fabs(target.y-origin.y)>24 || fabs(target.x-origin.x)>1) continue;
             if (saved && CGPointEqualToPoint(target, view.center)) continue;
             view.center = target;
+            // UIView.performWithoutAnimation does not cancel a position
+            // animation already installed by the original layout.
+            CALayer *shown = view.layer.presentationLayer;
+            if (shown && fabs(shown.position.x-target.x) < 1 &&
+                fabs(shown.position.y-origin.y) < 2 && fabs(target.y-origin.y) >= 1) {
+                for (NSString *key in @[@"position", @"position.y"]) {
+                    CABasicAnimation *anim = (CABasicAnimation *)[view.layer animationForKey:key];
+                    if ([anim isKindOfClass:CABasicAnimation.class] && [anim.keyPath isEqualToString:key])
+                        [view.layer removeAnimationForKey:key];
+                }
+            }
             CGRect placement = CGRectMake(view.center.x, view.center.y, origin.x, origin.y);
             objc_setAssociatedObject(view, &shortsControlPlacement, [NSValue valueWithCGRect:placement],
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2503,22 +2519,28 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
 // Called synchronously at the end of native page layout, before Core
 // Animation commits the first frame. Do not move the track or tab bar here.
 extern "C" void YTKACEPrepareReelSpacing(UIView *overlay) {
+    if (!NSThread.isMainThread || aligningScrubber || !shortsReplacement) return;
     UIWindow *window = overlay.window;
     UIView *root = YTKACEVisibleReelRoot.viewIfLoaded;
-    if (!window || aligningScrubber || !root || shortsReplacement.window != window ||
-        shortsReplacement.hidden || ![shortsReplacement isDescendantOfView:root] ||
-        ![overlay isDescendantOfView:root] || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
-    UIView *page = overlay;
+    if (!window || !root || shortsReplacement.window != window || shortsReplacement.hidden ||
+        ![shortsReplacement isDescendantOfView:root] || ![overlay isDescendantOfView:root] ||
+        !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
+    UIView *page = nil;
     for (UIView *p = overlay; p && p != root; p = p.superview) {
+        if (p != overlay && objc_getAssociatedObject(p, &shortsControlPlacement)) return;
         if ([p isKindOfClass:NSClassFromString(@"YTReelContainerView")]) { page = p; break; }
     }
     CGSize size = window.bounds.size;
-    CGFloat raw = shortsPager.window == window && [shortsPager isDescendantOfView:root]
-        ? CGRectGetMaxY([shortsPager convertRect:shortsPager.bounds toView:window]) : page.bounds.size.height;
+    CGFloat pagerHeight = shortsPager.window == window && [shortsPager isDescendantOfView:root]
+        ? shortsPager.bounds.size.height : 0;
+    CGFloat raw = shorts_backdrop::controlBottom(size.height, shortsReplacement.bounds.size.height,
+                                               page.bounds.size.height, pagerHeight);
     CGFloat edge = shorts_backdrop::bottomEdge(size.width, size.height, window.safeAreaInsets.bottom, raw);
     CGFloat lift = shorts_backdrop::dockLift(true, raw, edge);
-    if (lift && page.bounds.size.width >= size.width*.85)
-        AlignShortsControls(page, window, raw, lift, YES);
+    if (!lift || size.width < 240) return;
+    // A component callback need only visit its own branch. A page or dock
+    // callback reconciles siblings and removes offsets from reused nodes.
+    AlignShortsControls(overlay, window, raw, lift, YES);
 }
 
 static void RestoreShortsPlacements(void) {
@@ -2567,12 +2589,23 @@ static void YTKACEUpdateShortsFloor(UIView *bar) {
     UIView *reel = YTKACEVisibleReelRoot.viewIfLoaded;
     BOOL dock = reel && shortsReplacement.window == window && !shortsReplacement.hidden &&
                 [shortsReplacement isDescendantOfView:reel];
+    // The pager can still be translating into the window when the dock is
+    // ready. Anchor both the track and the controls to its local height.
+    if (dock && !moving) {
+        CGFloat local = shorts_backdrop::controlBottom(screen.size.height, shortsReplacement.bounds.size.height,
+                                                      0, pager.bounds.size.height);
+        if (local && fabs(rawEdge - local) <= 2) {
+            rawEdge = local;
+            edge = shorts_backdrop::bottomEdge(screen.size.width, screen.size.height,
+                                               window.safeAreaInsets.bottom, rawEdge);
+        }
+    }
     CGFloat predicted = shorts_backdrop::dockLift(dock, rawEdge, edge);
     // Page layout handles new arrivals. Avoid rescanning the tree on every
     // scrubber refresh during the same gesture.
     if (moving && predicted && !liftedShortsControls.count)
         AlignShortsControls(reel, window, rawEdge, predicted);
-    edge = shorts_backdrop::stableEdge(edge, shortsStableEdge, moving);
+    if (!predicted) edge = shorts_backdrop::stableEdge(edge, shortsStableEdge, moving);
     if (!moving || shortsStableEdge == 0) shortsStableEdge = edge;
     if (!moving) {
         CGFloat best = 0;
@@ -2838,6 +2871,7 @@ static __weak UIViewController *leavingReel;
         }
     }];
     self.busy = NO;
+    if (first && bar) YTKACEPrepareReelSpacing(root);
     if (first || !bar) YTKACEDebugLog(@"shorts-tabs", @"native=%@ slot=%@ previous=%@ links=%lu boxInteractive=%d",
         NSStringFromClass(bar.class), NSStringFromCGRect(slot), NSStringFromClass(self.host.class),
         (unsigned long)self.links.count, box.userInteractionEnabled);

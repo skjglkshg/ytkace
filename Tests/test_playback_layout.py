@@ -8,12 +8,28 @@ import unittest
 class PlaybackLayout(unittest.TestCase):
     def test_motion_bar_and_badge(self):
         source = r"""
+#include "Tweak/Features/Appearance/WatchInset.hpp"
 #include "Tweak/Features/Interface/RowMotion.hpp"
 #include "Tweak/Features/Navigation/SubscriptionDot.hpp"
 #include "Tweak/Features/Navigation/ShortsBackdrop.hpp"
 #include <cassert>
 #include <cstring>
 int main() {
+    using watch_inset::paint;
+    using watch_inset::handoff;
+    assert(paint(true,true,false,402,874,62,402));
+    assert(!paint(true,false,false,402,874,62,402));
+    assert(!paint(true,true,true,402,874,62,402));
+    assert(!paint(true,true,false,874,402,62,874));
+    assert(!paint(true,true,false,402,874,0,402));
+    assert(!paint(true,true,false,402,874,62,160));
+    assert(!paint(false,true,false,402,874,62,402));
+    // The two observed returns reached portrait before the watch layout.
+    assert(!handoff(false,true,true,true));
+    assert(!handoff(true,true,false,true));
+    assert(!handoff(true,false,true,true));
+    assert(!handoff(true,true,true,false));
+    assert(handoff(true,true,true,true));
     using shorts_backdrop::bottomEdge;
     assert(bottomEdge(402,874,34,791)==776);
     assert(bottomEdge(402,874,34,792)==776);

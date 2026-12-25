@@ -36,6 +36,13 @@ inline bool reserve(double age, double top, double viewport, bool updating, bool
 inline unsigned retryDelay(unsigned attempt) {
     return attempt == 0 ? 0 : attempt < 5 ? 16 : attempt < 12 ? 50 : 180;
 }
+// Only a still-unpresented cell or a preloaded row below the viewport
+// can change height. A cell above the viewport also moves the reading
+// position, even though the cell itself is offscreen.
+inline bool searchCanSize(double top, double viewport, bool presented, bool updating) {
+    return !updating && std::isfinite(top) && std::isfinite(viewport) && viewport > 0 &&
+           top >= 0 && top < 2 * viewport && (!presented || top >= viewport);
+}
 // The old cell normally releases immediately. If the two overlap, cover
 // the 180 ms same-ID cooldown without spinning until the next scroll.
 inline unsigned rebindAttempt(unsigned tries, bool cached) {
@@ -83,9 +90,25 @@ inline bool trimPadding(double width, double row, double bottom, double metaEnd)
 inline double trimmedRow(double width, double row, double bottom, double metaEnd) {
     return trimPadding(width, row, bottom, metaEnd) ? row - 8 : row;
 }
+// Use the natural layout for the card itself. Only the list consumes
+// the shortened extent. A second measurement must not subtract twice.
+inline double listHeight(double width, double original, double currentWidth, double currentHeight) {
+    return sameCard(width, original, currentWidth, currentHeight) ? currentHeight - 8 : currentHeight;
+}
+inline bool safePadding(double natural, double current, double end, double thumb,
+                        double originalThumb, bool clipped) {
+    if (!(end > thumb && current - end >= 15 && !clipped)) return false;
+    return std::abs(natural - current - 8) > 1 || std::abs(thumb - originalThumb) < 2;
+}
 // Do not re-use a search measurement solely because the numeric index matches.
 inline bool canTransfer(bool sameFeed, bool samePath, bool sameVideo, double from, double to) {
     return sameFeed && samePath && sameVideo && from >= 240 && std::abs(from-to) < 1;
+}
+
+// Cells may be recreated while a player is open. A matching index alone
+// is never enough to copy an image into the returning card.
+inline bool canRestore(bool samePath, bool visible, std::string_view tapped, std::string_view current) {
+    return samePath && visible && validID(tapped) && tapped == current;
 }
 
 // A preview can replace its image while the collection commits a new

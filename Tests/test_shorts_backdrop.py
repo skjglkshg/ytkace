@@ -11,6 +11,7 @@ class ShortsBackdropTest(unittest.TestCase):
 #include "Tweak/Features/Navigation/ShortsBackdrop.hpp"
 #include <cassert>
 #include <cmath>
+#include <initializer_list>
 using shorts_backdrop::height;
 int main() {
     using shorts_backdrop::tabSlot;
@@ -32,6 +33,19 @@ int main() {
     assert(dockLift(true,776,776)==0);
     assert(dockLift(true,792,740)==0);
     assert(dockLift(true,NAN,776)==0);
+    using shorts_backdrop::controlBottom;
+    // The first layout has no scrubber and no page. The later 792pt
+    // page must align with the same initial line without a double lift.
+    for (double page : {0., 791., 792., 874.}) {
+        double raw = controlBottom(874,83,page,740);
+        assert(raw - dockLift(true,raw,bottomEdge(402,874,34,raw)) == 776);
+    }
+    assert(controlBottom(874,82,0,792)==792);
+    assert(controlBottom(874,0,792,792)==0);
+    assert(controlBottom(874,NAN,792,792)==0);
+    assert(shorts_backdrop::nativeY(704,704,720)-16 == 704);
+    assert(shorts_backdrop::nativeY(720,704,720)-16 == 704);
+    assert(shorts_backdrop::nativeY(680,704,720)-16 == 664);
     using shorts_backdrop::controlsLift;
     assert(controlsLift(true,792,776,776)==16);
     assert(controlsLift(true,791,776,775)==15);
