@@ -1,3 +1,4 @@
+#include "../../Runtime/LayoutWork.hpp"
 #include "SubscriptionDot.hpp"
 #import "../../YTKACE.h"
 #include "ShortsBackdrop.hpp"
@@ -3614,7 +3615,8 @@ static void YTKACESyncStencilSlices(UIView *copy) {
             if (item.superview == nil) continue;
             CALayer *shown = item.layer.presentationLayer ?: item.layer;
             CGRect frame = [item.superview convertRect:shown.frame toView:copy];
-            slice.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+            CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+            if (!CGPointEqualToPoint(slice.center, center)) slice.center = center;
         }
     }];
 }
@@ -3633,8 +3635,9 @@ static void YTKACESyncLensMask(UIView *lens) {
     CALayer *shown = lens.layer.presentationLayer ?: lens.layer;
     CGRect lensFrame = shown.frame;
     CGRect frame = [lens.superview convertRect:lensFrame toView:copy];
-    mask.frame = frame;
-    mask.layer.cornerRadius = CGRectGetHeight(frame) * 0.5;
+    if (!CGRectEqualToRect(mask.frame, frame)) mask.frame = frame;
+    CGFloat radius = CGRectGetHeight(frame) * 0.5;
+    if (mask.layer.cornerRadius != radius) mask.layer.cornerRadius = radius;
     UIView *items = objc_getAssociatedObject(lens, YTKACEPivotBarHoleAssociation);
     if (items == nil) return;
     CAShapeLayer *hole = [items.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)items.layer.mask : nil;
@@ -3644,6 +3647,14 @@ static void YTKACESyncLensMask(UIView *lens) {
         items.layer.mask = hole;
     }
     CGRect lensRect = CGRectInset([lens.superview convertRect:lensFrame toView:items], 4.0, 4.0);
+    // The tracker also ticks after the lens has stopped. Keep updating
+    // the independent stencil slices, but reuse a stationary cutout.
+    static char previousHoleRect;
+    NSValue *last = objc_getAssociatedObject(hole, &previousHoleRect);
+    if (last && hole.path && CGRectEqualToRect(hole.frame, items.bounds) &&
+        CGRectEqualToRect(last.CGRectValue, lensRect)) return;
+    objc_setAssociatedObject(hole, &previousHoleRect, [NSValue valueWithCGRect:lensRect],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIBezierPath *path = [UIBezierPath bezierPathWithRect:CGRectInset(items.bounds, -200.0, -200.0)];
     [path appendPath:[UIBezierPath bezierPathWithRoundedRect:lensRect cornerRadius:CGRectGetHeight(lensRect) * 0.5]];
     [CATransaction begin];
@@ -5449,8 +5460,10 @@ static void YTKACESetDefaultSelectedPivot(id receiver, SEL selector, id identifi
     }
 }
 
-static void YTKACEScheduleStartupTab(id controller) {
-    if (YTKACEStartupApplied) return;
+static void YTKACEScheduleStartupTab(id controller, unsigned attempt = 0) {
+    // Bound retries even if a renderer never supplies its first pivot.
+    // A later appearance can start again if no tab has been selected.
+    if (YTKACEStartupApplied || !controller || attempt >= 28) return;
     if (YTKACEWantedStartupPivot().length == 0 && YTKACEFirstVisiblePivot.length != 0) {
         YTKACEStartupApplied = YES;
         return;
@@ -5458,16 +5471,19 @@ static void YTKACEScheduleStartupTab(id controller) {
     static BOOL scheduled = NO;
     if (scheduled) return;
     scheduled = YES;
-    const double delay = YTKACEStartupNative ? 0.0 : 0.35;
+    const double delay = layout_work::startupDelay(YTKACEStartupNative, attempt);
+    __weak id weakController = controller;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         scheduled = NO;
+        id current = YTKACEPivotBarControllerRef ?: weakController;
+        if (!current || YTKACEStartupApplied) return;
         SEL pivotView = NSSelectorFromString(@"pivotBarView");
-        UIView *view = [controller respondsToSelector:pivotView]
-            ? ((id (*)(id, SEL))objc_msgSend)(controller, pivotView)
+        UIView *view = [current respondsToSelector:pivotView]
+            ? ((id (*)(id, SEL))objc_msgSend)(current, pivotView)
             : nil;
         YTKACEApplyStartupTab(view);
-        if (!YTKACEStartupApplied) YTKACEScheduleStartupTab(controller);
+        if (!YTKACEStartupApplied) YTKACEScheduleStartupTab(current, attempt + 1);
     });
 }
 

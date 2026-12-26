@@ -1,3 +1,4 @@
+#include "../../Runtime/LayoutWork.hpp"
 #import "../../YTKACE.h"
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Localization.h"
@@ -3150,13 +3151,13 @@ BOOL YTKACEIsLibraryThumbnail(CALayer *layer) {
 }
 
 // Bounded sampling of rendered content. No images, titles or URLs are saved.
-static int YTKACEFeedImages(CALayer *layer, int *budget) {
+static int YTKACEFeedImages(CALayer *layer, int *budget, BOOL firstOnly = NO) {
     if (*budget <= 0 || layer.hidden || layer.opacity < 0.05f) return 0;
     --*budget;
     int count = layer.contents && CGRectGetWidth(layer.bounds) >= 72 && CGRectGetHeight(layer.bounds) >= 40 ? 1 : 0;
     for (CALayer *child in layer.sublayers) {
-        if (*budget <= 0) break;
-        count += YTKACEFeedImages(child, budget);
+        if (*budget <= 0 || (firstOnly && count)) break;
+        count += YTKACEFeedImages(child, budget, firstOnly);
     }
     return count;
 }
@@ -3269,7 +3270,7 @@ static char feedContinuityKey, feedLookupKey;
             BOOL ready = NO;
             for (UICollectionViewCell *cell in cells) {
                 int budget = 36;
-                if (!cell.hidden && cell.alpha > 0.05 && YTKACEFeedImages(cell.layer, &budget)) {
+                if (!cell.hidden && cell.alpha > 0.05 && YTKACEFeedImages(cell.layer, &budget, YES)) {
                     ready = YES;
                     break;
                 }
@@ -3365,9 +3366,9 @@ static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
     BOOL first = !self.last;
     double dt = first ? 0 : (link.timestamp - self.last) * 1000.0;
     self.last = link.timestamp;
-    if (!first && dt <= 40 && !self.reused && self.layouts == self.scannedLayouts &&
-        !feed.tracking && !feed.dragging && !feed.decelerating &&
-        self.scannedOffset == feed.contentOffset.y && link.timestamp - self.lastScan < .032) return;
+    if (!layout_work::scanImages(first, dt, self.reused != 0, self.layouts != self.scannedLayouts,
+        feed.tracking || feed.dragging || feed.decelerating || self.scannedOffset != feed.contentOffset.y,
+        link.timestamp - self.lastScan)) return;
     self.lastScan = link.timestamp;
     self.scannedOffset = feed.contentOffset.y;
     NSArray *cells = feed.visibleCells;
@@ -3798,8 +3799,11 @@ static void YTKACEDisplayViewSetIdentifier(UIView *receiver,
     YTKACEUpdateRemixButton(receiver);
 }
 
-static BOOL YTKACEHideTopics(void) {
+static BOOL ReadTopicsHidden() {
     return YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.TopicsHidden");
+}
+static BOOL YTKACEHideTopics(void) {
+    return layout_work::settings<ReadTopicsHidden>();
 }
 
 // The header hooks fold away the bar under the top bar. With the Home and

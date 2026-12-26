@@ -1,4 +1,5 @@
 #import "Preferences.h"
+#include "LayoutWork.hpp"
 #import "Localization.h"
 #import "../Features/Downloads/SABRDownloader.h"
 
@@ -295,8 +296,13 @@ BOOL YTKACEFeatureEnabled(NSString *key) {
     return [YTKACEDefaults() boolForKey:key];
 }
 
+static BOOL ReadOLEDPreference() {
+    return YTKACEFeatureEnabled(YTKACEOLEDKey);
+}
+
 BOOL YTKACEOLEDActive(UITraitCollection *traits) {
-    if (!YTKACEFeatureEnabled(YTKACEOLEDKey)) {
+    // Cache only the switch. Effective appearance can differ by window.
+    if (!layout_work::settings<ReadOLEDPreference>()) {
         return NO;
     }
     UITraitCollection *current = traits;

@@ -1,3 +1,4 @@
+#include "../../Runtime/LayoutWork.hpp"
 #import "../../YTKACE.h"
 #import "../../Runtime/Hooking.h"
 #import "../../Runtime/Preferences.h"
@@ -49,10 +50,6 @@ static NSUInteger YTKACEProductHiddenCount = 0;
 
 static void YTKACESweepProductViews(UIView *root, BOOL hide);
 static void YTKACEApplyProductVisibility(UIView *root);
-
-static BOOL YTKACEOverlayPreference(NSString *key) {
-    return YTKACEFeatureEnabled(key);
-}
 
 static NSString *YTKACEOverlayToken(UIView *view) {
     return [[NSString stringWithFormat:@"%@ %@ %@",
@@ -177,8 +174,8 @@ static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
     return NO;
 }
 
-// Read settings once for this layout. Do not retain preferences or accessibility
-// strings across layouts, since YouTube can reuse a control for another action.
+// Only the preference values are reusable. Accessibility strings and
+// targets must be read again when YouTube rebinds its controls.
 struct YTKACEOverlayOptions {
     BOOL dimmingRemoved = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DimmingRemoved");
     BOOL quickActionsHidden = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.QuickActionsHidden");
@@ -198,55 +195,63 @@ struct YTKACEOverlayOptions {
     BOOL doubleTapDisabled = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.DoubleTapDisabled");
 };
 
+static YTKACEOverlayOptions ReadOverlayOptions() { return {}; }
+
 static BOOL YTKACEOverlayShouldHide(UIView *view, NSString *token,
                                       const YTKACEOverlayOptions &options) {
+    static NSArray<NSString *> *const quickActionsTokens = @[@"quickaction", @"quick_action", @"actionbar", @"action_bar"];
+    static NSArray<NSString *> *const continueWatchingTokens = @[@"continuewatching", @"continue_watching"];
+    static NSArray<NSString *> *const autoplayTokens = @[@"autoplay", @"autonav"];
+    static NSArray<NSString *> *const captionsTokens = @[@"caption", @"subtitle", @"closedcaption"];
+    static NSArray<NSString *> *const castTokens = @[@"cast", @"airplay", @"routebutton"];
+    static NSArray<NSString *> *const watermarkTokens = @[@"watermark", @"branding"];
+    static NSArray<NSString *> *const cardsTokens = @[@"infocard", @"info_card", @"cardsbutton"];
+    static NSArray<NSString *> *const endScreenTokens = @[@"endscreen", @"end_screen"];
+    static NSArray<NSString *> *const playPauseTokens = @[@"playpause", @"play_pause"];
+    static NSArray<NSString *> *const moreTokens = @[@"overflowbutton", @"settingsbutton", @"morebutton"];
     if (options.dimmingRemoved &&
         YTKACEIsDarkOverlayView(view)) {
         return YES;
     }
     if (options.quickActionsHidden &&
-        YTKACEOverlayTokenMatches(token, @[
-            @"quickaction", @"quick_action", @"actionbar", @"action_bar"
-        ])) {
+        YTKACEOverlayTokenMatches(token, quickActionsTokens)) {
         return YES;
     }
     if (options.continueWatchingDisabled &&
-        YTKACEOverlayTokenMatches(token, @[
-            @"continuewatching", @"continue_watching"
-        ])) {
+        YTKACEOverlayTokenMatches(token, continueWatchingTokens)) {
         return YES;
     }
     if (options.autoplayHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"autoplay", @"autonav"])) {
+        YTKACEOverlayTokenMatches(token, autoplayTokens)) {
         return YES;
     }
     if (options.captionsButtonHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"caption", @"subtitle", @"closedcaption"])) {
+        YTKACEOverlayTokenMatches(token, captionsTokens)) {
         return YES;
     }
     if (options.castHidden &&
-        (YTKACEOverlayTokenMatches(token, @[@"cast", @"airplay", @"routebutton"]) ||
+        (YTKACEOverlayTokenMatches(token, castTokens) ||
          YTKACEMatchesAncestorButton(view, @"playbackRouteButton"))) {
         return YES;
     }
     if (options.watermarkHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"watermark", @"branding"])) {
+        YTKACEOverlayTokenMatches(token, watermarkTokens)) {
         return YES;
     }
     if (options.infoCardsHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"infocard", @"info_card", @"cardsbutton"])) {
+        YTKACEOverlayTokenMatches(token, cardsTokens)) {
         return YES;
     }
     if (options.endScreenHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"endscreen", @"end_screen"])) {
+        YTKACEOverlayTokenMatches(token, endScreenTokens)) {
         return YES;
     }
     if (options.playPauseHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"playpause", @"play_pause"])) {
+        YTKACEOverlayTokenMatches(token, playPauseTokens)) {
         return YES;
     }
     if (options.moreButtonHidden &&
-        YTKACEOverlayTokenMatches(token, @[@"overflowbutton", @"settingsbutton", @"morebutton"])) {
+        YTKACEOverlayTokenMatches(token, moreTokens)) {
         return YES;
     }
     return NO;
@@ -737,10 +742,10 @@ static void YTKACEWatchSeekTap(UIView *overlay, BOOL enabled) {
 
 static void YTKACEApplyOverlayBehavior(UIView *view, NSString *token,
                                        const YTKACEOverlayOptions &options) {
-    BOOL force = (options.alwaysShowPlayPause && YTKACEOverlayTokenMatches(token, @[
-        @"playpause", @"play_pause", @"playbackbutton"
-    ])) || (options.alwaysShowControls && ([view isKindOfClass:UIControl.class] ||
-        YTKACEOverlayTokenMatches(token, @[@"control", @"button"])));
+    static NSArray<NSString *> *const transportTokens = @[@"playpause", @"play_pause", @"playbackbutton"];
+    static NSArray<NSString *> *const controlsTokens = @[@"control", @"button"];
+    BOOL force = (options.alwaysShowPlayPause && YTKACEOverlayTokenMatches(token, transportTokens)) || (options.alwaysShowControls && ([view isKindOfClass:UIControl.class] ||
+        YTKACEOverlayTokenMatches(token, controlsTokens)));
     YTKACESetOverlayForcedVisible(view, force);
 
     BOOL previousNext = YTKACEOverlayTokenMatches(
@@ -759,8 +764,8 @@ static void YTKACEApplyOverlayBehavior(UIView *view, NSString *token,
                                          @(controlView.enabled),
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            controlView.enabled = NO;
-            controlView.alpha = 0.35;
+            if (controlView.enabled) controlView.enabled = NO;
+            if (controlView.alpha != 0.35) controlView.alpha = 0.35;
         } else if (baseline != nil) {
             controlView.enabled = baseline.boolValue;
             controlView.alpha = 1.0;
@@ -790,11 +795,12 @@ static void YTKACEApplyOverlayBehavior(UIView *view, NSString *token,
                                      [NSValue valueWithCGAffineTransform:view.transform],
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        view.transform = CGAffineTransformScale(
+        CGAffineTransform scaled = CGAffineTransformScale(
             transform != nil ? transform.CGAffineTransformValue : view.transform,
             0.78,
             0.78
         );
+        if (!CGAffineTransformEqualToTransform(view.transform, scaled)) view.transform = scaled;
     } else if (transform != nil) {
         view.transform = transform.CGAffineTransformValue;
         objc_setAssociatedObject(view,
@@ -819,7 +825,7 @@ static void YTKACEApplyOverlayBehavior(UIView *view, NSString *token,
                                          @(recognizer.enabled),
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            recognizer.enabled = NO;
+            if (recognizer.enabled) recognizer.enabled = NO;
         } else if (baseline != nil) {
             recognizer.enabled = baseline.boolValue;
             objc_setAssociatedObject(recognizer,
@@ -839,34 +845,29 @@ static void YTKACEApplyOverlayTree(UIView *view, const YTKACEOverlayOptions &opt
     }
 }
 
-static void YTKACEApplyOverlaySelectors(id overlay) {
-    static NSDictionary<NSString *, NSString *> *const selectors = @{
-        @"autoplaySwitch": @"YTKACE.Preference.Overlay.AutoplayHidden",
-        @"autoplayButton": @"YTKACE.Preference.Overlay.AutoplayHidden",
-        @"captionsButton": @"YTKACE.Preference.Overlay.CaptionsButtonHidden",
-        @"closedCaptionsButton": @"YTKACE.Preference.Overlay.CaptionsButtonHidden",
-        @"castButton": @"YTKACE.Preference.Overlay.CastHidden",
-        @"playbackRouteButton": @"YTKACE.Preference.Overlay.CastHidden",
-        @"closedCaptionsOrSubtitlesButton": @"YTKACE.Preference.Overlay.CaptionsButtonHidden",
-        @"infoCardButton": @"YTKACE.Preference.Overlay.InfoCardsHidden",
-        @"watermarkView": @"YTKACE.Preference.Overlay.WatermarkHidden",
-        @"featuredChannelWatermarkImageView": @"YTKACE.Preference.Overlay.WatermarkHidden",
-        @"endscreenView": @"YTKACE.Preference.Overlay.EndScreenHidden",
-        @"creatorEndscreenView": @"YTKACE.Preference.Overlay.EndScreenHidden",
-        @"playPauseButton": @"YTKACE.Preference.Overlay.PlayPauseHidden",
-        @"overflowButton": @"YTKACE.Preference.Overlay.MoreButtonHidden",
-        @"settingsButton": @"YTKACE.Preference.Overlay.MoreButtonHidden"
+static void YTKACEApplyOverlaySelectors(id overlay, const YTKACEOverlayOptions &options) {
+    static const struct { SEL selector; BOOL YTKACEOverlayOptions::*hidden; } bindings[] = {
+        { NSSelectorFromString(@"autoplaySwitch"), &YTKACEOverlayOptions::autoplayHidden },
+        { NSSelectorFromString(@"autoplayButton"), &YTKACEOverlayOptions::autoplayHidden },
+        { NSSelectorFromString(@"captionsButton"), &YTKACEOverlayOptions::captionsButtonHidden },
+        { NSSelectorFromString(@"closedCaptionsButton"), &YTKACEOverlayOptions::captionsButtonHidden },
+        { NSSelectorFromString(@"castButton"), &YTKACEOverlayOptions::castHidden },
+        { NSSelectorFromString(@"playbackRouteButton"), &YTKACEOverlayOptions::castHidden },
+        { NSSelectorFromString(@"closedCaptionsOrSubtitlesButton"), &YTKACEOverlayOptions::captionsButtonHidden },
+        { NSSelectorFromString(@"infoCardButton"), &YTKACEOverlayOptions::infoCardsHidden },
+        { NSSelectorFromString(@"watermarkView"), &YTKACEOverlayOptions::watermarkHidden },
+        { NSSelectorFromString(@"featuredChannelWatermarkImageView"), &YTKACEOverlayOptions::watermarkHidden },
+        { NSSelectorFromString(@"endscreenView"), &YTKACEOverlayOptions::endScreenHidden },
+        { NSSelectorFromString(@"creatorEndscreenView"), &YTKACEOverlayOptions::endScreenHidden },
+        { NSSelectorFromString(@"playPauseButton"), &YTKACEOverlayOptions::playPauseHidden },
+        { NSSelectorFromString(@"overflowButton"), &YTKACEOverlayOptions::moreButtonHidden },
+        { NSSelectorFromString(@"settingsButton"), &YTKACEOverlayOptions::moreButtonHidden },
     };
-    for (NSString *name in selectors) {
-        SEL selector = NSSelectorFromString(name);
-        if (![overlay respondsToSelector:selector]) {
-            continue;
-        }
+    for (const auto &binding : bindings) {
+        SEL selector = binding.selector;
+        if (![overlay respondsToSelector:selector]) continue;
         id value = ((id (*)(id, SEL))objc_msgSend)(overlay, selector);
-        if ([value isKindOfClass:UIView.class]) {
-            YTKACESetOverlayHidden(value,
-                                   YTKACEFeatureEnabled(selectors[name]));
-        }
+        if ([value isKindOfClass:UIView.class]) YTKACESetOverlayHidden(value, (options.*binding.hidden));
     }
 }
 
@@ -1301,6 +1302,11 @@ static BOOL IsSearchResultsFeed(UICollectionView *feed) {
 
 static NSString *const WideHomeKey = @"YTKACE.Preference.Feed.HomeWideThumbnails";
 static NSString *const WideSearchKey = @"YTKACE.Preference.Feed.SearchWideThumbnails";
+struct CardSettings { BOOL home, search, compact, shorten; };
+static CardSettings ReadCardSettings() {
+    return {YTKACEFeatureEnabled(WideHomeKey), YTKACEFeatureEnabled(WideSearchKey),
+            YTKACEFeatureEnabled(CompactHomeKey), YTKACEFeatureEnabled(ShortenHomeKey)};
+}
 static NSHashTable<UICollectionView *> *wideFeeds;
 // Resolve a feed only once per operation. Do not persist its surface
 // across reparenting, rotation, or a new search.
@@ -1318,7 +1324,8 @@ static BOOL HomeThumbFeed(UICollectionView *feed, BOOL *isSearch = nullptr) {
     if (isSearch) *isSearch = search;
     if (!wideFeeds) wideFeeds = [NSHashTable weakObjectsHashTable];
     if (![wideFeeds containsObject:feed]) [wideFeeds addObject:feed];
-    return YTKACEFeatureEnabled(search ? WideSearchKey : WideHomeKey);
+    const auto flags = layout_work::settings<ReadCardSettings>();
+    return search ? flags.search : flags.home;
 }
 
 static BOOL SameThumbnailFeed(YTKACEHomeThumbState *state) {
@@ -2006,6 +2013,11 @@ static void RequestHomeWide(YTKACEHomeThumbState *state, CALayer *art) {
         wideCache = [NSCache new];
         wideCache.totalCostLimit = 48 * 1024 * 1024;
         wideCache.countLimit = 36;
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                // Visible rows keep their image. Never cancel a shared in-flight request.
+                [wideCache removeAllObjects];
+            }];
         wideFlights = [NSMutableDictionary dictionary];
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         config.HTTPShouldSetCookies = NO;
@@ -2252,7 +2264,7 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
     if (same && geometry) {
         CGFloat gap = oldRow - cell.bounds.size.height;
         unsigned removed = SettleResizedCell(cell, gap, @"thumb-layout",
-            !state.search && YTKACEFeatureEnabled(CompactHomeKey));
+            !state.search && layout_work::settings<ReadCardSettings>().compact);
         YTKACEDebugLog(@"thumb-layout", @"surface=%@ row=%ld pass=%u gap=%.1f rendered=%.1f removed=%u",
             state.search ? @"search" : @"home", (long)path.section, pass, gap,
             cell.layer.presentationLayer.bounds.size.height, removed);
@@ -2271,7 +2283,7 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
     if (ok) {
         state.artwork = art;
         state.media = host;
-        if (!state.search && YTKACEFeatureEnabled(ShortenHomeKey))
+        if (!state.search && layout_work::settings<ReadCardSettings>().shorten)
             ScheduleCardSpacing(cell, feed, path);
     }
     if (YTKACEDebugLogsEnabled() && same && art && HomeLayerInCard(art, cell) && HomeMediaAttached(state))
@@ -2939,7 +2951,7 @@ static BOOL PreserveHomeRenderer(UICollectionViewCell *cell, YTKACEHomeSpacing *
     if (!feed || !host || host.superview != cell.contentView || !CGAffineTransformIsIdentity(host.transform) ||
         !node || objc_getAssociatedObject(node, &homePaddingOwner) != owner ||
         ![cell isDescendantOfView:feed] || ![owner.path isEqual:[feed indexPathForCell:cell]] ||
-        !YTKACEFeatureEnabled(CompactHomeKey) || ThumbnailCellNode(cell) != node) return NO;
+        !layout_work::settings<ReadCardSettings>().compact || ThumbnailCellNode(cell) != node) return NO;
     NSValue *value = objc_getAssociatedObject(node, &homePaddingSize);
     CGSize natural = value.CGSizeValue, current = cell.bounds.size;
     if (home_thumbnail::sameCard(natural.width, natural.height, current.width, current.height)) return YES;
@@ -3016,11 +3028,14 @@ static char spacingTicket;
 static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path,
                              NSString *phase) {
     BOOL trace = YTKACEDebugLogsEnabled(), search = NO;
-    BOOL shorten = YTKACEFeatureEnabled(ShortenHomeKey);
+    BOOL shorten = layout_work::settings<ReadCardSettings>().shorten;
     if (!trace && !shorten && !objc_getAssociatedObject(cell, &homePaddingOwner) &&
-        ([phase isEqualToString:@"settled"] || !YTKACEFeatureEnabled(CompactHomeKey))) return;
+        ([phase isEqualToString:@"settled"] || !layout_work::settings<ReadCardSettings>().compact)) return;
     if (!cell.window || !feed || ![cell isDescendantOfView:feed] || ![path isEqual:[feed indexPathForCell:cell]] ||
         !HomeCardFeed(feed, &search) || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8) return;
+    // Search never trims or shortens. Skip its diagnostic layer walk
+    // even when a Home-only switch is on.
+    if (!trace && search && !objc_getAssociatedObject(cell, &homePaddingOwner)) return;
     CGFloat width = cell.bounds.size.width, row = cell.bounds.size.height;
     if (row < width * .5 || row > width * 2.2) return;
     YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
@@ -3051,8 +3066,8 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
     }
     NSMutableString *lines = trace ? [NSMutableString string] : nil;
     BOOL hasText = NO, clipped = NO;
-    shorten = shorten && !search && !state.verifying && !feed.hasUncommittedUpdates &&
-              YTKACEIsHomeThumbnailFeed(feed);
+    // HomeCardFeed already excluded non-home controllers above.
+    shorten = shorten && !search && !state.verifying && !feed.hasUncommittedUpdates;
     for (CALayer *layer in layers) {
         CGRect r = [layer convertRect:layer.bounds toLayer:cell.layer];
         if (r.origin.y < bottom - 2 || r.size.height < 3 || r.size.width < 3 ||
@@ -3125,17 +3140,23 @@ static void ScheduleCardSpacing(UICollectionViewCell *cell, UICollectionView *fe
     objc_setAssociatedObject(cell, &spacingTicket, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UICollectionViewCell *weakCell = cell;
     __weak UICollectionView *weakFeed = feed;
-    const int delays[] = {0, 250};
-    for (int delay : delays) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            UICollectionViewCell *current = weakCell;
-            if (current && objc_getAssociatedObject(current, &spacingTicket) == ticket) {
-                UICollectionView *list = weakFeed;
-                TraceCardSpacing(current, list, path ?: [list indexPathForCell:current],
-                                 delay ? @"settled" : @"layout");
-            }
+    // Only schedule the settled check for the ticket whose first
+    // measurement actually ran. Resizing/reuse can supersede it immediately.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionViewCell *current = weakCell;
+        UICollectionView *list = weakFeed;
+        if (!current || !list || objc_getAssociatedObject(current, &spacingTicket) != ticket) return;
+        TraceCardSpacing(current, list, path ?: [list indexPathForCell:current], @"layout");
+        if (objc_getAssociatedObject(current, &spacingTicket) != ticket) return;
+        if (!YTKACEDebugLogsEnabled() && !objc_getAssociatedObject(current, &homePaddingOwner) &&
+            !layout_work::settings<ReadCardSettings>().shorten) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UICollectionViewCell *bound = weakCell;
+            UICollectionView *feedNow = weakFeed;
+            if (bound && feedNow && objc_getAssociatedObject(bound, &spacingTicket) == ticket)
+                TraceCardSpacing(bound, feedNow, path ?: [feedNow indexPathForCell:bound], @"settled");
         });
-    }
+    });
 }
 
 // A badge may enter the hierarchy before the cell has its final bounds.
@@ -3151,7 +3172,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
     if (byline && (reuse || !cell.window || !byline.feed || ![cell isDescendantOfView:byline.feed] ||
                    fabs(byline.cardWidth - cell.bounds.size.width) > 1 ||
                    cell.window.bounds.size.width >= cell.window.bounds.size.height ||
-                   !YTKACEFeatureEnabled(ShortenHomeKey))) {
+                   !layout_work::settings<ReadCardSettings>().shorten)) {
         RestoreHomeByline(cell);
         objc_setAssociatedObject(cell, &homeRowHeight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -3178,9 +3199,9 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
                     [homeSpacingFeeds addObject:list];
                 }
                 CGFloat extra = now - home_thumbnail::height(cell.bounds.size.width);
-                BOOL shorten = !search && YTKACEFeatureEnabled(ShortenHomeKey);
+                BOOL shorten = !search && layout_work::settings<ReadCardSettings>().shorten;
                 BOOL eligible = !search && extra >= 52 && (extra <= 200 || (shorten && now <= cell.bounds.size.width*2.2)) &&
-                    home_thumbnail::inspectDetails(YTKACEFeatureEnabled(CompactHomeKey),
+                    home_thumbnail::inspectDetails(layout_work::settings<ReadCardSettings>().compact,
                         objc_getAssociatedObject(cell, &homePaddingBlocked) != nil, shorten);
                 if (owner || eligible || YTKACEDebugLogsEnabled()) ScheduleCardSpacing(cell, list, path);
                 if (old && YTKACEDebugLogsEnabled()) YTKACEDebugLog(@"feed-resize", @"%@ row=%ld/%ld %.1f->%.1f y=%.1f moving=%d wide=%d",
@@ -3212,7 +3233,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
             if (path && state.originalRow > cell.bounds.size.height + 8) {
                 CGFloat gap = state.originalRow - cell.bounds.size.height;
                 SettleResizedCell(cell, gap, @"thumb-layout",
-                    !state.search && YTKACEFeatureEnabled(CompactHomeKey));
+                    !state.search && layout_work::settings<ReadCardSettings>().compact);
                 CALayer *host = HomeWideHost(state, state.artwork);
                 if (host && state.wideLayer && state.wideLayer.hidden &&
                     [state.wideID isEqualToString:HomeArtworkID(state, state.artwork)])
@@ -3275,7 +3296,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         if (held) {
             UICollectionView *feed = held.feed;
             NSIndexPath *path = [feed indexPathForCell:cell];
-            if (!feed || ![cell isDescendantOfView:feed] || !YTKACEFeatureEnabled(WideSearchKey) ||
+            if (!feed || ![cell isDescendantOfView:feed] || !layout_work::settings<ReadCardSettings>().search ||
                 !IsSearchResultsFeed(feed) || fabs(held.width - cell.bounds.size.width) > 1 ||
                 (path && ![held.path isEqual:path])) {
                 EndSearchTransfer(node, nil);
@@ -3649,9 +3670,10 @@ static void YTKACEVideoOverlayLayout(UIView *receiver, SEL selector) {
     }
     YTKACEApplyPlayerChips(receiver);
     YTKACELayoutPlayerBackdrop(receiver);
-    YTKACEApplyOverlaySelectors(receiver);
+    auto options = layout_work::settings<ReadOverlayOptions>();
+    YTKACEApplyOverlaySelectors(receiver, options);
     YTKACEApplyProductVisibility(receiver);
-    if (YTKACEOverlayPreference(@"YTKACE.Preference.Overlay.DimmingRemoved")) {
+    if (options.dimmingRemoved) {
         for (UIView *subview in receiver.subviews) {
             if (YTKACEIsDarkOverlayView(subview)) {
                 YTKACESetOverlayHidden(subview, YES);
@@ -4522,14 +4544,14 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                               &OriginalFullscreenActionsSizeThatFits);
     YTKACERegisterOverlayConfigurator(@"visibility", ^(UIView *overlay,
                                                         UIStackView *stack) {
-        const YTKACEOverlayOptions options{};
+        const auto options = layout_work::settings<ReadOverlayOptions>();
         YTKACEWatchSeekTap(overlay, YTKACEDebugLogsEnabled() && !options.doubleTapDisabled);
         for (UIView *subview in overlay.subviews) {
             if (subview != stack) {
                 YTKACEApplyOverlayTree(subview, options);
             }
         }
-        YTKACEApplyOverlaySelectors(overlay);
+        YTKACEApplyOverlaySelectors(overlay, options);
         YTKACEApplyProductVisibility(overlay);
         YTKACEApplyPreviousNextVisibility(
             overlay,

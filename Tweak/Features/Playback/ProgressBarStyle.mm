@@ -1120,8 +1120,8 @@ static void YTKACEBrandGradientDraw(UIView *receiver, SEL selector, CGRect rect)
     [fill drawInRect:bounds];
 }
 
-static void YTKACERefreshBrandGradients(UIView *view, NSUInteger depth) {
-    if (view == nil || depth > 10) return;
+static BOOL YTKACERefreshBrandGradients(UIView *view, NSUInteger depth) {
+    if (view == nil || depth > 10) return NO;
     if ([NSStringFromClass(view.class) isEqualToString:@"YTBrandGradientView"]) {
         NSNumber *drawn = objc_getAssociatedObject(
             view, YTKACEBarTouchedAssociation);
@@ -1132,22 +1132,14 @@ static void YTKACERefreshBrandGradients(UIView *view, NSUInteger depth) {
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [view setNeedsDisplay];
         }
-        return;
-    }
-    for (UIView *subview in view.subviews) {
-        YTKACERefreshBrandGradients(subview, depth + 1);
-    }
-}
-
-static BOOL YTKACEHasBrandGradient(UIView *view, NSUInteger depth) {
-    if (view == nil || depth > 10) return NO;
-    if ([NSStringFromClass(view.class) isEqualToString:@"YTBrandGradientView"]) {
         return YES;
     }
+    // Visit every branch even after a match: multiple tracks can share a cell.
+    BOOL found = NO;
     for (UIView *subview in view.subviews) {
-        if (YTKACEHasBrandGradient(subview, depth + 1)) return YES;
+        if (YTKACERefreshBrandGradients(subview, depth + 1)) found = YES;
     }
-    return NO;
+    return found;
 }
 
 static void YTKACEGridCellLayout(UIView *receiver, SEL selector) {
@@ -1158,11 +1150,7 @@ static void YTKACEGridCellLayout(UIView *receiver, SEL selector) {
         if (YTKACEMasterEnabled()) YTKACERecolourRedBars(receiver.layer, 0, receiver, YES);
         return;
     }
-    BOOL brand = YTKACEHasBrandGradient(receiver, 0);
-    if (brand) {
-        YTKACERefreshBrandGradients(receiver, 0);
-        return;
-    }
+    if (YTKACERefreshBrandGradients(receiver, 0)) return;
     YTKACERecolourRedBars(receiver.layer, 0, receiver, NO);
 }
 

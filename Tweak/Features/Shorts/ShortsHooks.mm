@@ -1,3 +1,4 @@
+#include "../../Runtime/LayoutWork.hpp"
 #include "../Navigation/ShortsBackdrop.hpp"
 #include "PausedLens.hpp"
 #include <vector>
@@ -32,6 +33,9 @@ static const void *YTKACEShortsRailTransformAssociation =
     &YTKACEShortsRailTransformAssociation;
 static const void *YTKACEShortsInitialRefreshAssociation =
     &YTKACEShortsInitialRefreshAssociation;
+// Only buttons we create can be duplicates. Do not walk every video
+// overlay or retain a detached player while looking for them.
+static NSHashTable<UIButton *> *shortsDownloadButtons;
 static NSInteger const YTKACEShortsDownloadTag = 0x59544B44;
 static double YTKACELastShortsTime;
 static double YTKACELastShortsDuration;
@@ -573,7 +577,7 @@ static void ArrangeRail(UIView *root) {
     [UIView performWithoutAnimation:^{
         YTKACERailMetrics metrics = {0.0, 0.0, 0.0, NO};
         YTKACECollectRailMetrics(root, root, &metrics);
-        const auto rules = ShortsVisibilityForLayout();
+        const auto rules = layout_work::settings<ShortsVisibilityForLayout>();
         YTKACEApplyShortsVisibilityWalk(root, root, &metrics, rules);
         YTKACECompactShortsRail(root, &metrics, rules.compact);
     }];
@@ -1680,6 +1684,8 @@ static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
         [download addTarget:YTKACEShortsDownloadTarget.sharedTarget
                      action:@selector(downloadTapped:)
            forControlEvents:UIControlEventTouchUpInside];
+        if (!shortsDownloadButtons) shortsDownloadButtons = [NSHashTable weakObjectsHashTable];
+        [shortsDownloadButtons addObject:download];
         [downloadHost addSubview:download];
         objc_setAssociatedObject(downloadHost, YTKACEShortsDownloadAssociation,
             download, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1698,24 +1704,13 @@ static void YTKACEConfigureReelView(UIView *receiver, BOOL showDownload) {
         download.hidden = !YTKACEDownloadsEnabled() ||
             (railMode && !anchored && (legacyHost || !YTKACEShortsNewFullscreenActive()));
         YTKACEPositionShortsDownload(downloadHost, action, download);
-        [downloadHost bringSubviewToFront:download];
-        NSMutableArray<UIView *> *stack =
-            [NSMutableArray arrayWithObject:downloadHost];
-        NSUInteger duplicates = 0;
-        while (stack.count != 0) {
-            UIView *candidate = stack.lastObject;
-            [stack removeLastObject];
-            for (UIView *subview in candidate.subviews) {
-                if (subview.tag == YTKACEShortsDownloadTag &&
-                    subview != download) {
-                    duplicates++;
-                    [subview removeFromSuperview];
-                } else {
-                    [stack addObject:subview];
-                }
+        if (downloadHost.subviews.lastObject != download) [downloadHost bringSubviewToFront:download];
+        if (shortsDownloadButtons.count > 1) {
+            for (UIButton *other in shortsDownloadButtons.allObjects) {
+                if (other != download && other.tag == YTKACEShortsDownloadTag &&
+                    [other isDescendantOfView:downloadHost]) [other removeFromSuperview];
             }
         }
-        (void)duplicates;
     }
     if (showDownload && download != nil && download.hidden && YTKACEDownloadsEnabled() && action == nil &&
         downloadHost != nil) {
@@ -1801,14 +1796,20 @@ static void YTKACEPausedLayout(UIView *receiver, SEL selector) {
 
 static void YTKACEInteractiveStickerLayout(UIView *receiver, SEL selector) {
     YTKACEInvokeShortsOriginal(receiver, selector);
+    BOOL hideProducts = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.ProductsHidden");
+    BOOL hideAds = YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.StickerAdsHidden");
+    if (!hideProducts && !hideAds) {
+        YTKACESetShortsHidden(receiver, NO);
+        return;
+    }
     NSString *token = [NSString stringWithFormat:@"%@ %@ %@",
         NSStringFromClass(receiver.class).lowercaseString,
         receiver.accessibilityIdentifier.lowercaseString ?: @"",
         receiver.description.lowercaseString ?: @""];
-    BOOL product = YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.ProductsHidden") &&
+    BOOL product = hideProducts &&
         ([token containsString:@"product"] ||
          [token containsString:@"shopping"]);
-    BOOL stickerAd = YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.StickerAdsHidden") &&
+    BOOL stickerAd = hideAds &&
         (([token containsString:@"sticker"] &&
           ([token containsString:@"sponsor"] ||
            [token containsString:@"promot"] ||

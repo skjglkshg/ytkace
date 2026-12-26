@@ -60,7 +60,6 @@ static UIColor *YTKACEOLEDColor(id receiver, SEL selector) {
     UIColor *base = original == NULL
         ? nil
         : ((id (*)(id, SEL))original)(receiver, selector);
-    if (!YTKACEFeatureEnabled(YTKACEOLEDKey)) return base;
     // light mode: leave YouTube's colors alone
     if (!YTKACEOLEDActive(nil)) return base;
     __weak id weakReceiver = receiver;
@@ -139,7 +138,8 @@ static void YTKACEWatchEffects(UIView *owner, UIView *surface, BOOL active) {
         objc_setAssociatedObject(owner, &watchEffectsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    for (UIView *host in (owner == surface ? @[owner] : @[owner, surface])) {
+    for (unsigned i = 0; i < (owner == surface ? 1u : 2u); ++i) {
+        UIView *host = i == 0 ? owner : surface;
         for (CALayer *layer in host.layer.sublayers) {
             if (layer.hidden) continue;
             NSString *name = NSStringFromClass([layer.delegate class]).lowercaseString;
@@ -596,11 +596,12 @@ static UIColor *YTKACEOLEDWatchCinematicColor(UIView *watch, SEL selector) {
 }
 
 static void YTKACEApplyWatchNext(UIView *watch, BOOL embedded) {
-    if (!embedded && !objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey)) return;
+    BOOL owned = objc_getAssociatedObject(watch, &YTKACEBlackWatchNextKey) != nil;
+    if (!embedded && !owned) return;
     UIView *wrapper = YTKACEOLEDObject(watch, NSSelectorFromString(@"watchNextWrapperView"));
     YTKACEApplyOLEDBackground(wrapper, embedded, YES);
     YTKACEWatchEffects(watch, wrapper, embedded);
-    objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, embedded ? @YES : nil,
+    if (owned != embedded) objc_setAssociatedObject(watch, &YTKACEBlackWatchNextKey, embedded ? @YES : nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -897,8 +898,10 @@ static BOOL YTKACEIsDarkSurfaceColor(UIColor *color, UITraitCollection *traits) 
 static void YTKACEApplyOLEDBackground(UIView *view, BOOL active, BOOL surface) {
     static char baselineKey;
     if (!view) return;
-    UIColor *color = view.backgroundColor;
     id baseline = objc_getAssociatedObject(view, &baselineKey);
+    if (!active && !baseline) return;
+    UIColor *color = view.backgroundColor;
+    if (active && color == UIColor.blackColor) return;
 
     if (!active || (!surface && !YTKACEIsDarkSurfaceColor(color, view.traitCollection))) {
         if (baseline) {
@@ -1336,8 +1339,9 @@ static void YTKACESubscriptionsDrawerDidLayout(UIView *drawer, SEL selector) {
 }
 
 void YTKACEApplyLiveChatRows(UICollectionView *collection) {
+    BOOL active = YTKACEOLEDActive(collection.traitCollection);
     if (!objc_getAssociatedObject(collection, &YTKACELiveChatCollectionKey)) {
-        if (!YTKACEOLEDActive(collection.traitCollection)) return;
+        if (!active) return;
         Class chatController = NSClassFromString(@"YCHAsyncLiveChatCollectionViewController");
         UIResponder *owner = collection.nextResponder;
         while (owner && ![owner isKindOfClass:UIViewController.class]) owner = owner.nextResponder;
@@ -1345,7 +1349,6 @@ void YTKACEApplyLiveChatRows(UICollectionView *collection) {
         objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    BOOL active = YTKACEOLEDActive(collection.traitCollection);
     for (UICollectionViewCell *cell in collection.visibleCells) {
         if (active) YTKACEApplyDarkStripLayers(cell);
         else YTKACERestoreLiveChatRow(cell);
@@ -1362,7 +1365,8 @@ static void YTKACEApplyLiveChatSurfaces(UIView *view, BOOL active, BOOL root) {
         UICollectionView *collection = (UICollectionView *)view;
         UIView *background = collection.backgroundView;
         if (background) YTKACEApplyOLEDBackground(background, active, YES);
-        objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(collection, &YTKACELiveChatCollectionKey))
+            objc_setAssociatedObject(collection, &YTKACELiveChatCollectionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         YTKACEApplyLiveChatRows(collection);
         return;
     }
