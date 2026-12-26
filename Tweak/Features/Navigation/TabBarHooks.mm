@@ -2374,12 +2374,67 @@ static CGSize shortsScreenSize;
 static __weak UIView *shortsStablePager;
 static void YTKACEUpdateShortsFloor(UIView *bar);
 
+// Cut out only the native dot where it intersects our OLED background.
+// Leave the track, player bounds, hit testing and regular videos untouched.
+static __weak UIView *visibleReelDot;
+static char reelMaskKey;
+static void RevealReelDot(UIView *strip, UIView *dot) {
+    if (!strip) return;
+    CAShapeLayer *mask = objc_getAssociatedObject(strip, &reelMaskKey);
+    if (strip.layer.mask && strip.layer.mask != mask) return;
+    CGRect rect = dot && dot.window && dot.window == strip.window ?
+        [dot convertRect:dot.bounds toView:strip] : CGRectZero;
+    if (!shorts_backdrop::intersectsDot(strip.bounds.size.width, rect.origin.x, rect.origin.y,
+                                        rect.size.width, rect.size.height)) {
+        if (mask && strip.layer.mask == mask) strip.layer.mask = nil;
+        return;
+    }
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        mask.fillRule = kCAFillRuleEvenOdd;
+        mask.contentsScale = strip.window.screen.scale;
+        objc_setAssociatedObject(strip, &reelMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIBezierPath *path = [UIBezierPath bezierPathWithRect:strip.bounds];
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:rect]];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = strip.bounds;
+    mask.path = path.CGPath;
+    if (strip.layer.mask != mask) strip.layer.mask = mask;
+    [CATransaction commit];
+}
+
+extern "C" void YTKACEUpdateReelDot(UIView *dot) {
+    if (!NSThread.isMainThread || (!shortsFloor && !shortsReplacement)) return;
+    BOOL visible = dot.window && dot.window == YTKACEVisibleReelRoot.viewIfLoaded.window;
+    BOOL reel = NO;
+    if (visible) {
+        for (UIView *v = dot; v && v != dot.window; v = v.superview) {
+            if (v.hidden || v.alpha <= .01) { visible = NO; break; }
+            if ([v isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")]) reel = YES;
+        }
+        visible = visible && reel && [dot isDescendantOfView:YTKACEVisibleReelRoot.viewIfLoaded] &&
+            YTKACEFeatureEnabled(YTKACEOLEDKey);
+    }
+    if (!visible && dot && dot != visibleReelDot) return;
+    if (visible && visibleReelDot != dot) {
+        CGRect r = [dot convertRect:dot.bounds toView:dot.window];
+        if (CGRectGetMidY(r) < dot.window.bounds.size.height * .65 ||
+            CGRectGetMinY(r) >= dot.window.bounds.size.height) return;
+    }
+    visibleReelDot = visible ? dot : nil;
+    RevealReelDot(shortsFloor, visibleReelDot);
+    RevealReelDot(shortsReplacement, visibleReelDot);
+}
+
 // Track both the native scrubber and the optional legacy 3pt progress layer.
 extern "C" void YTKACEObserveShortsTrack(UIView *track) {
     if (!track.window || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
     if (!shortsTracks) shortsTracks = [NSHashTable weakObjectsHashTable];
     [shortsTracks addObject:track];
     if (track.window == shortsBar.window) YTKACEUpdateShortsFloor(shortsBar);
+    if (YTKACEDevEnabled(YTKACEDevShortsDot)) YTKACEUpdateReelDot(visibleReelDot);
 }
 
 static CGFloat ShortsTrackEdge(UIView *track, UIWindow *window, CGFloat edge) {
@@ -2832,7 +2887,10 @@ static __weak UIViewController *leavingReel;
     UIView *bar = self.bar;
     UIView *host = self.host;
     if (activeDock == self) activeDock = nil;
-    if (shortsReplacement == self) shortsReplacement = nil;
+    if (shortsReplacement == self) {
+        if (YTKACEDevEnabled(YTKACEDevShortsDot)) RevealReelDot(self, nil);
+        shortsReplacement = nil;
+    }
     self.bar = nil;
     self.host = nil;
     if (bar && (bar.superview == self || (host && bar.superview == host))) {
@@ -3074,6 +3132,7 @@ static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector,
         [tabs restoreBox];
         [activeDock restoreBox];
         leavingReel = nil;
+        visibleReelDot = nil;
         YTKACEVisibleReelRoot = nil;
         shortsPager = nil;
         shortsStablePager = nil;

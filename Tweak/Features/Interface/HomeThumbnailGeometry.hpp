@@ -43,6 +43,19 @@ inline bool searchCanSize(double top, double viewport, bool presented, bool upda
     return !updating && std::isfinite(top) && std::isfinite(viewport) && viewport > 0 &&
            top >= 0 && top < 2 * viewport && (!presented || top >= viewport);
 }
+// Permit just the first binding while Texture attaches the ID. A result
+// already moving out through the top must not change the reading position.
+inline bool firstSearchPass(double top, double viewport, double age, bool updating,
+                            bool moving, bool confirmed) {
+    return confirmed && !updating && viewport > 0 && top >= 0 && top < viewport &&
+           age >= 0 && age <= .12 && (!moving || top >= viewport * .80);
+}
+
+inline bool emptyStrip(double width, double height, double feed, double before, double after) {
+    return width >= 240 && std::abs(width-feed) <= 1 && std::abs(height-8) <= .4 &&
+           std::abs(before) <= 1 && std::abs(after) <= 1;
+}
+
 // The old cell normally releases immediately. If the two overlap, cover
 // the 180 ms same-ID cooldown without spinning until the next scroll.
 inline unsigned rebindAttempt(unsigned tries, bool cached) {
@@ -99,8 +112,9 @@ inline bool trimPadding(double width, double row, double bottom, double metaEnd)
            metaEnd >= bottom + 28 && row - bottom <= 200 && tail >= 20 && tail <= 72;
 }
 
-inline double trimmedRow(double width, double row, double bottom, double metaEnd) {
-    return trimPadding(width, row, bottom, metaEnd) ? metaEnd + 16 : row;
+inline double trimmedRow(double width, double row, double bottom, double metaEnd, bool tight = false) {
+    if (!trimPadding(width, row, bottom, metaEnd)) return row;
+    return metaEnd + (tight && row - metaEnd <= 64 ? 8 : 16);
 }
 
 inline bool validCut(double cut) { return cut >= 4 && cut <= 56; }
@@ -121,8 +135,8 @@ inline bool rendererFits(double width, double original, double x, double y, doub
         (sameCard(width, original, w, h) || compactExtent(width, original, w, h, cut));
 }
 inline bool safePadding(double natural, double current, double end, double thumb,
-                        double originalThumb, bool clipped, double cut = 8) {
-    if (!validCut(cut) || !(end > thumb && current - end >= 15 && !clipped)) return false;
+                        double originalThumb, bool clipped, double cut = 8, bool tight = false) {
+    if (!validCut(cut) || !(end > thumb && current - end >= (tight ? 7 : 15) && !clipped)) return false;
     return std::abs(natural - current - cut) > 1 || std::abs(thumb - originalThumb) < 2;
 }
 

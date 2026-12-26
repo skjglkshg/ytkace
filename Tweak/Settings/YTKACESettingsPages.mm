@@ -354,6 +354,7 @@ static UIColor *YTKACESettingsCellBackground(void) {
 }
 
 BOOL YTKACEPreferenceNeedsRestart(NSString *key) {
+    if ([key hasPrefix:@"YTKACE.Developer."]) return YES;
     return [@[
         YTKACEOLEDKey,
         @"YTKACE.Preference.Navigation.PremiumLogo",
@@ -2483,7 +2484,7 @@ static NSDictionary *YTKACEGlassOptionsDefinition(void) {
 static NSArray *YTKACEFlexRows(void) {
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FLEX.framework"];
     if (!path || ![NSFileManager.defaultManager fileExistsAtPath:[path stringByAppendingPathComponent:@"FLEX"]]) return @[];
-    return @[YTKACEActionDetail(@"FLEX", @"画面の構造を調べる（開発版）", ^(UIViewController *controller) {
+    NSDictionary *flex = YTKACEActionDetail(@"FLEX", @"画面の構造を調べる（開発版）", ^(UIViewController *controller) {
         NSBundle *bundle = [NSBundle bundleWithPath:path];
         NSError *error = nil;
         if (bundle.loaded || [bundle loadAndReturnError:&error]) {
@@ -2507,7 +2508,23 @@ static NSArray *YTKACEFlexRows(void) {
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [controller presentViewController:alert animated:YES completion:nil];
-    })];
+    });
+    NSDictionary *developer = YTKACEActionDetail(@"開発者設定", @"修正の切り分け・変更はアプリ再起動後に反映", ^(UIViewController *controller) {
+        NSArray *switches = @[
+            YTKACEToggleDetail(@"ホーム・動画内の余白", @"空白を確認できた動画で下余白を16ptから8ptに変更", YTKACEDevKey(YTKACEDevHomeTail)),
+            YTKACEToggleDetail(@"ホーム・動画間の区切り", @"通常動画の間にある空の8pt行を詰める", YTKACEDevKey(YTKACEDevHomeSpacer)),
+            YTKACEToggleDetail(@"ホーム・16:9表示", @"サムネの再計測と画面上端でのサイズ変化を抑制", YTKACEDevKey(YTKACEDevHomeWide)),
+            YTKACEToggleDetail(@"検索・16:9表示", @"初回表示時に動画IDの確定を待って横長に補正", YTKACEDevKey(YTKACEDevSearchWide)),
+            YTKACEToggleDetail(@"検索・更新後の余白", @"フィルタ非表示時に更新後の小さなずれを補正", YTKACEDevKey(YTKACEDevSearchRefresh)),
+            YTKACEToggleDetail(@"ショート・シークバー", @"OLED Black使用時につまみが隠れるのを防止", YTKACEDevKey(YTKACEDevShortsDot)),
+            YTKACEToggleDetail(@"登録チャンネル・表示崩れ", @"幅が狭い状態が続いたときに再配置", YTKACEDevKey(YTKACEDevSubsColumn)),
+            YTKACEToggleDetail(@"追加の軽量化", @"重複したレイアウト処理と遅延チェックを削減", YTKACEDevKey(YTKACEDevLayoutWork)),
+        ];
+        UIViewController *page = YTKACEPage(@"開発者設定", @[switches, @[flex]],
+            @[@"オフで変更前に戻す（要再起動）", @"画面の調査"]);
+        [controller.navigationController pushViewController:page animated:YES];
+    });
+    return @[developer, flex];
 }
 
 static NSDictionary *YTKACEGeneralDefinition(void) {

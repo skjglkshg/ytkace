@@ -42,7 +42,40 @@ static void YTKACEAnnouncePreferenceChange(NSString *key) {
     }
 }
 
+static NSUInteger developmentMask;
+
+NSString *YTKACEDevKey(YTKACEDevFlag flag) {
+    static NSString *const keys[] = {
+        @"YTKACE.Developer.HomeTail",
+        @"YTKACE.Developer.HomeSpacer",
+        @"YTKACE.Developer.HomeWide",
+        @"YTKACE.Developer.SearchWide",
+        @"YTKACE.Developer.SearchRefresh",
+        @"YTKACE.Developer.ShortsDot",
+        @"YTKACE.Developer.SubsColumn",
+        @"YTKACE.Developer.LayoutWork",
+    };
+    static_assert(sizeof(keys) / sizeof(keys[0]) == YTKACEDevCount, "developer switch count");
+    return flag < YTKACEDevCount ? keys[flag] : @"";
+}
+
+BOOL YTKACEDevEnabled(YTKACEDevFlag flag) {
+    return flag < YTKACEDevCount && (developmentMask & (1UL << flag)) != 0;
+}
+
+static void RegisterDeveloperSwitches(void) {
+    NSString *binary = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FLEX.framework/FLEX"];
+    if (!binary || ![NSFileManager.defaultManager fileExistsAtPath:binary]) return;
+    NSMutableDictionary *defaults = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < YTKACEDevCount; ++i)
+        defaults[YTKACEDevKey((YTKACEDevFlag)i)] = @YES;
+    [YTKACEDefaults() registerDefaults:defaults];
+    for (NSUInteger i = 0; i < YTKACEDevCount; ++i)
+        if ([YTKACEDefaults() boolForKey:YTKACEDevKey((YTKACEDevFlag)i)]) developmentMask |= 1UL << i;
+}
+
 void YTKACERegisterDefaults(void) {
+    RegisterDeveloperSwitches();
     id legacyBrightnessSide = [YTKACEDefaults()
         objectForKey:@"YTKACE.Preference.Gestures.BrightnessSide"];
     id legacyVolumeSide = [YTKACEDefaults()

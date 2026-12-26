@@ -24,6 +24,21 @@ typedef NS_ENUM(NSInteger, YTKACEFullscreenOrientation) {
     YTKACEFullscreenOrientationRight,
 };
 
+// Read once before installing hooks. Developer overrides never replace user settings.
+typedef NS_ENUM(NSUInteger, YTKACEDevFlag) {
+    YTKACEDevHomeTail,
+    YTKACEDevHomeSpacer,
+    YTKACEDevHomeWide,
+    YTKACEDevSearchWide,
+    YTKACEDevSearchRefresh,
+    YTKACEDevShortsDot,
+    YTKACEDevSubsColumn,
+    YTKACEDevLayoutWork,
+    YTKACEDevCount
+};
+FOUNDATION_EXPORT NSString *YTKACEDevKey(YTKACEDevFlag flag);
+FOUNDATION_EXPORT BOOL YTKACEDevEnabled(YTKACEDevFlag flag);
+
 FOUNDATION_EXPORT void YTKACERegisterDefaults(void);
 FOUNDATION_EXPORT BOOL YTKACEMasterEnabled(void);
 FOUNDATION_EXPORT BOOL YTKACEFeatureEnabled(NSString *key);

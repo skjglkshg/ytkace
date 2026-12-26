@@ -1,4 +1,5 @@
 #import "DownloadLog.h"
+#import "../../Runtime/Preferences.h"
 
 
 
@@ -84,6 +85,17 @@ void YTKACEDownloadLog(NSString *identifier, NSString *format, ...) {
 
 void YTKACEDebugLogWrite(NSString *identifier, NSString *format, ...) {
     if (format.length == 0 || !YTKACEDebugLogsEnabled()) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!YTKACEPreferenceObject(YTKACEDevKey(YTKACEDevHomeTail))) return;
+        NSMutableArray *values = [NSMutableArray array];
+        for (NSUInteger i = 0; i < YTKACEDevCount; ++i) {
+            YTKACEDevFlag flag = (YTKACEDevFlag)i;
+            [values addObject:[NSString stringWithFormat:@"%@=%d",
+                YTKACEDevKey(flag).pathExtension, YTKACEDevEnabled(flag)]];
+        }
+        YTKACEWriteLogLine(@"dev-active", [values componentsJoinedByString:@" "]);
+    });
     va_list arguments;
     va_start(arguments, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];

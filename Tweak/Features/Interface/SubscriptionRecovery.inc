@@ -53,6 +53,29 @@ static UIView *SubsColumn(UIView *leaf, UIWindow *window, UIView *root) {
     return nil;
 }
 
+// A narrow browse root can sit inside a full-width transition wrapper.
+// Ask UIKit to settle that shared boundary first, without resizing any
+// navigation controller, drawer, stack child or view owned by the window.
+static void SubsReflowBoundary(UIView *root, UIWindow *window) {
+    UIView *child = root;
+    for (int depth = 0; child && depth < 6; ++depth) {
+        UIView *outer = child.superview;
+        if (!outer || outer == window || [outer isKindOfClass:UIScrollView.class] ||
+            [outer isKindOfClass:UIStackView.class] || !CGAffineTransformIsIdentity(outer.transform)) return;
+        CGRect frame = [outer convertRect:outer.bounds toView:window];
+        if (subs_geometry::full(window.bounds.size.width, frame.origin.x, frame.size.width)) {
+            [outer setNeedsUpdateConstraints];
+            [outer setNeedsLayout];
+            [child setNeedsLayout];
+            [outer layoutIfNeeded];
+            [root setNeedsLayout];
+            [root layoutIfNeeded];
+            return;
+        }
+        child = outer;
+    }
+}
+
 static void SubsExpandColumn(UIView *view) {
     if (!view.superview) return;
     CGRect frame = view.frame;
@@ -122,6 +145,15 @@ static void SubsCheck(UICollectionView *feed, unsigned pass, BOOL wasNarrow, BOO
                 [drawer layoutIfNeeded];
                 UIView *column = SubsColumn(feed, window, root);
                 UIView *top = SubsColumn(header, window, root);
+                if (!column && !top && YTKACEDevEnabled(YTKACEDevSubsColumn) &&
+                    owner && root && [feed isDescendantOfView:root] && [header isDescendantOfView:root] &&
+                    subs_geometry::narrow(width, list.origin.x, list.size.width)) {
+                    SubsReflowBoundary(root, window);
+                    if (feed.window != window || header.window != window || SubsInUse(feed)) return;
+                    column = SubsColumn(feed, window, root);
+                    top = SubsColumn(header, window, root);
+                    YTKACEDebugLog(@"subs-recovery", @"shared boundary reflow width=%.1f", feed.bounds.size.width);
+                }
                 YTKACEDebugLog(@"subs-recovery", @"reflow column=%@ top=%@",
                     NSStringFromClass(column.class), NSStringFromClass(top.class));
                 SubsExpandColumn(column);

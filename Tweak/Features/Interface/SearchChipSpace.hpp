@@ -34,6 +34,16 @@ inline double reserved(double barEnd, double listTop, double firstY,
     return gap;
 }
 
+// Only reconcile a small *positive* remainder after an observed refresh.
+// A leading section gap, a partially scrolled row and an ongoing pull are not insets.
+inline double refreshRemainder(double bar, double list, double first, double natural,
+                               double offset, double adjusted, bool anchored) {
+    double gap = list + first + natural - bar;
+    return anchored && bar > 0 && std::abs(list-bar) <= 1 && std::abs(first) <= 1 &&
+           offset + adjusted <= 1.5 && offset + adjusted >= -8 &&
+           gap >= .5 && gap <= 8 ? gap : 0;
+}
+
 inline bool pinned(double offset, double adjustedTop, bool interacting) {
     return !interacting && std::abs(offset + adjustedTop) <= 1.5;
 }
