@@ -121,6 +121,7 @@ void YTKACEInstallShortsHooks(void);
 void YTKACEUpdateRemixButton(UIView *view);
 void YTKACEContentNodeLayout(UIView *view);
 BOOL YTKACEIsHomeThumbnailFeed(UICollectionView *feed);
+void YTKACEPrepareHomeCell(UICollectionViewCell *cell);
 void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse);
 void YTKACEUpdateVideoText(UIView *view);
 void YTKACERefreshInitialTitle(UIView *wrapper);

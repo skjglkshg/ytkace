@@ -2,6 +2,21 @@
 #include <cmath>
 
 namespace search_chips {
+// A hidden chip row can leave two reservations even though the list
+// frame already excludes the toolbar. Do not infer this from a drag,
+// a leading section spacer or the full-screen safe area. With no measured
+// chip bounds, accept only the observed 44 + 48 pair (either order).
+inline bool stacked(double barEnd, double listTop, double firstY, double inset,
+                    double chipHeight, double toolbar) {
+    if (!(barEnd > 0 && std::abs(listTop - barEnd) <= 1 && std::abs(firstY) <= 1 &&
+          toolbar >= 40 && toolbar <= 52 && inset > 66 && inset < barEnd - 2)) return false;
+    double rest = inset - toolbar;
+    if (chipHeight >= 40 && chipHeight <= 52) return std::abs(rest - chipHeight) <= 1;
+    return (chipHeight == 0 || chipHeight == 60) &&
+           ((std::abs(toolbar-44) <= 1 && std::abs(rest-48) <= 1) ||
+            (std::abs(toolbar-48) <= 1 && std::abs(rest-44) <= 1));
+}
+
 // Use the space at the scroll limit. A pull to refresh, a status bar
 // transition or an arbitrary offset delta does not measure a filter row.
 inline double reserved(double barEnd, double listTop, double firstY,
@@ -37,7 +52,10 @@ inline bool attaching(double barEnd, double listTop, double firstY, double adjus
 // frame already starts directly below the bar. Correct only that overlap,
 // not a scrolled cell, a partial header or an earlier app-owned adjustment.
 inline double correction(double barEnd, double listTop, double firstY,
-                         double natural, double chipHeight, double previous = 0) {
+                         double natural, double chipHeight, double previous = 0,
+                         double toolbar = 44) {
+    if (stacked(barEnd, listTop, firstY, natural, chipHeight, toolbar))
+        return listTop + firstY + natural - barEnd;
     double current = natural - previous;
     if (barEnd > 0 && std::isfinite(barEnd) && std::abs(listTop - barEnd) <= 2 &&
         std::abs(firstY) <= 2 && ((natural < -2 && -natural <= barEnd + 2) ||

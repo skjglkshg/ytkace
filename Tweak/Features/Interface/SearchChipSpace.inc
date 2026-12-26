@@ -120,11 +120,16 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
         if (firstY == CGFLOAT_MAX) return;
         NSNumber *measured = objc_getAssociatedObject(combo, &searchChipMarker);
         CGFloat natural = adjusted + original - inset.top;
-        gap = search_chips::correction(barEnd, listTop, firstY, natural, measured.doubleValue, original - inset.top);
+        CGFloat toolbar = barEnd - CGRectGetMinY([combo.window convertRect:combo.window.bounds toView:combo])
+                          - combo.window.safeAreaInsets.top;
+        if (combo.window.safeAreaInsets.top == 0 && header.bounds.size.height <= 52)
+            toolbar = header.bounds.size.height;
+        gap = search_chips::correction(barEnd, listTop, firstY, natural, measured.doubleValue,
+                                       original - inset.top, toolbar);
         if (YTKACEDebugLogsEnabled() && !objc_getAssociatedObject(feed, &searchChipSample)) {
             objc_setAssociatedObject(feed, &searchChipSample, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            YTKACEDebugLog(@"topics", @"search header=%.1f list=%.1f first=%.1f adjusted=%.1f y=%.1f chips=%.1f gap=%.1f",
-                            barEnd, listTop, firstY, adjusted, offset.y, measured.doubleValue, gap);
+            YTKACEDebugLog(@"topics", @"search header=%.1f list=%.1f first=%.1f adjusted=%.1f y=%.1f chips=%.1f gap=%.1f toolbar=%.1f",
+                            barEnd, listTop, firstY, adjusted, offset.y, measured.doubleValue, gap, toolbar);
         }
         // The first layout may still be at the old top (e.g. -106
         // with an adjusted inset of 44). Apply the measured reservation
@@ -133,7 +138,7 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
             if (search_chips::attaching(barEnd, listTop, firstY, adjusted, offset.y, gap)) {
                 pinned = YES;
             } else if (!gap && fabs(listTop + firstY + adjusted - barEnd) <= 2 &&
-                       search_chips::reserved(barEnd, listTop, firstY, -offset.y, measured.doubleValue) > 0) {
+                       search_chips::correction(barEnd, listTop, firstY, -offset.y, measured.doubleValue, 0, toolbar) > 0) {
                 [UIView performWithoutAnimation:^{ feed.contentOffset = CGPointMake(offset.x, -adjusted); }];
                 return;
             } else return;

@@ -124,6 +124,23 @@ int main() {
     assert(reserved(106,106,0,96,0) == 0);
     assert(reserved(106,106,0,NAN,44) == 0);
     assert(reserved(106,106,0,44,44) == 44);
+    // Aligned list and first cell, toolbar plus hidden reservation.
+    for (double measured : {0.,48.,60.}) {
+        assert(correction(106,106,0,92,measured,0,44)==92);
+        assert(correction(106,106,0,92,measured,92,44)==92);
+        assert(correction(106,106,0,44,measured,92,44)==44);
+        assert(correction(106,106,0,0,measured,92,44)==0);
+    }
+    assert(std::abs(correction(106,106,0,91.67,0,0,44)-91.67)<.001);
+    assert(correction(106,106,0,92,0,0,48)==92);
+    assert(correction(106,106,0,96,0)==0);
+    assert(correction(106,106,0,106,0)==0);
+    assert(correction(106,106,0,92,52)==0);
+    assert(correction(106,92,0,92,0)==0);
+    assert(correction(106,106,12,92,0)==0);
+    assert(correction(106,106,0,92,0,0,62)==0);
+    assert(!pinned(-92,92,true));
+    assert(!attaching(106,106,0,92,-135,92));
     // First paint: the list has moved below the bar, but its offset
     // is still the old full-screen top. Correct both in one layout.
     double gap = correction(106,106,0,44,0);

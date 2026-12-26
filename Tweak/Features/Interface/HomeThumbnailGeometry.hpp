@@ -91,33 +91,41 @@ inline bool bylineBox(double width, double x, double top, double w, double h) {
 inline bool inspectDetails(bool compact, bool blocked, bool shorten) {
     return shorten || (compact && !blocked);
 }
+// Allow a collapsed accessory or an empty line to leave a larger tail.
+// The caller must measure the last visible content, including controls.
 inline bool trimPadding(double width, double row, double bottom, double metaEnd) {
+    double tail = row - metaEnd;
     return width >= 240 && std::abs(bottom - height(width)) <= 3 &&
-           metaEnd >= bottom + 28 && row - bottom <= 200 && std::abs(row - metaEnd - 24) <= 1;
+           metaEnd >= bottom + 28 && row - bottom <= 200 && tail >= 20 && tail <= 72;
 }
 
 inline double trimmedRow(double width, double row, double bottom, double metaEnd) {
-    return trimPadding(width, row, bottom, metaEnd) ? row - 8 : row;
+    return trimPadding(width, row, bottom, metaEnd) ? metaEnd + 16 : row;
 }
-// Use the natural layout for the card itself. Only the list consumes
-// the shortened extent. A second measurement must not subtract twice.
-inline double listHeight(double width, double original, double currentWidth, double currentHeight) {
-    return sameCard(width, original, currentWidth, currentHeight) ? currentHeight - 8 : currentHeight;
+
+inline bool validCut(double cut) { return cut >= 4 && cut <= 56; }
+
+// A cached measurement can only map the original size to the target once.
+inline double listHeight(double width, double original, double currentWidth, double currentHeight,
+                         double cut = 8) {
+    return validCut(cut) && sameCard(width, original, currentWidth, currentHeight)
+        ? currentHeight - cut : currentHeight;
 }
-// Only an exact list-only trim may extend the inner renderer into the
-// clipped padding. A changed title, width or reused row invalidates it.
-inline bool compactExtent(double width, double original, double currentWidth, double currentHeight) {
-    return sameCard(width, original, currentWidth, currentHeight + 8.0);
+inline bool compactExtent(double width, double original, double currentWidth, double currentHeight,
+                          double cut = 8) {
+    return validCut(cut) && sameCard(width, original, currentWidth, currentHeight + cut);
 }
-inline bool rendererFits(double width, double original, double x, double y, double w, double h) {
+inline bool rendererFits(double width, double original, double x, double y, double w, double h,
+                         double cut = 8) {
     return std::abs(x) <= 1 && std::abs(y) <= 1 &&
-        (sameCard(width, original, w, h) || compactExtent(width, original, w, h));
+        (sameCard(width, original, w, h) || compactExtent(width, original, w, h, cut));
 }
 inline bool safePadding(double natural, double current, double end, double thumb,
-                        double originalThumb, bool clipped) {
-    if (!(end > thumb && current - end >= 15 && !clipped)) return false;
-    return std::abs(natural - current - 8) > 1 || std::abs(thumb - originalThumb) < 2;
+                        double originalThumb, bool clipped, double cut = 8) {
+    if (!validCut(cut) || !(end > thumb && current - end >= 15 && !clipped)) return false;
+    return std::abs(natural - current - cut) > 1 || std::abs(thumb - originalThumb) < 2;
 }
+
 // Do not re-use a search measurement solely because the numeric index matches.
 inline bool canTransfer(bool sameFeed, bool samePath, bool sameVideo, double from, double to) {
     return sameFeed && samePath && sameVideo && from >= 240 && std::abs(from-to) < 1;

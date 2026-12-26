@@ -883,6 +883,7 @@ static void YTKACENoteActionBarLayout(NSString *kind) {
     if (![[defaults stringForKey:key] isEqualToString:kind]) [defaults setObject:kind forKey:key];
 }
 
+static void WatchPageLayout(UIScrollView *scroll);
 static void YTKACECheckAvatarCollection(UICollectionView *row);
 
 static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
@@ -890,6 +891,7 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     if (OriginalASCollectionViewLayout != NULL) {
         ((void (*)(id, SEL))OriginalASCollectionViewLayout)(receiver, selector);
     }
+    if (CGRectGetHeight(receiver.bounds) >= 64 && CGRectGetHeight(receiver.bounds) <= 144) WatchPageLayout(receiver);
     if (receiver.window == nil) return;
     if (CGRectGetHeight(receiver.bounds) > 160) YTKACEFeedDidLayout(receiver);
     YTKACECheckAvatarCollection(receiver);
@@ -1151,6 +1153,8 @@ static void YTKACECollapseHostCell(UIView *view) {
 }
 
 static void YTKACEHostCellLayout(UIView *receiver, SEL selector) {
+    if (receiver.bounds.size.width >= 240 && receiver.bounds.size.height >= 180)
+        YTKACEPrepareHomeCell((UICollectionViewCell *)receiver);
     if (OriginalContentHostCellLayout != NULL) {
         ((void (*)(id, SEL))OriginalContentHostCellLayout)(receiver, selector);
     }
@@ -2766,6 +2770,8 @@ BOOL YTKACEIsHomeThumbnailFeed(UICollectionView *feed) {
     // be different. Reject carousels and search before falling back to Home.
     for (UIResponder *r = feed.nextResponder; r; r = r.nextResponder) {
         if ([r isKindOfClass:UICollectionViewCell.class] ||
+            [r isKindOfClass:NSClassFromString(@"YTWatchNextResultsViewController")] ||
+            [r isKindOfClass:NSClassFromString(@"YTWatchViewController")] ||
             [r isKindOfClass:NSClassFromString(@"YTSearchResultsViewController")]) return NO;
         if ([r isKindOfClass:NSClassFromString(@"YTHeaderContentComboView")]) {
             id owner = YTKACEFastChildSel(r, NSSelectorFromString(@"parentResponder"));
@@ -3752,14 +3758,23 @@ static void YTKACEConsiderProductDisplayView(UIView *view, NSString *identifier)
 
 
 
+#include "WatchPager.inc"
+
 static void YTKACEDisplayViewDidMove(UIView *receiver, SEL selector) {
     if (OriginalDisplayViewDidMove != NULL) {
         ((void (*)(id, SEL))OriginalDisplayViewDidMove)(receiver, selector);
     }
-    // A cell leaving the window is about to be recycled. Do not hide or
-    // invalidate its former section again from didMoveToWindow.
-    if (!receiver.window) return;
+    // Only tear down our own carousel when its complete template leaves.
+    // A comments teaser can go offscreen during a horizontal swipe.
+    if (!receiver.window) {
+        if (activeWatchPagers.count && WatchPageID(receiver.accessibilityIdentifier)) {
+            for (YTKACEWatchPager *pager in activeWatchPagers.allObjects)
+                if (pager.marker == receiver || !pager.scroll.window) [pager stop];
+        }
+        return;
+    }
     YTKACEApplyContentVisibility(receiver);
+    if (WatchPageID(receiver.accessibilityIdentifier)) ScheduleWatchPages(receiver);
     YTKACEConsiderProductDisplayView(receiver, receiver.accessibilityIdentifier);
     YTKACEReturnDislikeConsiderView(receiver);
     if (receiver.window != nil) YTKACEShortsTopBarChildMoved(receiver);
@@ -3795,6 +3810,7 @@ static void YTKACEDisplayViewSetIdentifier(UIView *receiver,
         );
     }
     YTKACEApplyContentVisibility(receiver);
+    if (WatchPageID(identifier)) ScheduleWatchPages(receiver);
     YTKACEConsiderProductDisplayView(receiver, identifier);
     YTKACEUpdateRemixButton(receiver);
 }

@@ -116,6 +116,28 @@ int main() {
     assert(trimmedRow(402,345,226.3,321)==337);
     assert(trimmedRow(402,314,226.3,298)==314);
     assert(trimmedRow(402,650,503,626)==650);
+    // Empty metadata still reserves a row on some Home videos. Keep
+    // 16 points after the last visible line, never clip a real control.
+    for (double natural : {322.,337.,345.,362.}) {
+        double target = trimmedRow(402,natural,226.3,298);
+        double cut = natural - target;
+        assert(target == 314);
+        for (int i=0; i<100; ++i) {
+            assert(listHeight(402,natural,402,natural,cut)==target);
+            assert(listHeight(402,natural,402,target,cut)==target);
+            assert(compactExtent(402,natural,402,target,cut));
+            assert(rendererFits(402,natural,0,0,402,target,cut));
+            assert(rendererFits(402,natural,0,0,402,natural,cut));
+            assert(safePadding(natural,target,298,226.3,226.3,false,cut));
+            assert(!safePadding(natural,target,321,226.3,226.3,false,cut));
+            assert(!safePadding(natural,target,298,221,226.3,false,cut));
+        }
+    }
+    assert(trimmedRow(402,386,226.3,298)==386);
+    assert(trimmedRow(402,345,226.3,334)==345);
+    assert(trimmedRow(402,322,221,298)==322);
+    assert(trimmedRow(402,345,226.3,NAN)==345);
+    assert(listHeight(402,322,402,322,200)==322);
     assert(listHeight(402,302,402,302)==294);
     assert(listHeight(402,302,402,294)==294);
     assert(listHeight(402,322,402,342)==342);
