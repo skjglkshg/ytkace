@@ -985,7 +985,7 @@ This requires a YouTube restart to take effect.";
 "Remove Filter Chips" = "Remove Filter Chips";
 "Stop Feed Previews" = "Stop Feed Previews";
 "Don't play videos in the feed when you scroll or rest a finger on them." = "Don't play videos in the feed when you scroll or rest a finger on them.";
-"Hide the filter chips at the top of Home and Subscriptions." = "Hide the filter chips at the top of Home and Subscriptions.";
+"Hide the filter chips at the top of Home and Subscriptions." = "Hide filter chips and their space on Home, Subscriptions and search results.";
 "Remove Channel List" = "Remove Channel List";
 "Hide the list of channels on Subscriptions." = "Hide the list of channels on Subscriptions.";
 "Play Shorts Once" = "Play Shorts Once";
@@ -1442,6 +1442,8 @@ This requires a YouTube restart to take effect.";
 "The volume button that shows when you pause a Short." = "The volume button that shows when you pause a Short.";
 "The ✦ button in the top bar." = "The ✦ button in the top bar.";
 
+"Reduce Spacing Between Home Videos" = "Reduce Spacing Between Home Videos";
+"Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing." = "Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing.";
 "16:9 Thumbnails on Home" = "16:9 Thumbnails on Home";
 "16:9 Thumbnails in Search" = "16:9 Thumbnails in Search";
 "Show vertical videos with a wide thumbnail. Prefer high resolution when available." = "Show vertical videos with a wide thumbnail. Prefer high resolution when available.";

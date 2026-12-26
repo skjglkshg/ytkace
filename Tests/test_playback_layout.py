@@ -38,6 +38,15 @@ int main() {
     assert(bottomEdge(874,402,21,332)==332);
     assert(bottomEdge(402,874,34,874)==874);
     using row_motion::matches;
+    using row_motion::combinedHomeShift;
+    // Pagination can trim a preceding row in the same transaction.
+    assert(combinedHomeShift(277,146.5,277));
+    assert(combinedHomeShift(276.67,146.5,277));
+    assert(!combinedHomeShift(277,138.5,277));
+    assert(!combinedHomeShift(0,146.5,277));
+    assert(!combinedHomeShift(8,12,8));
+    assert(!combinedHomeShift(277,-146.5,277));
+    assert(!combinedHomeShift(277,NAN,277));
     assert(matches(128,128,false,true));
     assert(matches(64,128,true,true));
     assert(matches(192,128,true,true));

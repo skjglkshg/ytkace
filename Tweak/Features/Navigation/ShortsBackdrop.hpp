@@ -51,8 +51,18 @@ inline double controlBottom(double screen, double slot, double page, double page
     if (pager >= dock - 2 && pager <= dock + 2) return pager;
     return dock;
 }
+// Prepare an incoming page once when it is mostly visible, then once
+// at rest. The outgoing page and intermediate scroll ticks do no work.
+inline int arrivalPhase(double top, double height, double pager, bool dock) {
+    if (!dock || !(pager >= 240 && height >= pager - 6 && height <= pager + 6)) return 0;
+    const double distance = top < 0 ? -top : top;
+    return distance <= 1 ? 2 : (distance <= pager * .35 ? 1 : 0);
+}
+inline bool sameCenter(double x, double y, double px, double py) {
+    return x >= px - .5 && x <= px + .5 && y >= py - .5 && y <= py + .5;
+}
 inline double nativeY(double y, double placed, double original) {
-    return y == placed ? original : y;
+    return sameCenter(0, y, 0, placed) ? original : y;
 }
 // The channel dock is the only path that shortens the bottom controls.
 // Ignore a preloaded scrubber or a native line that failed to move.

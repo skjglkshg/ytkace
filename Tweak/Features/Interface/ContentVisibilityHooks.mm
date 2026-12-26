@@ -3342,7 +3342,9 @@ static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
 @property(nonatomic, weak) UICollectionView *feed;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) CFTimeInterval until;
-@property(nonatomic) CFTimeInterval last;
+@property(nonatomic) CFTimeInterval last, lastScan;
+@property(nonatomic) NSUInteger scannedLayouts;
+@property(nonatomic) CGFloat scannedOffset;
 @property(nonatomic) NSInteger cells, images, hidden;
 @property(nonatomic) NSUInteger layouts, reused;
 @end
@@ -3356,6 +3358,16 @@ static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
         self.last = 0;
         return;
     }
+    // Keep frame timing at the display rate. Only throttle the recursive
+    // image count when stationary and no layout or reuse has occurred.
+    BOOL first = !self.last;
+    double dt = first ? 0 : (link.timestamp - self.last) * 1000.0;
+    self.last = link.timestamp;
+    if (!first && dt <= 40 && !self.reused && self.layouts == self.scannedLayouts &&
+        !feed.tracking && !feed.dragging && !feed.decelerating &&
+        self.scannedOffset == feed.contentOffset.y && link.timestamp - self.lastScan < .032) return;
+    self.lastScan = link.timestamp;
+    self.scannedOffset = feed.contentOffset.y;
     NSArray *cells = feed.visibleCells;
     NSInteger images = 0, hidden = 0;
     for (UICollectionViewCell *cell in cells) {
@@ -3363,8 +3375,7 @@ static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
         int budget = 36;
         images += YTKACEFeedImages(cell.layer, &budget);
     }
-    double dt = self.last ? (link.timestamp - self.last) * 1000.0 : 0;
-    if (!self.last || dt > 40 || self.cells != (NSInteger)cells.count ||
+    if (first || dt > 40 || self.cells != (NSInteger)cells.count ||
         self.images != images || self.hidden != hidden || self.reused) {
         YTKACEDebugLog(@"feed-frame", @"%@ y=%.0f cells=%lu hidden=%ld imageLayers=%ld layouts=%lu reuse=%lu dt=%.1fms refreshing=%d id=%p h=%.0f",
             objc_getAssociatedObject(feed, &feedNameKey), feed.contentOffset.y, (unsigned long)cells.count,
@@ -3372,7 +3383,7 @@ static void YTKACEStageFeed(UICollectionView *feed, NSString *reason) {
             feed, CGRectGetHeight(feed.bounds));
         self.layouts = self.reused = 0;
     }
-    self.last = link.timestamp;
+    self.scannedLayouts = self.layouts;
     self.cells = cells.count;
     self.images = images;
     self.hidden = hidden;
@@ -3976,11 +3987,22 @@ static void YTKACEDidInsertPlayerOverlay(id receiver, SEL selector,
     }
 }
 
-static NSString *YTKACEOwnerName(id view) {
+static UIViewController *YTKACESubheaderOwner(id view) {
     for (UIResponder *r = [view isKindOfClass:UIResponder.class] ? view : nil; r; r = r.nextResponder) {
-        if ([r isKindOfClass:UIViewController.class]) return NSStringFromClass(r.class);
+        if ([r isKindOfClass:UIViewController.class]) return (UIViewController *)r;
     }
-    return @"-";
+    return nil;
+}
+
+// Search supplies the chip cloud before attaching its parent controller.
+// Match the controller's own browse ID at that point. Do not infer a chip
+// row from a blank region or from the height of the navigation bar.
+static BOOL YTKACESearchChipRow(id controller, id header) {
+    if (![controller isKindOfClass:NSClassFromString(@"YTChipCloudCollectionViewController")]) return NO;
+    NSString *key = YTKACEBrowseID(controller);
+    if (key.length) return [key isEqualToString:@"SEARCH"];
+    return YTKACESurfaceAncestor(controller, @"YTSearchResultsViewController") != nil ||
+           YTKACESurfaceAncestor(header, @"YTSearchResultsViewController") != nil;
 }
 
 // With the Home tabs layout the tabs row is the page's subheader. Handing
@@ -3991,9 +4013,9 @@ static IMP OriginalActiveSubheaderView;
 static id YTKACEActiveSubheaderView(id receiver, SEL selector) {
     id view = OriginalActiveSubheaderView == NULL ? nil
         : ((id (*)(id, SEL))OriginalActiveSubheaderView)(receiver, selector);
-    if (view != nil && YTKACEHideTopics() &&
-        [NSStringFromClass([view class]) containsString:@"TabTitles"]) {
-        return nil;
+    if (view && YTKACEHideTopics()) {
+        if ([NSStringFromClass([view class]) containsString:@"TabTitles"]) return nil;
+        if (YTKACESearchChipRow(YTKACESubheaderOwner(view), receiver)) return nil;
     }
     return view;
 }
@@ -4004,10 +4026,21 @@ static IMP OriginalTotalHeaderHeight;
 static double YTKACETotalHeaderHeight(id receiver, SEL selector, double parent, double header,
                                       double subheader) {
     if (subheader > 0.0 && YTKACEHideTopics()) {
-        SEL getter = NSSelectorFromString(@"subheaderViewController");
-        id controller = [receiver respondsToSelector:getter]
-            ? ((id (*)(id, SEL))objc_msgSend)(receiver, getter) : nil;
+        id controller = YTKACEFastChildSel(receiver, NSSelectorFromString(@"subheaderViewController"));
+        if (!controller) {
+            id view = YTKACEFastChildSel(receiver, NSSelectorFromString(@"subheaderView"));
+            UIViewController *owner = YTKACESubheaderOwner(view);
+            if ([owner isKindOfClass:NSClassFromString(@"YTChipCloudCollectionViewController")])
+                controller = owner;
+        }
         if (controller != nil && [NSStringFromClass([controller class]) containsString:@"TabTitles"]) {
+            subheader = 0.0;
+        } else if (YTKACESearchChipRow(controller, receiver)) {
+            static char loggedChipHeight;
+            if (YTKACEDebugLogsEnabled() && !objc_getAssociatedObject(controller, &loggedChipHeight)) {
+                objc_setAssociatedObject(controller, &loggedChipHeight, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                YTKACEDebugLog(@"topics", @"search chip height %.1f->0", subheader);
+            }
             subheader = 0.0;
         }
     }
@@ -4018,8 +4051,9 @@ static double YTKACETotalHeaderHeight(id receiver, SEL selector, double parent, 
 
 static void YTKACEEnableSubheaderBar(__unsafe_unretained id receiver, SEL selector,
                                      __unsafe_unretained id view) {
+    UIViewController *owner = YTKACESubheaderOwner(view);
     YTKACEDebugLog(@"topics", @"enable subheader view=%@ owner=%@ sub0=%@ tabsActive=%d",
-                   NSStringFromClass([view class]), YTKACEOwnerName(view),
+                   NSStringFromClass([view class]), owner ? NSStringFromClass(owner.class) : @"-",
                    [view isKindOfClass:UIView.class] && [(UIView *)view subviews].count
                        ? NSStringFromClass([(UIView *)view subviews].firstObject.class) : @"-",
                    YTKACEHomeTabsLayoutActive());
@@ -4027,7 +4061,10 @@ static void YTKACEEnableSubheaderBar(__unsafe_unretained id receiver, SEL select
         objc_setAssociatedObject(receiver, &YTKACETabsHeaderKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    BOOL hide = YTKACEHideTopicsHeaderFor(receiver);
+    // The search chip controller can be delivered directly, without a
+    // provider. Its row is independent of the Home tab titles setting.
+    BOOL hide = YTKACEHideTopicsHeaderFor(receiver) ||
+                (YTKACEHideTopics() && YTKACESearchChipRow(owner, receiver));
     if (hide) {
         YTKACECollapseSubheader(receiver);
         return;
@@ -4041,7 +4078,8 @@ static IMP OriginalChipBarImplUpdate;
 
 static void YTKACEChipBarForward(IMP original, id receiver, SEL selector, id collectionViewController,
                                  id host, id renderer, id browseIdentifier, id sectionList) {
-    if (YTKACEHideTopicsHeader()) return;
+    if (YTKACEHideTopicsHeader() || ([browseIdentifier isKindOfClass:NSString.class] &&
+        [browseIdentifier isEqualToString:@"SEARCH"] && YTKACEHideTopics())) return;
     if (original != NULL) {
         ((void (*)(id, SEL, id, id, id, id, id))original)(
             receiver, selector, collectionViewController, host, renderer,

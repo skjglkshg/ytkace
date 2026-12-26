@@ -1,5 +1,6 @@
 #include "../Navigation/ShortsBackdrop.hpp"
 #include "PausedLens.hpp"
+#include <vector>
 #import "../../YTKACE.h"
 #import "../../Runtime/Localization.h"
 #import "../../Runtime/Hooking.h"
@@ -159,13 +160,6 @@ static void ReelElementMove(UIView *view, SEL cmd) {
     }
 }
 
-static BOOL YTKACEAnyShortsActionHidden(void) {
-    for (NSArray<NSString *> *rule in YTKACEShortsRules()) {
-        if (YTKACEFeatureEnabled(rule.firstObject)) return YES;
-    }
-    return NO;
-}
-
 static NSArray<NSArray<NSString *> *> *YTKACEShortsRules(void) {
     static NSArray<NSArray<NSString *> *> *rules;
     static dispatch_once_t onceToken;
@@ -206,13 +200,14 @@ static void YTKACECollectRailMetrics(UIView *view,
     NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
     if (YTKACEIsIdentifiedRailButton(identifier)) {
         // Note side buttons we don't know by name yet (once each), like Ask.
-        static NSMutableSet<NSString *> *noted;
-        if (noted == nil) noted = [NSMutableSet set];
-        NSSet *known = [NSSet setWithArray:@[@"id.reel_like_button", @"id.reel_comment_button",
-            @"id.reel_share_button", @"id.reel_remix_button", @"id.reel_pivot_button"]];
-        if (![known containsObject:identifier] && ![noted containsObject:identifier]) {
-            [noted addObject:identifier];
-            YTKACEDebugLog(@"shorts", @"side button %@ label=%@", identifier, view.accessibilityLabel ?: @"");
+        if (YTKACEDebugLogsEnabled()) {
+            static NSMutableSet<NSString *> *noted;
+            if (!noted) noted = [NSMutableSet setWithArray:@[@"id.reel_like_button", @"id.reel_comment_button",
+                @"id.reel_share_button", @"id.reel_remix_button", @"id.reel_pivot_button"]];
+            if (![noted containsObject:identifier]) {
+                [noted addObject:identifier];
+                YTKACEDebugLog(@"shorts", @"side button %@ label=%@", identifier, view.accessibilityLabel ?: @"");
+            }
         }
         // Size Save by Like, Comment or Share only. Others (Sound) differ.
         BOOL reference = [identifier isEqualToString:@"id.reel_like_button"] ||
@@ -276,9 +271,33 @@ static BOOL YTKACEHasChildWithIdentifier(UIView *view, NSString *identifier) {
     return NO;
 }
 
+// Read each preference once per pass, so all siblings see the same
+// settings without a defaults lookup per rule per view.
+struct ShortsVisibility {
+    BOOL channel, links, save, ask, compact;
+    NSMutableArray<NSString *> *identifiers;
+};
+static ShortsVisibility ShortsVisibilityForLayout() {
+    ShortsVisibility enabled = {};
+    for (NSArray<NSString *> *rule in YTKACEShortsRules()) {
+        NSString *key = rule.firstObject;
+        if (!YTKACEFeatureEnabled(key)) continue;
+        enabled.compact = YES;
+        if ([key isEqualToString:@"YTKACE.Preference.Shorts.ChannelHidden"]) enabled.channel = YES;
+        else if ([key isEqualToString:@"YTKACE.Preference.Shorts.LinksHidden"]) enabled.links = YES;
+        else if ([key isEqualToString:@"YTKACE.Preference.Shorts.SaveHidden"]) enabled.save = YES;
+        else if ([key isEqualToString:@"YTKACE.Preference.Shorts.AskHidden"]) enabled.ask = YES;
+        else {
+            if (!enabled.identifiers) enabled.identifiers = [NSMutableArray array];
+            for (NSUInteger i = 1; i < rule.count; ++i) [enabled.identifiers addObject:rule[i]];
+        }
+    }
+    return enabled;
+}
+
 static BOOL YTKACEShortsActionHidden(UIView *view,
                                      UIView *root,
-                                     const YTKACERailMetrics *metrics) {
+                                     const YTKACERailMetrics *metrics, const ShortsVisibility &rules) {
     if (view.tag == YTKACEShortsDownloadTag ||
         [view.accessibilityIdentifier hasPrefix:@"YTKACE"]) {
         return NO;
@@ -286,11 +305,11 @@ static BOOL YTKACEShortsActionHidden(UIView *view,
     NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
     // Groups without an id of their own: the channel (avatar and name) and
     // the row of links under the title.
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.ChannelHidden") &&
+    if (rules.channel &&
         view.accessibilityIdentifier.length == 0 && YTKACEHasChildWithIdentifier(view, @"decorated-avatar-id")) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.LinksHidden") &&
+    if (rules.links &&
         view.accessibilityIdentifier.length == 0 && YTKACEHasChildWithIdentifier(view, @"id.reel_multi_format_link")) {
         return YES;
     }
@@ -298,44 +317,33 @@ static BOOL YTKACEShortsActionHidden(UIView *view,
         view.accessibilityIdentifier.length != 0 ||
         view.accessibilityLabel.length != 0;
     if (!actionable) return NO;
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.SaveHidden") &&
+    if (rules.save &&
         YTKACEShortsIsSaveButton(view, root, metrics)) {
         return YES;
     }
-    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Shorts.AskHidden") && YTKACEShortsIsAskButton(identifier)) {
+    if (rules.ask && YTKACEShortsIsAskButton(identifier)) {
         return YES;
     }
-    for (NSArray<NSString *> *rule in YTKACEShortsRules()) {
-        if (!YTKACEFeatureEnabled(rule.firstObject)) continue;
-        for (NSUInteger index = 1; index < rule.count; index++) {
-            NSString *needle = rule[index];
-            if (identifier.length != 0 && [identifier containsString:needle]) {
-                return YES;
-            }
-        }
+    if (identifier.length) {
+        for (NSString *needle in rules.identifiers)
+            if ([identifier containsString:needle]) return YES;
     }
     return NO;
 }
 
 static void YTKACEApplyShortsVisibilityWalk(UIView *view,
                                             UIView *root,
-                                            const YTKACERailMetrics *metrics) {
+                                            const YTKACERailMetrics *metrics, const ShortsVisibility &rules) {
     if (IsRemixButton(view)) {
         YTKACEUpdateRemixButton(view);
     } else {
         if (objc_getAssociatedObject(view, &remixOwned))
             objc_setAssociatedObject(view, &remixOwned, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        YTKACESetShortsHidden(view, YTKACEShortsActionHidden(view, root, metrics));
+        YTKACESetShortsHidden(view, YTKACEShortsActionHidden(view, root, metrics, rules));
     }
     for (UIView *subview in view.subviews) {
-        YTKACEApplyShortsVisibilityWalk(subview, root, metrics);
+        YTKACEApplyShortsVisibilityWalk(subview, root, metrics, rules);
     }
-}
-
-static void YTKACEApplyShortsActionVisibility(UIView *view) {
-    YTKACERailMetrics metrics = {0.0, 0.0, 0.0, NO};
-    YTKACECollectRailMetrics(view, view, &metrics);
-    YTKACEApplyShortsVisibilityWalk(view, view, &metrics);
 }
 
 static BOOL YTKACEIsShortsActionIdentifier(NSString *identifier) {
@@ -479,88 +487,79 @@ static UIView *YTKACEShortsRailGroup(UIView *action, UIView *root) {
     return YTKACEShortsPlaybackOverlay(action, root) ?: root;
 }
 
-static void YTKACECollectRailWalk(UIView *view,
-                                  UIView *root,
-                                  const YTKACERailMetrics *metrics,
-                                  NSMutableArray<UIView *> *views) {
-    if (view.tag != YTKACEShortsDownloadTag &&
-        YTKACEIsShortsActionView(view, root, metrics) &&
-        // ⋯ sits above the rail, not in it, so closing gaps must not move it.
-        ![view.accessibilityIdentifier.lowercaseString containsString:@"more"]) {
-        // Judge "on screen" against the Short's own overlay, not the view being
-        // laid out. Several layout passes run with different roots; checking
-        // against a short root dropped the lower buttons and the passes
-        // disagreed, landing Like on the download button.
-        UIView *group = YTKACEShortsRailGroup(view, root);
-        CGRect frame = [view convertRect:view.bounds toView:group];
-        if (CGRectGetWidth(frame) > 20.0 && CGRectGetHeight(frame) > 20.0 &&
-            CGRectGetMidX(frame) > CGRectGetWidth(group.bounds) * 0.55 &&
-            CGRectGetMidY(frame) >= 0.0 &&
-            CGRectGetMidY(frame) <= CGRectGetHeight(group.bounds)) {
-            [views addObject:view];
-        }
-    }
-    for (UIView *subview in view.subviews) {
-        YTKACECollectRailWalk(subview, root, metrics, views);
-    }
+// Read the pre-compaction geometry without resetting the transform of
+// every visible button on every component layout. Keep groups page-local.
+struct YTKACERailItem {
+    UIView *button;
+    UIView *group;
+    CGFloat y;
+    BOOL gap;
+};
+
+static CGRect RailNaturalFrame(UIView *button, UIView *group) {
+    CGRect frame = [button convertRect:button.bounds toView:group];
+    NSValue *saved = objc_getAssociatedObject(button, YTKACEShortsRailTransformAssociation);
+    if (!saved || !button.superview) return frame;
+    CGAffineTransform base = saved.CGAffineTransformValue, current = button.transform;
+    if (CGAffineTransformEqualToTransform(base, current)) return frame;
+    // Convert only the local translation. This also works when the page
+    // itself is scaled or translated during a transition.
+    CGPoint shift = CGPointMake(current.tx - base.tx, current.ty - base.ty);
+    CGPoint start = [button.superview convertPoint:CGPointZero toView:group];
+    CGPoint end = [button.superview convertPoint:shift toView:group];
+    return CGRectOffset(frame, start.x - end.x, start.y - end.y);
 }
 
-static void YTKACECompactShortsRail(UIView *root) {
-    BOOL compact = YTKACEAnyShortsActionHidden();
-    NSMutableArray<UIView *> *actions = [NSMutableArray array];
-    YTKACERailMetrics metrics = {0.0, 0.0, 0.0, NO};
-    YTKACECollectRailMetrics(root, root, &metrics);
-    YTKACECollectRailWalk(root, root, &metrics, actions);
-    for (UIView *action in actions) {
-        NSValue *baselineValue = objc_getAssociatedObject(
-            action, YTKACEShortsRailTransformAssociation);
-        if (!compact) {
-            if (baselineValue) {
-                action.transform = baselineValue.CGAffineTransformValue;
-                objc_setAssociatedObject(action, YTKACEShortsRailTransformAssociation, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            continue;
+static void YTKACECollectRailWalk(UIView *view, UIView *root, const YTKACERailMetrics *metrics,
+                                  std::vector<YTKACERailItem> &items) {
+    if (view.tag != YTKACEShortsDownloadTag &&
+        YTKACEIsShortsActionView(view, root, metrics) &&
+        ![view.accessibilityIdentifier.lowercaseString containsString:@"more"]) {
+        UIView *group = YTKACEShortsRailGroup(view, root);
+        CGRect frame = RailNaturalFrame(view, group);
+        if (CGRectGetWidth(frame) > 20.0 && CGRectGetHeight(frame) > 20.0 &&
+            CGRectGetMidX(frame) > CGRectGetWidth(group.bounds) * 0.55 &&
+            CGRectGetMidY(frame) >= 0.0 && CGRectGetMidY(frame) <= CGRectGetHeight(group.bounds)) {
+            BOOL gap = view.hidden && (objc_getAssociatedObject(view, YTKACEShortsHiddenAssociation) ||
+                                       objc_getAssociatedObject(view, &remixOwned));
+            items.push_back({view, group, CGRectGetMinY(frame), gap});
         }
-        if (baselineValue == nil) {
-            baselineValue = [NSValue valueWithCGAffineTransform:action.transform];
-            objc_setAssociatedObject(action,
-                YTKACEShortsRailTransformAssociation, baselineValue,
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        action.transform = baselineValue.CGAffineTransformValue;
     }
-    if (!compact) return;
-    NSMutableString *railLog = [NSMutableString string];
-    for (UIView *action in actions) {
-        NSValue *baselineValue = objc_getAssociatedObject(
-            action, YTKACEShortsRailTransformAssociation);
-        CGFloat offset = 0.0;
-        if (!action.hidden) {
-            UIView *group = YTKACEShortsRailGroup(action, root);
-            CGFloat actionY = CGRectGetMinY(
-                [action convertRect:action.bounds toView:root]);
-            for (UIView *candidate in actions) {
-                if (!candidate.hidden) continue;
-                if (YTKACEShortsRailGroup(candidate, root) != group) continue;
-                if (!objc_getAssociatedObject(candidate, YTKACEShortsHiddenAssociation) &&
-                    !objc_getAssociatedObject(candidate, &remixOwned)) continue;
-                CGFloat hiddenY = CGRectGetMinY(
-                    [candidate convertRect:candidate.bounds toView:root]);
-                if (hiddenY > actionY) {
-                    offset += 64.0;
-                }
-            }
-        }
-        action.transform = CGAffineTransformTranslate(
-            baselineValue.CGAffineTransformValue, 0.0, offset);
-        [railLog appendFormat:@" %@%@@%.0f+%.0f",
-            action.accessibilityIdentifier.length ? [action.accessibilityIdentifier stringByReplacingOccurrencesOfString:@"id.reel_" withString:@""] : @"save",
-            action.hidden ? @"(h)" : @"",
-            CGRectGetMinY([action convertRect:action.bounds toView:root]) - offset, offset];
-    }
+    for (UIView *child in view.subviews) YTKACECollectRailWalk(child, root, metrics, items);
+}
+
+static void YTKACECompactShortsRail(UIView *root, const YTKACERailMetrics *metrics, BOOL compact) {
+    std::vector<YTKACERailItem> actions;
+    YTKACECollectRailWalk(root, root, metrics, actions);
     static NSString *lastRailLog;
     static NSUInteger railLogs;
-    if (![railLog isEqualToString:lastRailLog] && railLogs++ < 40) {
+    NSMutableString *railLog = compact && railLogs < 40 && YTKACEDebugLogsEnabled()
+        ? [NSMutableString string] : nil;
+    for (const auto &item : actions) {
+        UIView *action = item.button;
+        NSValue *saved = objc_getAssociatedObject(action, YTKACEShortsRailTransformAssociation);
+        if (!compact && !saved) continue;
+        CGAffineTransform base = saved ? saved.CGAffineTransformValue : action.transform;
+        if (compact && !saved) {
+            objc_setAssociatedObject(action, YTKACEShortsRailTransformAssociation,
+                [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (!compact) {
+            objc_setAssociatedObject(action, YTKACEShortsRailTransformAssociation, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CGFloat offset = 0;
+        if (compact && !action.hidden) {
+            for (const auto &other : actions)
+                if (other.gap && other.group == item.group && other.y > item.y) offset += 64;
+        }
+        CGAffineTransform target = CGAffineTransformTranslate(base, 0, offset);
+        if (!CGAffineTransformEqualToTransform(action.transform, target)) action.transform = target;
+        if (railLog) [railLog appendFormat:@" %@%@@%.0f+%.0f",
+            action.accessibilityIdentifier.length ? [action.accessibilityIdentifier stringByReplacingOccurrencesOfString:@"id.reel_" withString:@""] : @"save",
+            action.hidden ? @"(h)" : @"", item.y, offset];
+    }
+    if (railLog.length && ![railLog isEqualToString:lastRailLog]) {
+        ++railLogs;
         lastRailLog = [railLog copy];
         YTKACEDebugLog(@"shorts", @"rail%@", railLog);
     }
@@ -572,8 +571,11 @@ static void ArrangeRail(UIView *root) {
     if (arranging) return;
     arranging = YES;
     [UIView performWithoutAnimation:^{
-        YTKACEApplyShortsActionVisibility(root);
-        YTKACECompactShortsRail(root);
+        YTKACERailMetrics metrics = {0.0, 0.0, 0.0, NO};
+        YTKACECollectRailMetrics(root, root, &metrics);
+        const auto rules = ShortsVisibilityForLayout();
+        YTKACEApplyShortsVisibilityWalk(root, root, &metrics, rules);
+        YTKACECompactShortsRail(root, &metrics, rules.compact);
     }];
     arranging = NO;
 }

@@ -1,6 +1,12 @@
 #pragma once
 #include <cmath>
 namespace row_motion {
+// A Home pagination batch can also remove 8pt of padding from the row
+// immediately above this thumbnail. Require the full observed shrink.
+inline bool combinedHomeShift(double dh, double dy, double gap) {
+    return gap >= 48 && gap <= 800 && std::abs(dh - gap) <= 2 &&
+           std::abs(dy - gap * .5 - 8) <= 1;
+}
 // The centre moves by half the lost height. Rows below move by a whole
 // gap per resized row. Do not catch ordinary sheet or scrolling motion.
 inline bool matches(double delta, double gap, bool position, bool shrinking) {

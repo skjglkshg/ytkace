@@ -956,7 +956,7 @@ This requires a YouTube restart to take effect." = "✅ 再生の復帰機能は
 "Remove Filter Chips" = "フィルタチップを非表示";
 "Stop Feed Previews" = "フィードのプレビューを停止";
 "Don't play videos in the feed when you scroll or rest a finger on them." = "スクロール中や指を置いたときにフィードの動画を再生しません。";
-"Hide the filter chips at the top of Home and Subscriptions." = "ホームと登録チャンネルの上部にあるフィルタチップを非表示にします。";
+"Hide the filter chips at the top of Home and Subscriptions." = "ホーム、登録チャンネル、検索結果の上部にあるフィルタチップとその余白を非表示にします。";
 "Remove Channel List" = "チャンネル一覧を非表示";
 "Hide the list of channels on Subscriptions." = "登録チャンネルのチャンネル一覧を非表示にします。";
 "Play Shorts Once" = "ショートを1回だけ再生";
@@ -1425,6 +1425,8 @@ This requires a YouTube restart to take effect." = "✅ 再生の復帰機能は
 "The volume button that shows when you pause a Short." = "Shorts を一時停止すると表示される音量ボタン。";
 "The ✦ button in the top bar." = "トップバーの ✦ ボタン。";
 
+"Reduce Spacing Between Home Videos" = "ホームの動画間の余白を狭くする";
+"Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing." = "文字が切れない場合に、動画情報の下の余白を16ptに縮めます。オフでは元の間隔を使います。";
 "16:9 Thumbnails on Home" = "ホームの縦動画サムネを16:9で表示";
 "16:9 Thumbnails in Search" = "検索結果の縦動画サムネを16:9で表示";
 "Show vertical videos with a wide thumbnail. Prefer high resolution when available." = "通常の縦動画を横長のサムネイルで表示します。取得できる場合は高画質版を使います。";

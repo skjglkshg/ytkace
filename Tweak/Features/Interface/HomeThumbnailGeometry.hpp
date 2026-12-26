@@ -95,6 +95,15 @@ inline double trimmedRow(double width, double row, double bottom, double metaEnd
 inline double listHeight(double width, double original, double currentWidth, double currentHeight) {
     return sameCard(width, original, currentWidth, currentHeight) ? currentHeight - 8 : currentHeight;
 }
+// Only an exact list-only trim may extend the inner renderer into the
+// clipped padding. A changed title, width or reused row invalidates it.
+inline bool compactExtent(double width, double original, double currentWidth, double currentHeight) {
+    return sameCard(width, original, currentWidth, currentHeight + 8.0);
+}
+inline bool rendererFits(double width, double original, double x, double y, double w, double h) {
+    return std::abs(x) <= 1 && std::abs(y) <= 1 &&
+        (sameCard(width, original, w, h) || compactExtent(width, original, w, h));
+}
 inline bool safePadding(double natural, double current, double end, double thumb,
                         double originalThumb, bool clipped) {
     if (!(end > thumb && current - end >= 15 && !clipped)) return false;

@@ -46,6 +46,21 @@ int main() {
     assert(shorts_backdrop::nativeY(704,704,720)-16 == 704);
     assert(shorts_backdrop::nativeY(720,704,720)-16 == 704);
     assert(shorts_backdrop::nativeY(680,704,720)-16 == 664);
+    using shorts_backdrop::arrivalPhase;
+    assert(arrivalPhase(250,792,792,true)==1);
+    assert(arrivalPhase(-250,792,792,true)==1);
+    assert(arrivalPhase(0.33,791,792,true)==2);
+    assert(arrivalPhase(400,792,792,true)==0);
+    assert(arrivalPhase(0,792,792,false)==0);
+    assert(arrivalPhase(0,128,792,true)==0);
+    assert(arrivalPhase(NAN,792,792,true)==0);
+    assert(shorts_backdrop::sameCenter(360.33,704.33,360,704));
+    assert(!shorts_backdrop::sameCenter(360,720,360,704));
+    assert(!shorts_backdrop::sameCenter(355,704,360,704));
+    double placed = 704;
+    for (int i=0; i<100; ++i)
+        placed = shorts_backdrop::nativeY(placed+1./3,704,720)-16;
+    assert(placed == 704);
     using shorts_backdrop::controlsLift;
     assert(controlsLift(true,792,776,776)==16);
     assert(controlsLift(true,791,776,775)==15);

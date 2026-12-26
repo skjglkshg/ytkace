@@ -2327,6 +2327,10 @@ static IMP originalReelRootLayout;
 static NSHashTable<UIView *> *shortsTracks;
 static CGFloat shortsFloorInset;
 static CFTimeInterval shortsLastMotion;
+static __weak UIScrollView *pendingShortsPager;
+static __weak UIView *arrivingShortsCell;
+static CGFloat arrivingShortsY;
+static int arrivingShortsPhase;
 static CGFloat shortsStableEdge;
 static CGSize shortsScreenSize;
 static __weak UIView *shortsStablePager;
@@ -2388,12 +2392,15 @@ static void RestoreShortsPlacement(UIView *track) {
 // Move the actual interactive UIView, never just its drawing layer.
 static NSHashTable<UIView *> *liftedShortsControls;
 static char shortsControlPlacement;
+static BOOL SameShortsCenter(CGPoint current, CGPoint saved) {
+    return shorts_backdrop::sameCenter(current.x, current.y, saved.x, saved.y);
+}
 static void RestoreShortsControl(UIView *view) {
     NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
     if (!saved) return;
     CGRect placement = saved.CGRectValue;
     objc_setAssociatedObject(view, &shortsControlPlacement, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (CGPointEqualToPoint(view.center, placement.origin))
+    if (SameShortsCenter(view.center, placement.origin))
         view.center = CGPointMake(placement.size.width, placement.size.height);
 }
 
@@ -2426,7 +2433,7 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
                 if (page == YTKACEVisibleReelRoot.viewIfLoaded) break;
             }
             NSValue *placed = objc_getAssociatedObject(view, &shortsControlPlacement);
-            if (placed && CGPointEqualToPoint(placed.CGRectValue.origin, view.center))
+            if (placed && SameShortsCenter(placed.CGRectValue.origin, view.center))
                 frame.origin.y += placed.CGRectValue.size.height - view.center.y;
             if (view != root && view.clipsToBounds && frame.size.height < raw*.85 &&
                 (CGRectGetMaxY(frame) < raw * .38 || frame.origin.y >= raw)) continue;
@@ -2481,13 +2488,13 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
             NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
             CGRect prior = saved.CGRectValue;
             CGPoint origin = view.center;
-            if (saved && prior.origin.x == origin.x)
+            if (saved && fabs(prior.origin.x - origin.x) <= .5)
                 origin.y = shorts_backdrop::nativeY(origin.y, prior.origin.y, prior.size.height);
             CGPoint point = [view.superview convertPoint:origin toView:window];
             point.y -= lift;
             CGPoint target = [view.superview convertPoint:point fromView:window];
             if (!std::isfinite(target.y) || fabs(target.y-origin.y)>24 || fabs(target.x-origin.x)>1) continue;
-            if (saved && CGPointEqualToPoint(target, view.center)) continue;
+            if (saved && SameShortsCenter(target, view.center)) continue;
             view.center = target;
             // UIView.performWithoutAnimation does not cancel a position
             // animation already installed by the original layout.
@@ -2507,6 +2514,9 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
         }
     }];
     aligningScrubber = NO;
+    // Individual component updates can legitimately contain no controls.
+    // Reporting them as full pages alternated the totals on every layout.
+    if (!YTKACEDebugLogsEnabled() || (partial && !left && !right)) return;
     static NSUInteger lastLeft, lastRight;
     static CGFloat lastLift;
     if (lift != lastLift || left != lastLeft || right != lastRight) {
@@ -2998,6 +3008,9 @@ static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector,
         shortsStablePager = nil;
         shortsStableEdge = 0;
         shortsLastMotion = 0;
+        pendingShortsPager = nil;
+        arrivingShortsCell = nil;
+        arrivingShortsPhase = 0;
         shortsFloorInset = 0;
         RestoreShortsPlacements();
         [shortsTracks removeAllObjects];
@@ -4566,6 +4579,60 @@ static void YTKACEScheduleShortsReclip(UIScrollView *pager, NSUInteger generatio
     });
 }
 
+// A preloaded page can finish its overlay layout before the previous
+// Short leaves. Do not wait for the 90ms floor check to position its
+// controls. Inspect direct pager children only, never request a layout.
+static void PrepareArrivingShort(UIScrollView *pager) {
+    if (aligningScrubber || !shortsReplacement || shortsReplacement.hidden ||
+        shortsReplacement.window != pager.window || leavingReel ||
+        ![pager isDescendantOfView:YTKACEVisibleReelRoot.viewIfLoaded]) return;
+    for (UIView *child in pager.subviews) {
+        if (![child isKindOfClass:UICollectionViewCell.class] || child.hidden ||
+            child.bounds.size.width < pager.bounds.size.width * .85) continue;
+        CGFloat y = child.frame.origin.y;
+        int phase = shorts_backdrop::arrivalPhase(y - pager.bounds.origin.y, child.bounds.size.height,
+                                                  pager.bounds.size.height, true);
+        if (!phase) continue;
+        if (child == arrivingShortsCell && fabs(arrivingShortsY - y) <= 1 &&
+            phase <= arrivingShortsPhase) return;
+        arrivingShortsCell = child;
+        arrivingShortsY = y;
+        arrivingShortsPhase = phase;
+        YTKACEPrepareReelSpacing(child);
+        YTKACEDebugLog(@"shorts-arrival", @"phase=%d offset=%.1f", phase, y - pager.bounds.origin.y);
+        return;
+    }
+    arrivingShortsCell = nil;
+    arrivingShortsPhase = 0;
+}
+
+// Coalesce offset callbacks. A fast swipe should not leave one pending
+// timer per frame. Keep the existing final check for deceleration.
+static void CheckShortsAfterMotion(UIScrollView *pager, CFTimeInterval delay) {
+    pendingShortsPager = pager;
+    __weak UIScrollView *weak = pager;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIScrollView *current = weak;
+        if (!current || pendingShortsPager != current) return;
+        pendingShortsPager = nil;
+        if (!current.window || shortsPager != current) return;
+        CFTimeInterval last = shortsLastMotion;
+        CFTimeInterval remaining = .090 - (CACurrentMediaTime() - last);
+        if (remaining > .001) {
+            CheckShortsAfterMotion(current, remaining);
+            return;
+        }
+        YTKACEUpdateShortsFloor(shortsBar);
+        if (current.decelerating || current.dragging || current.tracking) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (last == shortsLastMotion && weak.window && shortsPager == weak)
+                    YTKACEUpdateShortsFloor(shortsBar);
+            });
+        }
+    });
+}
+
 static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
     static Class pagerClass;
     static Class rootClass;
@@ -4583,21 +4650,8 @@ static void YTKACEShortsSeeThrough(UIScrollView *receiver) {
             shortsFloorInset = 0;
             YTKACEUpdateShortsFloor(shortsBar);
         }
-        // Recheck after the last offset, including swipes within the same pager.
-        static NSUInteger generation;
-        NSUInteger ticket = ++generation;
-        __weak UIScrollView *weakPager = receiver;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (ticket != generation || !weakPager.window || shortsPager != weakPager) return;
-            YTKACEUpdateShortsFloor(shortsBar);
-            // The last content offset can precede the end of deceleration.
-            if (weakPager.decelerating || weakPager.dragging || weakPager.tracking) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                    if (ticket == generation && weakPager.window && shortsPager == weakPager)
-                        YTKACEUpdateShortsFloor(shortsBar);
-                });
-            }
-        });
+        PrepareArrivingShort(receiver);
+        if (pendingShortsPager != receiver) CheckShortsAfterMotion(receiver, .090);
         return;
     }
     if (!receiver.isDragging && !receiver.isDecelerating) return;

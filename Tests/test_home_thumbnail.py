@@ -6,6 +6,42 @@ import unittest
 
 
 class HomeThumbnailTest(unittest.TestCase):
+    def test_compact_toggle_is_independent_and_opt_in(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        key = '"YTKACE.Preference.Feed.HomeCompactSpacing"'
+        defaults = (root / "Tweak/Runtime/Preferences.mm").read_text()
+        settings = (root / "Tweak/Settings/YTKACESettingsPages.mm").read_text()
+        hooks = (root / "Tweak/Features/Interface/OverlayVisibilityHooks.mm").read_text()
+        self.assertIn(key + ": @NO", defaults)
+        self.assertEqual(settings.count(key), 1)
+        self.assertIn("CompactHomeKey = @" + key, hooks)
+        for language in ("ja", "en"):
+            strings = (root / f"Resources/YTKACE.bundle/{language}.lproj/Localizable.strings").read_text()
+            self.assertEqual(strings.count('"Reduce Spacing Between Home Videos" ='), 1)
+        trim = hooks.split("static void TrimHomePadding(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("YTKACEFeatureEnabled(CompactHomeKey)", trim)
+        self.assertIn("YTKACEIsHomeThumbnailFeed(feed)", trim)
+        self.assertNotIn("HomeThumbFeed(", trim)
+        change = hooks.split("if ([key isEqualToString:CompactHomeKey])", 1)[1].split("return;", 1)[0]
+        self.assertIn("ReleaseHomePadding(", change)
+        self.assertIn("RefreshHomeExtent(", change)
+        self.assertNotIn("RestoreHomeThumb(", change)
+
+    def test_search_filter_height_and_view_share_setting(self):
+        code = (pathlib.Path(__file__).resolve().parents[1] /
+                "Tweak/Features/Interface/ContentVisibilityHooks.mm").read_text()
+        row = code.split("static BOOL YTKACESearchChipRow(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("YTChipCloudCollectionViewController", row)
+        self.assertIn('isEqualToString:@"SEARCH"', row)
+        self.assertIn("YTSearchResultsViewController", row)
+        for function in ("YTKACEActiveSubheaderView", "YTKACETotalHeaderHeight", "YTKACEEnableSubheaderBar"):
+            body = code.split(" " + function + "(", 1)[1].split("\n}", 1)[0]
+            self.assertIn("YTKACEHideTopics()", body)
+            self.assertIn("YTKACESearchChipRow(", body)
+        height = code.split("static double YTKACETotalHeaderHeight(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("subheader = 0.0", height.split("YTKACESearchChipRow(", 1)[1])
+        self.assertIn("receiver, selector, parent, header, subheader", height)
+
     def test_card_geometry(self):
         source = r"""
 #include "Tweak/Features/Interface/HomeThumbnailGeometry.hpp"
@@ -84,6 +120,24 @@ int main() {
     assert(listHeight(402,302,402,294)==294);
     assert(listHeight(402,322,402,342)==342);
     assert(listHeight(402,322,390,322)==322);
+    // Keep the original renderer even if Texture constrains it a second
+    // time to the shortened list height. Reuse and rotation invalidate it.
+    for (double natural : {302.,318.,322.,329.33,345.}) {
+        double list = listHeight(402,natural,402,natural);
+        assert(compactExtent(402,natural,402,list));
+        assert(listHeight(402,natural,402,list) == list);
+        assert(rendererFits(402,natural,0,0,402,natural));
+        assert(rendererFits(402,natural,0,0,402,list));
+        assert(safePadding(natural,list,natural-24,226,226,false));
+        assert(!safePadding(natural,list,natural-24,221,226,false));
+        assert(!safePadding(natural,list,natural-24,226,226,true));
+        assert(!compactExtent(402,natural,402,natural));
+        assert(!compactExtent(402,natural,390,list));
+        assert(!rendererFits(402,natural,0,0,402,list-8));
+        assert(!rendererFits(402,natural,0,12,402,list));
+        assert(!rendererFits(402,natural,0,0,390,list));
+    }
+    assert(!rendererFits(402,322,0,0,402,NAN));
     assert(safePadding(302,294,278,226,226,false));
     assert(!safePadding(302,294,278,226,226,true));
     assert(!safePadding(322,314,292,221,226,false));
