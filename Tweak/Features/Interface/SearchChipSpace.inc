@@ -2,7 +2,7 @@
 
 // Only a confirmed search chip cloud can opt a combo into this repair.
 // Keep ownership on the results list, not the shared navigation controller.
-static char searchChipMarker, searchInsetKey, searchChipSample, searchChipPending;
+static char searchChipMarker, searchInsetKey, searchChipSample, searchChipPending, searchRefreshKey;
 @interface YTKACESearchInset : NSObject
 @property(nonatomic, weak) UIView *combo;
 @property(nonatomic) CGFloat original, applied;
@@ -58,10 +58,20 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
     BOOL busy = feed.dragging || feed.tracking || feed.decelerating || feed.refreshControl.refreshing;
     CGFloat adjusted = feed.adjustedContentInset.top;
     CGPoint offset = feed.contentOffset;
+    // Remember only a refresh at the upper limit. If the user starts
+    // scrolling the results, the old anchor must never pull them back.
+    NSNumber *anchor = objc_getAssociatedObject(feed, &searchRefreshKey);
+    if (!hide || ((feed.tracking || feed.dragging) && offset.y > -adjusted + 1.5)) {
+        if (anchor) objc_setAssociatedObject(feed, &searchRefreshKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor = nil;
+    } else if (feed.refreshControl.refreshing && !anchor && offset.y <= -adjusted + 1.5) {
+        anchor = @(-adjusted);
+        objc_setAssociatedObject(feed, &searchRefreshKey, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (busy || feed.hasUncommittedUpdates) {
         // The last layout at the scroll limit can still report a drag or
         // refresh. Coalesce one follow-up and never poll an idle screen.
-        if (allowDeferral && feed.window && (!hide || offset.y <= -adjusted + 1.5) &&
+        if (allowDeferral && feed.window && (!hide || anchor || offset.y <= -adjusted + 1.5) &&
             !objc_getAssociatedObject(feed, &searchChipPending)) {
             objc_setAssociatedObject(feed, &searchChipPending, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             __weak UICollectionView *weakFeed = feed;
@@ -75,6 +85,12 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
         return;
     }
     BOOL pinned = search_chips::pinned(offset.y, adjusted, busy);
+    if (anchor) {
+        // UIKit may have restored the inset before releasing the old
+        // offset. Only reuse the anchor if it is still the exact old top.
+        if (!pinned && fabs(offset.y - anchor.doubleValue) <= 1.5) pinned = YES;
+        objc_setAssociatedObject(feed, &searchRefreshKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     CGFloat original = owned ? state.original : inset.top;
     CGFloat gap = 0;
     UIView *combo = nil;
@@ -104,25 +120,37 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
         if (firstY == CGFLOAT_MAX) return;
         NSNumber *measured = objc_getAssociatedObject(combo, &searchChipMarker);
         CGFloat natural = adjusted + original - inset.top;
-        gap = search_chips::reserved(barEnd, listTop, firstY, natural, measured.doubleValue);
+        gap = search_chips::correction(barEnd, listTop, firstY, natural, measured.doubleValue, original - inset.top);
         if (YTKACEDebugLogsEnabled() && !objc_getAssociatedObject(feed, &searchChipSample)) {
             objc_setAssociatedObject(feed, &searchChipSample, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             YTKACEDebugLog(@"topics", @"search header=%.1f list=%.1f first=%.1f adjusted=%.1f y=%.1f chips=%.1f gap=%.1f",
                             barEnd, listTop, firstY, adjusted, offset.y, measured.doubleValue, gap);
         }
+        // The first layout may still be at the old top (e.g. -106
+        // with an adjusted inset of 44). Apply the measured reservation
+        // and the new scroll limit together, before the first paint.
         if (!pinned) {
-            // On first attachment the offset can still include a row
-            // already removed from adjustedContentInset. Correct only
-            // this residual offset, without subtracting the row twice.
-            if (!owned && !gap && fabs(listTop + firstY + adjusted - barEnd) <= 2 &&
-                search_chips::reserved(barEnd, listTop, firstY, -offset.y, measured.doubleValue) > 0)
-                feed.contentOffset = CGPointMake(offset.x, -adjusted);
+            if (search_chips::attaching(barEnd, listTop, firstY, adjusted, offset.y, gap)) {
+                pinned = YES;
+            } else if (!gap && fabs(listTop + firstY + adjusted - barEnd) <= 2 &&
+                       search_chips::reserved(barEnd, listTop, firstY, -offset.y, measured.doubleValue) > 0) {
+                [UIView performWithoutAnimation:^{ feed.contentOffset = CGPointMake(offset.x, -adjusted); }];
+                return;
+            } else return;
+        }
+        if (!gap && !owned) {
+            if (anchor && fabs(listTop + firstY + adjusted - barEnd) <= 2 && fabs(offset.y + adjusted) > 1.5)
+                [UIView performWithoutAnimation:^{ feed.contentOffset = CGPointMake(offset.x, -adjusted); }];
             return;
         }
-        if (!gap && (!owned || listTop + firstY + natural > barEnd + 2)) return;
+        if (!gap && listTop + firstY + natural > barEnd + 2) return;
     }
     CGFloat target = original - gap;
-    if (fabs(inset.top - target) < .5) return;
+    if (fabs(inset.top - target) < .5) {
+        if (hide && pinned && fabs(offset.y + adjusted) > 1.5)
+            [UIView performWithoutAnimation:^{ feed.contentOffset = CGPointMake(offset.x, -adjusted); }];
+        return;
+    }
     if (!state) {
         state = [YTKACESearchInset new];
         objc_setAssociatedObject(feed, &searchInsetKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

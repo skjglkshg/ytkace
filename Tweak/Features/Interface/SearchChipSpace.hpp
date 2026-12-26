@@ -22,4 +22,27 @@ inline double reserved(double barEnd, double listTop, double firstY,
 inline bool pinned(double offset, double adjustedTop, bool interacting) {
     return !interacting && std::abs(offset + adjustedTop) <= 1.5;
 }
+
+// An attached list can still carry the previous full-screen offset while
+// its frame has already moved below the search bar. Never treat that
+// offset as the height of a chip. Only reconcile a confirmed top row.
+inline bool attaching(double barEnd, double listTop, double firstY, double adjusted,
+                      double offset, double gap) {
+    return gap > 0 && std::abs(listTop - barEnd) <= 2 && std::abs(firstY) <= 2 &&
+           offset < -adjusted && -offset <= barEnd + 2;
+}
+
+// Signed amount to subtract from the unmodified inset. A native refresh
+// may leave the list with a *negative* scroll limit even though the list
+// frame already starts directly below the bar. Correct only that overlap,
+// not a scrolled cell, a partial header or an earlier app-owned adjustment.
+inline double correction(double barEnd, double listTop, double firstY,
+                         double natural, double chipHeight, double previous = 0) {
+    double current = natural - previous;
+    if (barEnd > 0 && std::isfinite(barEnd) && std::abs(listTop - barEnd) <= 2 &&
+        std::abs(firstY) <= 2 && ((natural < -2 && -natural <= barEnd + 2) ||
+        (current < -2 && -current <= barEnd + 2 && natural <= 66)))
+        return listTop + firstY + natural - barEnd;
+    return reserved(barEnd, listTop, firstY, natural, chipHeight);
+}
 }

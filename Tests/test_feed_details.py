@@ -124,6 +124,30 @@ int main() {
     assert(reserved(106,106,0,96,0) == 0);
     assert(reserved(106,106,0,NAN,44) == 0);
     assert(reserved(106,106,0,44,44) == 44);
+    // First paint: the list has moved below the bar, but its offset
+    // is still the old full-screen top. Correct both in one layout.
+    double gap = correction(106,106,0,44,0);
+    assert(gap == 44 && attaching(106,106,0,44,-106,gap));
+    assert(44-gap == 0);
+    assert(!attaching(106,106,0,44,56,gap));
+    assert(!attaching(106,106,0,44,-145,gap));
+    assert(!attaching(106,0,44,106,-120,gap));
+    assert(!attaching(106,106,0,44,-106,0));
+    // Post-refresh trace plus other header sizes, both with and
+    // without the old adjustment still present.
+    assert(pinned(56,-56,false) && !pinned(56,-56,true));
+    for (double inset : {-56., -38., -64.}) {
+        assert(correction(106,106,0,inset,0) == inset);
+        assert(correction(106,106,0,inset,0,inset) == inset);
+        assert(correction(96,96,0,inset+44,44,44) == inset+44);
+    }
+    assert(correction(106,106,0,0,44,44) == 0);
+    assert(correction(106,106,0,44,44,44) == 44);
+    assert(correction(106,106,0,0,0) == 0);
+    assert(correction(106,0,0,-56,0) == 0);
+    assert(correction(106,106,45,-56,0) == 0);
+    assert(correction(106,106,0,-160,0) == 0);
+    assert(correction(106,106,0,NAN,0) == 0);
     double native = 44, applied = native;
     for (int i=0; i<50; ++i) {
         const double measured = applied + (native-applied);

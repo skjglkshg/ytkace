@@ -3842,7 +3842,7 @@ static BOOL YTKACEHideTopicsHeaderFor(id header) {
     return YES;
 }
 
-static void YTKACECollapseSubheader(id receiver) {
+static void YTKACECollapseSubheader(id receiver, BOOL search) {
     SEL height = NSSelectorFromString(@"setMaximumSubheaderHeight:");
     if ([receiver respondsToSelector:height]) {
         ((void (*)(id, SEL, double))objc_msgSend)(receiver, height, 0.0);
@@ -3850,6 +3850,9 @@ static void YTKACECollapseSubheader(id receiver) {
     for (NSString *name in @[@"hideSubheaderBar", @"disableSubheaderBar",
                              @"setSubheaderHeightToZero",
                              @"resetScrollViewInsetOffset"]) {
+        // Search owns the measured inset below its bar. Resetting the
+        // entire scroll offset here can subtract it again during refresh.
+        if (search && [name isEqualToString:@"resetScrollViewInsetOffset"]) continue;
         SEL selector = NSSelectorFromString(name);
         if ([receiver respondsToSelector:selector]) {
             ((void (*)(id, SEL))objc_msgSend)(receiver, selector);
@@ -4072,7 +4075,8 @@ static void YTKACEEnableSubheaderBar(__unsafe_unretained id receiver, SEL select
     }
     BOOL hide = YTKACEHideTopicsHeaderFor(receiver) || (YTKACEHideTopics() && search);
     if (hide) {
-        YTKACECollapseSubheader(receiver);
+        if (search) [UIView performWithoutAnimation:^{ YTKACECollapseSubheader(receiver, YES); }];
+        else YTKACECollapseSubheader(receiver, NO);
         return;
     }
     if (OriginalEnableSubheaderBar != NULL) {
