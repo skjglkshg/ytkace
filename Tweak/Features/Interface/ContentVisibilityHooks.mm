@@ -883,7 +883,7 @@ static void YTKACENoteActionBarLayout(NSString *kind) {
     if (![[defaults stringForKey:key] isEqualToString:kind]) [defaults setObject:kind forKey:key];
 }
 
-static void WatchPageLayout(UIScrollView *scroll);
+static void TraceWatchRow(UIView *marker);
 static void YTKACECheckAvatarCollection(UICollectionView *row);
 
 static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
@@ -891,9 +891,10 @@ static void YTKACEASCollectionViewLayout(UICollectionView *receiver,
     if (OriginalASCollectionViewLayout != NULL) {
         ((void (*)(id, SEL))OriginalASCollectionViewLayout)(receiver, selector);
     }
-    if (CGRectGetHeight(receiver.bounds) >= 64 && CGRectGetHeight(receiver.bounds) <= 144) WatchPageLayout(receiver);
     if (receiver.window == nil) return;
     if (CGRectGetHeight(receiver.bounds) > 160) YTKACEFeedDidLayout(receiver);
+    else if (receiver.bounds.size.height >= 64 && YTKACEDebugLogsEnabled() &&
+             !receiver.tracking && !receiver.decelerating) TraceWatchRow(receiver);
     YTKACECheckAvatarCollection(receiver);
     YTKACEApplyLiveChatRows(receiver);
     if (YTKACEDebugLogsEnabled() && CGRectGetHeight(receiver.bounds) > 160)
@@ -3758,23 +3759,19 @@ static void YTKACEConsiderProductDisplayView(UIView *view, NSString *identifier)
 
 
 
-#include "WatchPager.inc"
+#include "WatchRowDiagnostics.inc"
 
 static void YTKACEDisplayViewDidMove(UIView *receiver, SEL selector) {
     if (OriginalDisplayViewDidMove != NULL) {
         ((void (*)(id, SEL))OriginalDisplayViewDidMove)(receiver, selector);
     }
-    // Only tear down our own carousel when its complete template leaves.
-    // A comments teaser can go offscreen during a horizontal swipe.
     if (!receiver.window) {
-        if (activeWatchPagers.count && WatchPageID(receiver.accessibilityIdentifier)) {
-            for (YTKACEWatchPager *pager in activeWatchPagers.allObjects)
-                if (pager.marker == receiver || !pager.scroll.window) [pager stop];
-        }
+        if (WatchPageID(receiver.accessibilityIdentifier))
+            objc_setAssociatedObject(receiver, &watchSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     YTKACEApplyContentVisibility(receiver);
-    if (WatchPageID(receiver.accessibilityIdentifier)) ScheduleWatchPages(receiver);
+    TraceWatchRow(receiver);
     YTKACEConsiderProductDisplayView(receiver, receiver.accessibilityIdentifier);
     YTKACEReturnDislikeConsiderView(receiver);
     if (receiver.window != nil) YTKACEShortsTopBarChildMoved(receiver);
@@ -3810,7 +3807,7 @@ static void YTKACEDisplayViewSetIdentifier(UIView *receiver,
         );
     }
     YTKACEApplyContentVisibility(receiver);
-    if (WatchPageID(identifier)) ScheduleWatchPages(receiver);
+    TraceWatchRow(receiver);
     YTKACEConsiderProductDisplayView(receiver, identifier);
     YTKACEUpdateRemixButton(receiver);
 }

@@ -1,77 +1,30 @@
-"""Replay the two portrait watch layouts and verify hook boundaries."""
+"""Watch diagnostics must never take over native paging or resize cards."""
 import pathlib
-import subprocess
-import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = ROOT / "Tweak/Features/Interface"
+UI = pathlib.Path(__file__).resolve().parents[1] / "Tweak/Features/Interface"
 
 
-class WatchPager(unittest.TestCase):
-    def test_portrait_pages(self):
-        program = r"""
-#include "WatchPager.hpp"
-#include <cassert>
-#include <initializer_list>
-int main() {
-    using namespace watch_pager;
-    // Same 402pt screen, observed compact card and stock card.
-    assert(target(402,402,346,82)==378);
-    assert(target(402,402,350,82)==378);
-    assert(!target(402,402,378,82));
-    assert(!target(402,402,375,82));
-    assert(!target(402,346,346,82));
-    assert(!target(402,402,346,44));
-    assert(!target(874,874,346,82));
-    assert(!target(402,402,NAN,82));
-    assert(!strip(402,1080,346,1));
-    assert(!strip(402,1080,346,6));
-    assert(!strip(402,510,346,3));
-    assert(!strip(402,2000,346,3));
-    for (double screen : {375.,390.,402.,440.}) {
-        for (double viewport : {screen,screen-24}) {
-            for (int count=2; count<=5; ++count) {
-                double native = screen-56;
-                double width = target(screen,viewport,native,82);
-                double content = (native+8)*count+16;
-                assert(width == screen-24 && strip(viewport,content,native,count));
-                double right = viewport*count-content;
-                assert(content+right-viewport == (count-1)*viewport);
-                assert(page(-25,viewport,count)==0);
-                assert(page(count*viewport+50,viewport,count)==count-1);
-                for (int i=0; i<count; ++i) {
-                    double x = viewport*i;
-                    double left = origin(i,viewport,width)-x;
-                    assert(page(x,viewport,count)==i);
-                    assert(page(x+viewport*.49,viewport,count)==i);
-                    assert((screen-viewport)/2+left==12);
-                    assert(origin(i+1,viewport,width)-x>=viewport);
-                    assert(origin(i-1,viewport,width)+width<=x);
-                }
-            }
-        }
-    }
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = pathlib.Path(tmp) / "pager"
-            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-x", "c++",
-                            "-", "-o", str(exe)], input=program, cwd=UI, text=True, check=True)
-            subprocess.run([str(exe)], check=True)
+class WatchRow(unittest.TestCase):
+    def test_native_watch_layout(self):
+        src = (UI / "WatchRowDiagnostics.inc").read_text()
+        hooks = (UI / "ContentVisibilityHooks.mm").read_text()
+        self.assertNotIn("WatchPageLayout", hooks)
+        self.assertNotIn("ScheduleWatchPages", hooks)
+        self.assertNotRegex(src, r"\.\w+\s*=(?!=)")
+        for op in ("addObserver:", "addSubview:", "setContentOffset:", "layoutIfNeeded",
+                   "setFrame:", "setBounds:", "setPagingEnabled:", "setNeedsLayout"):
+            self.assertNotIn(op, src)
 
-    def test_watch_scope_and_cleanup(self):
-        src = (UI / "WatchPager.inc").read_text()
-        for key in ("id_elements_video_metadata_carousel", "YTWatchNextResultsViewController",
-                    "Overlay.CommentsHidden", "WatchPageSurface(s)", "WatchPageID(marker.accessibilityIdentifier)",
-                    "pager.dots.userInteractionEnabled = NO", "s.pagingEnabled = self.paging",
-                    "attempt < 2", "list.hasUncommittedUpdates"):
-            self.assertIn(key, src)
-        for key in ("contentOffset", "contentSize"):
-            self.assertIn(f'addObserver:pager forKeyPath:@"{key}"', src)
-            self.assertIn(f'removeObserver:self forKeyPath:@"{key}"', src)
-        for forbidden in ("setDelegate:", "delegate =", "reloadData", "CADisplayLink", "CGAffineTransformMakeScale"):
-            self.assertNotIn(forbidden, src)
+    def test_debug_scope(self):
+        src = (UI / "WatchRowDiagnostics.inc").read_text()
+        for check in ("WatchPageSurface(marker)", "WatchPageID(marker.accessibilityIdentifier)",
+                      "views.count >= 64", "initial", "settled", "__weak UIView"):
+            self.assertIn(check, src)
+        self.assertGreaterEqual(src.count("!YTKACEDebugLogsEnabled()"), 2)
+        self.assertEqual(src.count("dispatch_after("), 1)
+        self.assertNotIn("accessibilityLabel", src)
+        self.assertNotIn("attributedText", src)
 
     def test_home_measurement_lifetime(self):
         hooks = (UI / "ContentVisibilityHooks.mm").read_text()
