@@ -82,6 +82,15 @@ inline bool sameCard(double width, double row, double newWidth, double newHeight
     return width >= 240 && row >= height(width) + 52 &&
         std::abs(width - newWidth) <= 1 && std::abs(row - newHeight) <= 1;
 }
+// Metadata follows a one- or two-line title under the thumbnail. Do
+// not treat the title itself, a small badge or a carousel as a byline.
+inline bool bylineBox(double width, double x, double top, double w, double h) {
+    return width >= 240 && x >= 0 && x < width * .32 && top >= 26 && top <= 82 &&
+           w >= width * .46 && x + w <= width + 2 && h >= 24 && h <= 48;
+}
+inline bool inspectDetails(bool compact, bool blocked, bool shorten) {
+    return shorten || (compact && !blocked);
+}
 inline bool trimPadding(double width, double row, double bottom, double metaEnd) {
     return width >= 240 && std::abs(bottom - height(width)) <= 3 &&
            metaEnd >= bottom + 28 && row - bottom <= 200 && std::abs(row - metaEnd - 24) <= 1;

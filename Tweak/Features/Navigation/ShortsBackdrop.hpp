@@ -64,6 +64,17 @@ inline bool sameCenter(double x, double y, double px, double py) {
 inline double nativeY(double y, double placed, double original) {
     return sameCenter(0, y, 0, placed) ? original : y;
 }
+// A title can change width without YouTube resetting its vertical
+// position. Only reuse the lift in its own coordinate system. The
+// dock may also settle by one point (83 -> 82) after the first layout.
+inline double controlOrigin(double y, double placed, double original, bool sameParent) {
+    if (!sameParent || !(y >= placed - 1 && y <= placed + 1)) return y;
+    if (sameCenter(0, y, 0, placed)) return nativeY(y, placed, original);
+    return original + (y - placed);
+}
+inline bool keepUnvisited(bool capped, bool visited, bool inScope, bool liftedParent) {
+    return capped && !visited && inScope && !liftedParent;
+}
 // The channel dock is the only path that shortens the bottom controls.
 // Ignore a preloaded scrubber or a native line that failed to move.
 inline double controlsLift(bool dock, double raw, double edge, double measured) {

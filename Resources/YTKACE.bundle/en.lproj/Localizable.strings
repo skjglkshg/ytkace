@@ -1444,6 +1444,8 @@ This requires a YouTube restart to take effect.";
 
 "Reduce Spacing Between Home Videos" = "Reduce Spacing Between Home Videos";
 "Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing." = "Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing.";
+"Shorten Long Channel Names on Home" = "Shorten Long Channel Names on Home";
+"Shorten only the channel name with an ellipsis to keep the view count and upload time on one line." = "Shorten only the channel name with an ellipsis to keep the view count and upload time on one line.";
 "16:9 Thumbnails on Home" = "16:9 Thumbnails on Home";
 "16:9 Thumbnails in Search" = "16:9 Thumbnails in Search";
 "Show vertical videos with a wide thumbnail. Prefer high resolution when available." = "Show vertical videos with a wide thumbnail. Prefer high resolution when available.";

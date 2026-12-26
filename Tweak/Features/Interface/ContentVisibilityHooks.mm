@@ -3061,6 +3061,7 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
 
 
 
+#include "SearchChipSpace.inc"
 #include "SearchControls.inc"
 
 static NSString *YTKACEFeedName(id owner) {
@@ -3330,6 +3331,7 @@ static void YTKACEFeedDidLayout(UICollectionView *feed) {
         state.lastBounds = feed.bounds;
         state.lastQuery = nil;
     }
+    if (state.results) UpdateSearchChipSpace(feed);
     [state check];
 }
 
@@ -4063,8 +4065,12 @@ static void YTKACEEnableSubheaderBar(__unsafe_unretained id receiver, SEL select
     }
     // The search chip controller can be delivered directly, without a
     // provider. Its row is independent of the Home tab titles setting.
-    BOOL hide = YTKACEHideTopicsHeaderFor(receiver) ||
-                (YTKACEHideTopics() && YTKACESearchChipRow(owner, receiver));
+    BOOL search = YTKACESearchChipRow(owner, receiver);
+    if (search || view) {
+        NSNumber *height = search && [view isKindOfClass:UIView.class] ? @([(UIView *)view bounds].size.height) : nil;
+        objc_setAssociatedObject(receiver, &searchChipMarker, height, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL hide = YTKACEHideTopicsHeaderFor(receiver) || (YTKACEHideTopics() && search);
     if (hide) {
         YTKACECollapseSubheader(receiver);
         return;

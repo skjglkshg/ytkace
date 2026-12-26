@@ -580,6 +580,26 @@ static void ArrangeRail(UIView *root) {
     arranging = NO;
 }
 
+// Called only for a channel dock arrival, never for a whole feed. The
+// incoming overlay can still be fading in; use the same visibility rules
+// as its own layout instead of applying a second translation.
+extern "C" void YTKACEPrepareChannelRail(UIView *cell) {
+    if (!cell.window || cell.hidden) return;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:cell];
+    for (NSUInteger i = 0; i < queue.count; ++i) {
+        UIView *v = queue[i];
+        if (v.hidden) continue;
+        if ([v isKindOfClass:NSClassFromString(@"YTReelWatchPlaybackOverlayView")]) {
+            ArrangeRail(v);
+            return;
+        }
+        for (UIView *child in v.subviews) {
+            if (queue.count >= 80) break;
+            [queue addObject:child];
+        }
+    }
+}
+
 static void YTKACEPositionShortsDownload(UIView *host,
                                          UIView *action,
                                          UIButton *download) {

@@ -61,6 +61,24 @@ int main() {
     for (int i=0; i<100; ++i)
         placed = shorts_backdrop::nativeY(placed+1./3,704,720)-16;
     assert(placed == 704);
+    using shorts_backdrop::controlOrigin;
+    // The title can change width (x) while a hidden action is being
+    // compacted. Only y in the same parent determines the old correction.
+    assert(controlOrigin(704,704,720,true) == 720);
+    assert(controlOrigin(704,704,720,false) == 704);
+    assert(controlOrigin(720,704,720,true) == 720);
+    assert(controlOrigin(705,704,719,true)-16 == 704);
+    assert(controlOrigin(656,704,720,true)-16 == 640);
+    assert(controlOrigin(752,704,720,true)-16 == 736);
+    for (int i=0; i<100; ++i)
+        placed = controlOrigin(placed+1./3,704,720,true)-16;
+    assert(placed == 704);
+    using shorts_backdrop::keepUnvisited;
+    assert(keepUnvisited(true,false,true,false));
+    assert(!keepUnvisited(false,false,true,false));
+    assert(!keepUnvisited(true,true,true,false));
+    assert(!keepUnvisited(true,false,false,false));
+    assert(!keepUnvisited(true,false,true,true));
     using shorts_backdrop::controlsLift;
     assert(controlsLift(true,792,776,776)==16);
     assert(controlsLift(true,791,776,775)==15);

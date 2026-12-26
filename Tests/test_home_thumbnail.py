@@ -22,7 +22,7 @@ class HomeThumbnailTest(unittest.TestCase):
         self.assertIn("YTKACEFeatureEnabled(CompactHomeKey)", trim)
         self.assertIn("YTKACEIsHomeThumbnailFeed(feed)", trim)
         self.assertNotIn("HomeThumbFeed(", trim)
-        change = hooks.split("if ([key isEqualToString:CompactHomeKey])", 1)[1].split("return;", 1)[0]
+        change = hooks.split("if ([key isEqualToString:CompactHomeKey] || bylineChanged)", 1)[1].split("return;", 1)[0]
         self.assertIn("ReleaseHomePadding(", change)
         self.assertIn("RefreshHomeExtent(", change)
         self.assertNotIn("RestoreHomeThumb(", change)

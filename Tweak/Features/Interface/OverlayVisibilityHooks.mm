@@ -1128,6 +1128,7 @@ static BOOL LiveSurface(CALayer *part) {
 // An exact 4:5 range from Elements wins over all three style heights. Only
 // adjust nodes identified on the main thread, never inspect UIKit here.
 struct HomeSizeRange { CGSize min, max; };
+static NSString *const ShortenHomeKey = @"YTKACE.Preference.Feed.HomeShortenChannelName";
 static NSString *const CompactHomeKey = @"YTKACE.Preference.Feed.HomeCompactSpacing";
 static char homeThumbSize, homePaddingSize, homePaddingOwner, homePaddingBlocked, homeRowHeight;
 static NSHashTable<UICollectionView *> *homeSpacingFeeds;
@@ -2208,6 +2209,7 @@ static void BindMeasuredWideCard(UICollectionViewCell *cell, UICollectionView *f
     if (state.wideImage && !RepairWideArtwork(state)) RestoreHomeThumb(state, NO);
 }
 
+static void ScheduleCardSpacing(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path);
 static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGFloat oldRow, unsigned pass) {
     UICollectionViewCell *cell = state.cell;
     UICollectionView *feed = state.feed;
@@ -2269,6 +2271,8 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
     if (ok) {
         state.artwork = art;
         state.media = host;
+        if (!state.search && YTKACEFeatureEnabled(ShortenHomeKey))
+            ScheduleCardSpacing(cell, feed, path);
     }
     if (YTKACEDebugLogsEnabled() && same && art && HomeLayerInCard(art, cell) && HomeMediaAttached(state))
         HomeLogImage(state, art, HomeDecodedPixels(HomeThumbNode(art), art), ok ? @"applied" : @"rollback");
@@ -3008,10 +3012,12 @@ static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, 
 
 // -1 means the relevant layer or next visible cell was unavailable.
 static char spacingTicket;
+#include "HomeByline.inc"
 static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path,
                              NSString *phase) {
     BOOL trace = YTKACEDebugLogsEnabled(), search = NO;
-    if (!trace && !objc_getAssociatedObject(cell, &homePaddingOwner) &&
+    BOOL shorten = YTKACEFeatureEnabled(ShortenHomeKey);
+    if (!trace && !shorten && !objc_getAssociatedObject(cell, &homePaddingOwner) &&
         ([phase isEqualToString:@"settled"] || !YTKACEFeatureEnabled(CompactHomeKey))) return;
     if (!cell.window || !feed || ![cell isDescendantOfView:feed] || ![path isEqual:[feed indexPathForCell:cell]] ||
         !HomeCardFeed(feed, &search) || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8) return;
@@ -3045,6 +3051,8 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
     }
     NSMutableString *lines = trace ? [NSMutableString string] : nil;
     BOOL hasText = NO, clipped = NO;
+    shorten = shorten && !search && !state.verifying && !feed.hasUncommittedUpdates &&
+              YTKACEIsHomeThumbnailFeed(feed);
     for (CALayer *layer in layers) {
         CGRect r = [layer convertRect:layer.bounds toLayer:cell.layer];
         if (r.origin.y < bottom - 2 || r.size.height < 3 || r.size.width < 3 ||
@@ -3056,6 +3064,15 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
         }
         BOOL label = [layer.delegate isKindOfClass:UILabel.class] ||
             [layer isKindOfClass:CATextLayer.class] || [HomeThumbNode(layer) respondsToSelector:@selector(attributedText)];
+        if (label && shorten && ShortenHomeByline(cell, feed, layer, r, bottom)) {
+            // Let Texture remeasure the text before deciding how much
+            // padding is safe. Never use the old two-line measurement.
+            ReleaseHomePadding(cell);
+            objc_setAssociatedObject(cell, &homeRowHeight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [cell setNeedsLayout];
+            RefreshHomeExtent(feed);
+            return;
+        }
         if (label) hasText = YES;
         if (label && trace && lines.length < 100) [lines appendFormat:@" %.1f+%.1f", r.origin.y-bottom, r.size.height];
         if (!label && (!layer.contents || layer.sublayers.count)) continue;
@@ -3130,6 +3147,14 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         ReleaseHomePadding(cell);
         RefreshHomeExtent(owner.feed);
     }
+    YTKACEHomeByline *byline = objc_getAssociatedObject(cell, &homeBylineKey);
+    if (byline && (reuse || !cell.window || !byline.feed || ![cell isDescendantOfView:byline.feed] ||
+                   fabs(byline.cardWidth - cell.bounds.size.width) > 1 ||
+                   cell.window.bounds.size.width >= cell.window.bounds.size.height ||
+                   !YTKACEFeatureEnabled(ShortenHomeKey))) {
+        RestoreHomeByline(cell);
+        objc_setAssociatedObject(cell, &homeRowHeight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (reuse || !cell.window) {
         objc_setAssociatedObject(cell, &homeRowHeight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!reuse) ReleaseHomePadding(cell);
@@ -3153,8 +3178,10 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
                     [homeSpacingFeeds addObject:list];
                 }
                 CGFloat extra = now - home_thumbnail::height(cell.bounds.size.width);
-                BOOL eligible = !search && extra >= 52 && extra <= 200 &&
-                    YTKACEFeatureEnabled(CompactHomeKey) && !objc_getAssociatedObject(cell, &homePaddingBlocked);
+                BOOL shorten = !search && YTKACEFeatureEnabled(ShortenHomeKey);
+                BOOL eligible = !search && extra >= 52 && (extra <= 200 || (shorten && now <= cell.bounds.size.width*2.2)) &&
+                    home_thumbnail::inspectDetails(YTKACEFeatureEnabled(CompactHomeKey),
+                        objc_getAssociatedObject(cell, &homePaddingBlocked) != nil, shorten);
                 if (owner || eligible || YTKACEDebugLogsEnabled()) ScheduleCardSpacing(cell, list, path);
                 if (old && YTKACEDebugLogsEnabled()) YTKACEDebugLog(@"feed-resize", @"%@ row=%ld/%ld %.1f->%.1f y=%.1f moving=%d wide=%d",
                     search ? @"search" : @"home", (long)path.section, (long)path.item,
@@ -4410,7 +4437,16 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:YTKACEPreferencesDidChangeNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         NSString *key = note.userInfo[@"key"];
-        if ([key isEqualToString:CompactHomeKey]) {
+        BOOL bylineChanged = [key isEqualToString:ShortenHomeKey] || [key isEqualToString:YTKACEMasterEnabledKey];
+        if (bylineChanged && !YTKACEFeatureEnabled(ShortenHomeKey)) {
+            for (UICollectionViewCell *cell in shortenedHomeCells.allObjects) {
+                YTKACEHomeByline *saved = objc_getAssociatedObject(cell, &homeBylineKey);
+                // The original text can require two lines even when the
+                // spacing toggle never installed a padding binding.
+                if (RestoreHomeByline(cell)) RefreshHomeExtent(saved.feed);
+            }
+        }
+        if ([key isEqualToString:CompactHomeKey] || bylineChanged) {
             for (UICollectionView *feed in homeSpacingFeeds.allObjects) {
                 // Include preloaded and temporarily detached cells. The map is
                 // mutated by ReleaseHomePadding, so iterate over a snapshot.

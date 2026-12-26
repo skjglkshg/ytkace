@@ -202,6 +202,10 @@ static BOOL YTKACESearchMic(UIView *view) {
 }
 - (void)changed:(NSNotification *)note {
     NSString *key = note.userInfo[@"key"];
+    if ([key isEqualToString:@"YTKACE.Preference.Navigation.TopicsHidden"] || [key isEqualToString:YTKACEMasterEnabledKey]) {
+        UpdateSearchChipSpace(self.feed);
+        [self.feed setNeedsLayout];
+    }
     if ([key isEqualToString:SearchButtonKey] || [key isEqualToString:SearchKeptKey] ||
         [key isEqualToString:YTKACEMasterEnabledKey]) {
         [self update];
@@ -235,7 +239,9 @@ static void YTKACESearchIsAppearing(UIViewController *owner, SEL selector, BOOL 
 }
 static void YTKACESearchLayout(UIViewController *owner, SEL selector) {
     ((void (*)(id, SEL))originalSearchLayout)(owner, selector);
-    [YTKACESearchState(owner) update];
+    YTKACESearchControls *state = YTKACESearchState(owner);
+    [state update];
+    UpdateSearchChipSpace(state.feed);
 }
 static void YTKACESearchAppear(UIViewController *owner, SEL selector, BOOL animated) {
     ((void (*)(id, SEL, BOOL))originalSearchAppear)(owner, selector, animated);
@@ -246,6 +252,7 @@ static void YTKACESearchAppear(UIViewController *owner, SEL selector, BOOL anima
     __weak YTKACESearchControls *weakState = state;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         [weakState update];
+        if (weakState.visible) UpdateSearchChipSpace(weakState.feed);
     });
 }
 static void YTKACESearchDisappear(UIViewController *owner, SEL selector, BOOL animated) {

@@ -2392,16 +2392,27 @@ static void RestoreShortsPlacement(UIView *track) {
 // Move the actual interactive UIView, never just its drawing layer.
 static NSHashTable<UIView *> *liftedShortsControls;
 static char shortsControlPlacement;
+@interface YTKACEControlPlacement : NSObject
+@property(nonatomic, weak) UIView *parent;
+@property(nonatomic) CGFloat nativeY, placedY;
+@end
+@implementation YTKACEControlPlacement
+@end
+
+static CGFloat ShortsControlOrigin(UIView *view, YTKACEControlPlacement *saved) {
+    if (!saved) return view.center.y;
+    return shorts_backdrop::controlOrigin(view.center.y, saved.placedY, saved.nativeY,
+                                         view.superview && view.superview == saved.parent);
+}
 static BOOL SameShortsCenter(CGPoint current, CGPoint saved) {
     return shorts_backdrop::sameCenter(current.x, current.y, saved.x, saved.y);
 }
 static void RestoreShortsControl(UIView *view) {
-    NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
+    YTKACEControlPlacement *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
     if (!saved) return;
-    CGRect placement = saved.CGRectValue;
+    CGFloat nativeY = ShortsControlOrigin(view, saved);
     objc_setAssociatedObject(view, &shortsControlPlacement, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (SameShortsCenter(view.center, placement.origin))
-        view.center = CGPointMake(placement.size.width, placement.size.height);
+    if (nativeY != view.center.y) view.center = CGPointMake(view.center.x, nativeY);
 }
 
 static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGFloat lift, BOOL partial = NO) {
@@ -2409,9 +2420,11 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
     if (!liftedShortsControls) liftedShortsControls = [NSHashTable weakObjectsHashTable];
     NSMutableSet<UIView *> *targets = [NSMutableSet set];
     NSUInteger left = 0, right = 0;
+    BOOL capped = NO;
+    NSMutableArray<UIView *> *queue = nil;
     if (lift && root.window == window) {
         CGFloat width = window.bounds.size.width;
-        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+        queue = [NSMutableArray arrayWithObject:root];
         for (NSUInteger i=0; i<queue.count; ++i) {
             UIView *view = queue[i];
             // An entering page may still be transparent. Its controls must
@@ -2432,9 +2445,8 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
                 }
                 if (page == YTKACEVisibleReelRoot.viewIfLoaded) break;
             }
-            NSValue *placed = objc_getAssociatedObject(view, &shortsControlPlacement);
-            if (placed && SameShortsCenter(placed.CGRectValue.origin, view.center))
-                frame.origin.y += placed.CGRectValue.size.height - view.center.y;
+            YTKACEControlPlacement *placed = objc_getAssociatedObject(view, &shortsControlPlacement);
+            if (placed) frame.origin.y += ShortsControlOrigin(view, placed) - view.center.y;
             if (view != root && view.clipsToBounds && frame.size.height < raw*.85 &&
                 (CGRectGetMaxY(frame) < raw * .38 || frame.origin.y >= raw)) continue;
             CGFloat w = frame.size.width, h = frame.size.height;
@@ -2471,7 +2483,7 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
                 }
             }
             for (UIView *child in view.subviews) {
-                if (queue.count >= 300) break;
+                if (queue.count >= 300) { capped = YES; break; }
                 [queue addObject:child];
             }
         }
@@ -2481,15 +2493,24 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
         for (UIView *old in liftedShortsControls.allObjects) {
             if (partial && ![old isDescendantOfView:root]) continue;
             if ([targets containsObject:old]) continue;
+            // During a swipe two or three pages can exceed the scan
+            // budget. A missing entry is not evidence of a layout change.
+            // Always undo a child lift when its parent takes over.
+            if (capped && old.window == window) {
+                BOOL parentLifted = NO;
+                for (UIView *p = old.superview; p; p = p.superview) {
+                    if ([targets containsObject:p]) { parentLifted = YES; break; }
+                    if (p == root) break;
+                }
+                if (shorts_backdrop::keepUnvisited(capped, [queue containsObject:old],
+                    [old isDescendantOfView:root], parentLifted)) continue;
+            }
             RestoreShortsControl(old);
             [liftedShortsControls removeObject:old];
         }
         for (UIView *view in targets) {
-            NSValue *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
-            CGRect prior = saved.CGRectValue;
-            CGPoint origin = view.center;
-            if (saved && fabs(prior.origin.x - origin.x) <= .5)
-                origin.y = shorts_backdrop::nativeY(origin.y, prior.origin.y, prior.size.height);
+            YTKACEControlPlacement *saved = objc_getAssociatedObject(view, &shortsControlPlacement);
+            CGPoint origin = CGPointMake(view.center.x, ShortsControlOrigin(view, saved));
             CGPoint point = [view.superview convertPoint:origin toView:window];
             point.y -= lift;
             CGPoint target = [view.superview convertPoint:point fromView:window];
@@ -2507,9 +2528,13 @@ static void AlignShortsControls(UIView *root, UIWindow *window, CGFloat raw, CGF
                         [view.layer removeAnimationForKey:key];
                 }
             }
-            CGRect placement = CGRectMake(view.center.x, view.center.y, origin.x, origin.y);
-            objc_setAssociatedObject(view, &shortsControlPlacement, [NSValue valueWithCGRect:placement],
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!saved) {
+                saved = [YTKACEControlPlacement new];
+                objc_setAssociatedObject(view, &shortsControlPlacement, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            saved.parent = view.superview;
+            saved.nativeY = origin.y;
+            saved.placedY = view.center.y;
             [liftedShortsControls addObject:view];
         }
     }];
@@ -2537,7 +2562,15 @@ extern "C" void YTKACEPrepareReelSpacing(UIView *overlay) {
         !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
     UIView *page = nil;
     for (UIView *p = overlay; p && p != root; p = p.superview) {
-        if (p != overlay && objc_getAssociatedObject(p, &shortsControlPlacement)) return;
+        if (p != overlay) {
+            YTKACEControlPlacement *saved = objc_getAssociatedObject(p, &shortsControlPlacement);
+            if (saved) {
+                // Native layout can move a parent back before an async
+                // child reports its layout. Reapply to that parent only.
+                if (ShortsControlOrigin(p, saved) != p.center.y) return;
+                overlay = p;
+            }
+        }
         if ([p isKindOfClass:NSClassFromString(@"YTReelContainerView")]) { page = p; break; }
     }
     CGSize size = window.bounds.size;
@@ -4582,6 +4615,7 @@ static void YTKACEScheduleShortsReclip(UIScrollView *pager, NSUInteger generatio
 // A preloaded page can finish its overlay layout before the previous
 // Short leaves. Do not wait for the 90ms floor check to position its
 // controls. Inspect direct pager children only, never request a layout.
+extern "C" void YTKACEPrepareChannelRail(UIView *cell);
 static void PrepareArrivingShort(UIScrollView *pager) {
     if (aligningScrubber || !shortsReplacement || shortsReplacement.hidden ||
         shortsReplacement.window != pager.window || leavingReel ||
@@ -4598,8 +4632,24 @@ static void PrepareArrivingShort(UIScrollView *pager) {
         arrivingShortsCell = child;
         arrivingShortsY = y;
         arrivingShortsPhase = phase;
-        YTKACEPrepareReelSpacing(child);
-        YTKACEDebugLog(@"shorts-arrival", @"phase=%d offset=%.1f", phase, y - pager.bounds.origin.y);
+        // Resolve hidden buttons before selecting the title and rail
+        // groups. Both operations use the same page before frame commit.
+        [UIView performWithoutAnimation:^{
+            YTKACEPrepareChannelRail(child);
+            YTKACEPrepareReelSpacing(child);
+        }];
+        if (YTKACEDebugLogsEnabled()) {
+            CGFloat info = -1, rail = -1;
+            for (UIView *view in liftedShortsControls.allObjects) {
+                if (view.hidden || ![view isDescendantOfView:child]) continue;
+                CGRect rect = [view convertRect:view.bounds toView:child];
+                CGFloat end = CGRectGetMaxY(rect) - child.bounds.origin.y;
+                if (CGRectGetMidX(rect) > child.bounds.size.width * .78) rail = MAX(rail, end);
+                else info = MAX(info, end);
+            }
+            YTKACEDebugLog(@"shorts-arrival", @"phase=%d offset=%.1f page=%.1f titleEnd=%.1f railEnd=%.1f",
+                           phase, y - pager.bounds.origin.y, y, info, rail);
+        }
         return;
     }
     arrivingShortsCell = nil;

@@ -84,6 +84,7 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Player.AmbientDisabled": @NO,
         @"YTKACE.Preference.Feed.AISummariesHidden": @NO,
         @"YTKACE.Preference.Feed.HomeCompactSpacing": @NO,
+        @"YTKACE.Preference.Feed.HomeShortenChannelName": @NO,
         @"YTKACE.Preference.Feed.HomeWideThumbnails": @YES,
         @"YTKACE.Preference.Feed.SearchWideThumbnails": @YES,
         @"YTKACE.Preference.Feed.WebSearchResultsHidden": @NO,
