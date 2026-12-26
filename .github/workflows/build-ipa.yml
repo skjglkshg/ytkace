@@ -3,6 +3,11 @@ name: IPA
 on:
   workflow_dispatch:
     inputs:
+      include_flex:
+        description: Include FLEX for local UI diagnosis (development only)
+        type: boolean
+        required: false
+        default: false
       ipa_url:
         description: iOS 16 IPA URL, ios17-only to use just the second URL, or armconverter-secret
         required: true
@@ -40,6 +45,10 @@ jobs:
 
       - name: Setup
         run: brew install ldid dpkg
+
+      - name: Build optional FLEX framework
+        if: inputs.include_flex
+        run: bash Scripts/build-flex.sh "$RUNNER_TEMP/ytkace-flex"
 
       - name: YouTube
         env:
@@ -94,16 +103,27 @@ jobs:
           else
             output="YTKACE_${tweak_version}_YouTube_${youtube_version}.ipa"
           fi
+          if [[ "${{ inputs.include_flex }}" == "true" ]]; then
+            export YTKACE_FLEX_FRAMEWORK="$RUNNER_TEMP/ytkace-flex/FLEX.framework"
+            output="${output%.ipa}_FLEX.ipa"
+          fi
           # Open in YTKACE Safari extension, off until turned on in Settings.
           bash Scripts/build-safari-extension.sh safari-extension iphoneos
           SAFARI_EXTENSION_APPEX=safari-extension/OpenInYTKACE.appex \
             bash Scripts/sideload-repack.sh YouTube.ipa deb-root/var/jb/Library/MobileSubstrate/DynamicLibraries/YTKACE.dylib "$output"
           bash Tools/verify-artifacts.sh deb-root/var/jb/Library/MobileSubstrate/DynamicLibraries/YTKACE.dylib "$output"
-          unzip -l "$output" | grep -q 'PlugIns/OpenInYTKACE.appex/OpenInYTKACE$'
+          unzip -Z1 "$output" > "$RUNNER_TEMP/ipa-files"
+          grep -q "PlugIns/OpenInYTKACE.appex/OpenInYTKACE$" "$RUNNER_TEMP/ipa-files"
+          if [[ "${{ inputs.include_flex }}" == "true" ]]; then
+            grep -Eq '^Payload/[^/]+[.]app/Frameworks/FLEX[.]framework/FLEX$' "$RUNNER_TEMP/ipa-files"
+          elif grep -q '/FLEX[.]framework/' "$RUNNER_TEMP/ipa-files"; then
+            echo "Unexpected FLEX in regular IPA" >&2
+            exit 1
+          fi
           echo "ipa=$output" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: YTKACE-IPA-${{ matrix.target }}
+          name: YTKACE-IPA-${{ matrix.target }}${{ inputs.include_flex && '-FLEX' || '' }}
           path: ${{ steps.inject.outputs.ipa }}
           if-no-files-found: error

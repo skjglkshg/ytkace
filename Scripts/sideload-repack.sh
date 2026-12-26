@@ -53,6 +53,14 @@ mkdir -p "$APP/Frameworks"
 cp "$DYLIB" "$APP/Frameworks/YTKACE.dylib"
 cp -R "$ROOT/Resources/YTKACE.bundle" "$APP/YTKACE.bundle"
 
+# Embed before the existing signing pass. Never add a launch-time dependency.
+if [[ -n "${YTKACE_FLEX_FRAMEWORK:-}" ]]; then
+  test -f "$YTKACE_FLEX_FRAMEWORK/Info.plist"
+  test -f "$YTKACE_FLEX_FRAMEWORK/FLEX"
+  test ! -e "$APP/Frameworks/FLEX.framework"
+  cp -R "$YTKACE_FLEX_FRAMEWORK" "$APP/Frameworks/FLEX.framework"
+fi
+
 # Optional Open in YTKACE Safari extension (Scripts/build-safari-extension.sh).
 if [[ -n "${SAFARI_EXTENSION_APPEX:-}" ]]; then
   test -f "$SAFARI_EXTENSION_APPEX/Info.plist"

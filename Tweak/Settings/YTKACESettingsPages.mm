@@ -2479,6 +2479,37 @@ static NSDictionary *YTKACEGlassOptionsDefinition(void) {
     ], @[YTKACELocalized(@"GLASS"), YTKACELocalized(@"EXTRAS")]);
 }
 
+// The normal IPA has no framework. Only an explicit tap loads FLEX.
+static NSArray *YTKACEFlexRows(void) {
+    NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FLEX.framework"];
+    if (!path || ![NSFileManager.defaultManager fileExistsAtPath:[path stringByAppendingPathComponent:@"FLEX"]]) return @[];
+    return @[YTKACEActionDetail(@"FLEX", @"画面の構造を調べる（開発版）", ^(UIViewController *controller) {
+        NSBundle *bundle = [NSBundle bundleWithPath:path];
+        NSError *error = nil;
+        if (bundle.loaded || [bundle loadAndReturnError:&error]) {
+            Class cls = [bundle classNamed:@"FLEXManager"];
+            SEL shared = NSSelectorFromString(@"sharedManager");
+            id manager = [cls respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(cls, shared) : nil;
+            UIWindowScene *scene = controller.viewIfLoaded.window.windowScene;
+            SEL show = NSSelectorFromString(@"showExplorerFromScene:");
+            if (scene && [manager respondsToSelector:show]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(manager, show, scene);
+                return;
+            }
+            SEL fallback = NSSelectorFromString(@"showExplorer");
+            if ([manager respondsToSelector:fallback]) {
+                ((void (*)(id, SEL))objc_msgSend)(manager, fallback);
+                return;
+            }
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"FLEX"
+            message:error.localizedDescription ?: @"FLEXを起動できませんでした。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [controller presentViewController:alert animated:YES completion:nil];
+    })];
+}
+
 static NSDictionary *YTKACEGeneralDefinition(void) {
     NSMutableArray *languageTitles = [NSMutableArray array];
     for (NSString *code in YTKACEAvailableLanguages()) {
@@ -2486,11 +2517,11 @@ static NSDictionary *YTKACEGeneralDefinition(void) {
             ? @"System" : YTKACELanguageDisplayName(code)];
     }
     return YTKACEPageDefinition(@"general", @"General", @[
-        @[
+        [@[
             YTKACEPickerDetail(@"Language",
                 @"Language for YTKACE menus. System follows your iPhone.",
                 YTKACELanguageKey, languageTitles, YTKACEAvailableLanguages(), 0)
-        ],
+        ] arrayByAddingObjectsFromArray:YTKACEFlexRows()],
         [@[
             YTKACEToggleDetail(@"OLED Black", @"Pure black background in dark mode.", YTKACEOLEDKey),
             YTKACEPercentSlider(@"Extra Dim",
