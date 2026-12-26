@@ -121,6 +121,7 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Feed.HomeShortenChannelName": @NO,
         @"YTKACE.Preference.Feed.HomeWideThumbnails": @YES,
         @"YTKACE.Preference.Feed.SearchWideThumbnails": @YES,
+        @"YTKACE.Preference.Feed.SearchExtrasHidden": @NO,
         @"YTKACE.Preference.Feed.WebSearchResultsHidden": @NO,
         @"YTKACE.Preference.Feed.HomeJoinPromosHidden": @NO,
         @"YTKACE.Preference.Gestures.SwipeToSeek": @NO,
