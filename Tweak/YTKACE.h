@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 
 @class UIView;
+@class UIScrollView;
 @class UICollectionView;
 @class UICollectionViewCell;
 @class CALayer;
