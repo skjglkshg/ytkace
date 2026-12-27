@@ -21,9 +21,28 @@ static void RefreshExtras(UICollectionView *list) {
     });
 }
 
+static void DetachExtraView(YTKACEExtraExtent *entry) {
+    UIView *view = entry.view;
+    if (view && objc_getAssociatedObject(view, &extraViewKey) == entry) {
+        objc_setAssociatedObject(view, &extraViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        view.hidden = NO;
+    }
+    entry.view = nil;
+    entry.cell = nil;
+}
+
+static void BindExtraView(YTKACEExtraExtent *entry, UICollectionViewCell *cell, UIView *target) {
+    if (entry.view != target) DetachExtraView(entry);
+    entry.view = target;
+    entry.cell = cell;
+    objc_setAssociatedObject(target, &extraViewKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &extraBinding, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    target.hidden = YES;
+}
+
 static void DetachExtra(YTKACEExtraExtent *entry) {
     id slot = entry.slot;
-    if (slot && objc_getAssociatedObject(slot, &extraSlotKey)) {
+    if (slot && objc_getAssociatedObject(slot, &extraSlotKey) == entry) {
         objc_setAssociatedObject(slot, &extraSlotKey, nil, OBJC_ASSOCIATION_RETAIN);
         id style = YTKACEElementsValue(slot, @"style");
         for (NSUInteger i=0; i<entry.savedStyle.count; ++i) {
@@ -36,16 +55,12 @@ static void DetachExtra(YTKACEExtraExtent *entry) {
         __weak UICollectionView *list = entry.feed;
         dispatch_async(dispatch_get_main_queue(), ^{
             id current = weakSlot;
-            if (current && list && !objc_getAssociatedObject(current, &extraSlotKey))
-                HomeThumbRemeasure(current, list);
+            UICollectionView *feed = list;
+            if (current && feed && !objc_getAssociatedObject(current, &extraSlotKey) &&
+                !HomeThumbRemeasure(current, feed)) RefreshExtras(feed);
         });
     }
-    UIView *view = entry.view;
-    if (view && objc_getAssociatedObject(view, &extraViewKey) == entry) {
-        objc_setAssociatedObject(view, &extraViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        view.hidden = NO;
-    }
-    entry.view = nil;
+    DetachExtraView(entry);
 }
 
 static void ReleaseExtra(YTKACEExtraExtent *entry) {
@@ -56,8 +71,9 @@ static void ReleaseExtra(YTKACEExtraExtent *entry) {
         NSMapTable *map = objc_getAssociatedObject(entry.feed, &homeExtentMap);
         if ([map objectForKey:entry.path] == node) [map removeObjectForKey:entry.path];
     }
+    BOOL restoreList = !entry.slot;
     DetachExtra(entry);
-    RefreshExtras(entry.feed);
+    if (restoreList) RefreshExtras(entry.feed);
 }
 
 static BOOL IsCommentList(UICollectionView *list) {
@@ -143,6 +159,39 @@ static UIView *FindExtra(UICollectionViewCell *cell, UICollectionView *feed, BOO
     return nil;
 }
 
+// A physical cell can be replaced independently of its Texture node.
+// Never cause a detached node to load a new view during a scroll.
+static BOOL RebindSearchExtra(YTKACEExtraExtent *entry, UICollectionViewCell *cell,
+                              UICollectionView *feed, NSIndexPath *path, id node, BOOL enabled) {
+    id slot = entry.slot;
+    if (!feed_extras::retainSlot(enabled, entry.feed == feed, [entry.path isEqual:path],
+        slot && entry.node == node && objc_getAssociatedObject(slot, &extraSlotKey) == entry,
+        cell.bounds.size.width, entry.natural.width)) return NO;
+
+    UIView *view = entry.view;
+    SEL isLoaded = NSSelectorFromString(@"isNodeLoaded");
+    if ((!view || HomeThumbNode(view.layer) != slot) && [slot respondsToSelector:isLoaded] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(slot, isLoaded)) {
+        id loaded = HomeImageField(slot, @"view");
+        if ([loaded isKindOfClass:UIView.class]) view = loaded;
+    }
+    if (view && HomeThumbNode(view.layer) == slot && [view isDescendantOfView:cell.contentView]) {
+        if (entry.cell != cell || entry.view != view) BindExtraView(entry, cell, view);
+        else if (!view.hidden) view.hidden = YES;
+        return YES;
+    }
+    // During attachment there may be no view yet. Validate the actual
+    // parent chain instead of trusting the numerical row index.
+    id parent = slot;
+    for (int i=0; parent && i<24; ++i) {
+        parent = YTKACEElementsValue(parent, @"supernode");
+        if (parent == node) return YES;
+        if ([parent isKindOfClass:NSClassFromString(@"ASCellNode")]) return NO;
+    }
+    YTKACEHomeThumbState *state = objc_getAssociatedObject(cell, &homeThumbState);
+    return state.verifying || feed.hasUncommittedUpdates;
+}
+
 static void InspectExtra(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path, id node) {
     if (!cell.window || !node || !path || ![path isEqual:[feed indexPathForCell:cell]] ||
         node != ThumbnailCellNode(cell) || fabs(cell.bounds.size.width-feed.bounds.size.width)>1) return;
@@ -152,13 +201,17 @@ static void InspectExtra(UICollectionViewCell *cell, UICollectionView *feed, NSI
     BOOL community = size.height < 100;
     BOOL enabled = community ? flags.community && IsCommentList(feed) :
                               flags.search && IsSearchResultsFeed(feed);
+    if (old && !feed_extras::standalone(old.natural.height, old.cut)) {
+        if (RebindSearchExtra(old,cell,feed,path,node,!community && enabled)) return;
+        ReleaseExtra(old);
+        old = nil;
+    }
     if (old) {
         BOOL same = enabled && old.feed == feed && [old.path isEqual:path] &&
             fabs(old.natural.width-size.width)<1 &&
             (fabs(old.natural.height-size.height)<.6 || fabs(old.natural.height-old.cut-size.height)<.6);
         if (same && [old.view isDescendantOfView:cell]) {
-            old.view.hidden = YES;
-            objc_setAssociatedObject(cell, &extraBinding, old, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            BindExtraView(old, cell, old.view);
             return;
         }
         if (same) size = old.natural;
@@ -179,7 +232,6 @@ static void InspectExtra(UICollectionViewCell *cell, UICollectionView *feed, NSI
     entry.node = node;
     entry.feed = feed;
     entry.path = path;
-    entry.view = target;
     if (!extraNodes) extraNodes = [NSHashTable weakObjectsHashTable];
     [extraNodes addObject:node];
     // Let Texture calculate the row from the original title and byline.
@@ -195,7 +247,7 @@ static void InspectExtra(UICollectionViewCell *cell, UICollectionView *feed, NSI
         }
         entry.slot = slot;
         entry.savedStyle = [saved objectForKey:slot];
-        objc_setAssociatedObject(slot, &extraSlotKey, @YES, OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(slot, &extraSlotKey, entry, OBJC_ASSOCIATION_RETAIN);
     }
     if (community) {
         NSMapTable *map = objc_getAssociatedObject(feed, &homeExtentMap);
@@ -206,14 +258,12 @@ static void InspectExtra(UICollectionViewCell *cell, UICollectionView *feed, NSI
         [map setObject:node forKey:path];
     }
     objc_setAssociatedObject(node, &extraKey, entry, OBJC_ASSOCIATION_RETAIN);
-    objc_setAssociatedObject(target, &extraViewKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(cell, &extraBinding, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    target.hidden = YES;
+    BindExtraView(entry, cell, target);
     YTKACEDebugLog(@"feed-extra", @"%@ row=%ld/%ld natural=%.1f cut=%.1f",
         community ? @"community" : @"search", (long)path.section,(long)path.item,size.height,entry.cut);
     if (entry.slot) {
         YTKACEDebugLog(@"feed-extra", @"slot-only row=%ld target=%.1f", (long)path.item, size.height-entry.cut);
-        HomeThumbRemeasure(entry.slot, feed);
+        if (HomeThumbRemeasure(entry.slot, feed)) return;
     }
     RefreshExtras(feed);
 }
@@ -222,9 +272,10 @@ static void ScheduleExtra(UICollectionViewCell *cell, BOOL reuse) {
     // Keep the size with its Texture node, but never pass hidden views
     // on to a different video when the physical cell is recycled.
     YTKACEExtraExtent *bound = objc_getAssociatedObject(cell, &extraBinding);
-    if (bound && (reuse || !bound.view || bound.node != ThumbnailCellNode(cell))) {
-        if (bound.slot) ReleaseExtra(bound);
-        else if ([bound.view isDescendantOfView:cell]) DetachExtra(bound);
+    if (bound && (reuse || !bound.view || bound.cell != cell || bound.node != ThumbnailCellNode(cell))) {
+        // The slot belongs to the Texture row. A late reuse callback from
+        // the outgoing UIKit cell must not undo the incoming binding.
+        if (bound.cell == cell) DetachExtraView(bound);
         objc_setAssociatedObject(cell, &extraBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (reuse) {
@@ -242,7 +293,17 @@ static void ScheduleExtra(UICollectionViewCell *cell, BOOL reuse) {
 
     if (!extraLists) extraLists = [NSHashTable weakObjectsHashTable];
     if (![extraLists containsObject:feed]) [extraLists addObject:feed];
-    if (size.height < 100 ? !flags.community : (!flags.search || !IsSearchResultsFeed(feed))) return;
+    if (size.height < 100) {
+        if (!flags.community) return;
+    } else {
+        BOOL search = flags.search && IsSearchResultsFeed(feed);
+        if (!search && !bound.slot) return;
+        id node = extraNodes.count ? ThumbnailCellNode(cell) : nil;
+        YTKACEExtraExtent *entry = node ? objc_getAssociatedObject(node, &extraKey) : nil;
+        if (!search && !entry.slot) return;
+        if (entry.slot && RebindSearchExtra(entry, cell, feed, [feed indexPathForCell:cell], node, search))
+            return;
+    }
     if (objc_getAssociatedObject(cell, &extraTicket)) return;
     NSObject *ticket = [NSObject new];
     objc_setAssociatedObject(cell, &extraTicket, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

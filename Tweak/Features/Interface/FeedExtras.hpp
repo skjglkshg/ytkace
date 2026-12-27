@@ -13,6 +13,16 @@ inline bool searchSlot(double width, double row, double x, double y,
            std::abs(innerW-width+24) <= 2 && std::abs(innerH+12-h) <= 1 &&
            (std::abs(innerH-32) <= 1 || std::abs(innerH-40) <= 1);
 }
+// A thumbnail conversion can change the row height by hundreds of points.
+// Keep the constraint only for the same measured slot within the same card.
+inline bool retainSlot(bool enabled, bool sameFeed, bool samePath, bool sameSlot,
+                       double width, double originalWidth) {
+    return enabled && sameFeed && samePath && sameSlot && width >= 240 &&
+           std::abs(width-originalWidth) < 1;
+}
+inline bool collapsed(double before, double after, double cut) {
+    return (std::abs(cut-44)<=1 || std::abs(cut-52)<=1) && std::abs(before-after-cut)<.6;
+}
 inline bool begins(std::string_view s, std::string_view prefix) {
     return s.substr(0, prefix.size()) == prefix;
 }

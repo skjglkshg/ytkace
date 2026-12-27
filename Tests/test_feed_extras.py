@@ -16,6 +16,19 @@ class FeedExtras(unittest.TestCase):
 #include <cassert>
 int main() {
     using namespace feed_extras;
+    // A UIKit cell can change even while its Texture row stays identical.
+    assert(retainSlot(true,true,true,true,402,402));
+    assert(!retainSlot(false,true,true,true,402,402));
+    assert(!retainSlot(true,false,true,true,402,402));
+    assert(!retainSlot(true,true,false,true,402,402));
+    assert(!retainSlot(true,true,true,false,402,402));
+    assert(!retainSlot(true,true,true,true,374,402));
+    assert(collapsed(373,329,44) && collapsed(374,322,52));
+    assert(!collapsed(329,373,44) && !collapsed(650,373,44));
+    assert(!collapsed(373,329,52) && !collapsed(329,313,16));
+    assert(row_motion::matches(22,44,true,true));
+    assert(row_motion::matches(52,52,true,false));
+    assert(!row_motion::matches(277,44,true,false));
     assert(searchSlot(402,373,0,305,402,44,12,12,378,32));
     assert(searchSlot(402,374,0,298,402,52,12,12,378,40));
     assert(searchSlot(402,650,0,582,402,44,12,12,378,32));
@@ -48,6 +61,19 @@ int main() {
     assert(extent(402,374,402,373,44)==374);
     assert(extent(380,373,402,373,44)==373);
     assert(extent(402,373,402,373,400)==373);
+    using namespace home_thumbnail;
+    assert(!readyForTail(-591.3,329,true,false));
+    assert(!readyForTail(-400,329,false,false));
+    assert(!readyForTail(-56,329,true,false));
+    assert(readyForTail(-56,329,false,false));
+    assert(!readyForTail(8,329,true,true));
+    assert(readyForTail(8,329,true,false));
+    assert(trimmedRow(402,329,226,305,true)==313);
+    assert(trimmedRow(402,313,226,305,true)==313);
+    assert(stripTouches(0,false,1,1) && stripTouches(2,true,1,0));
+    assert(!stripTouches(0,false,2,1) && !stripTouches(0,false,1,2));
+    assert(!stripTouches(0,true,1,1) && !stripTouches(1,true,1,1));
+    assert(!stripTouches(3,true,0,1));
     int edge = 918 + 329;
     for (int j=0; j<4; ++j) {
         assert(home_thumbnail::emptyStrip(402,8,402,1247+8*j-edge,0));
@@ -70,6 +96,19 @@ int main() {
                             "-x", "c++", "-", "-o", str(executable)],
                            input=source, text=True, check=True)
             subprocess.run([str(executable)], check=True)
+
+    def test_cell_reuse_preserves_the_node_constraint(self):
+        directory = ROOT / "Tweak/Features/Interface"
+        hooks = (directory / "FeedExtras.inc").read_text()
+        reuse = hooks.split("static void ScheduleExtra(", 1)[1].split("auto flags =", 1)[0]
+        self.assertIn("bound.cell == cell", reuse)
+        self.assertIn("DetachExtraView(bound)", reuse)
+        self.assertNotIn("ReleaseExtra(", reuse)
+        release = hooks.split("static void DetachExtraView(", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("extraSlotKey", release)
+        self.assertNotIn("HomeThumbRemeasure", release)
+        self.assertIn("HomeThumbNode(view.layer) == slot", hooks)
+        self.assertIn("if (HomeThumbRemeasure(entry.slot, feed)) return;", hooks)
 
     def test_settings(self):
         prefs = (ROOT / "Tweak/Runtime/Preferences.mm").read_text()

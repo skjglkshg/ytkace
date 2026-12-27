@@ -51,6 +51,14 @@ inline bool firstSearchPass(double top, double viewport, double age, bool updati
            age >= 0 && age <= .12 && (!moving || top >= viewport * .80);
 }
 
+// A row prepared above the viewport can take several scroll callbacks
+// to arrive. Never shrink a departing row or resize during a batch.
+inline bool readyForTail(double top, double height, bool moving, bool updating) {
+    return !updating && (top >= 0 || (!moving && top + height > 0));
+}
+inline bool stripTouches(int depth, bool node, unsigned long children, unsigned long touches) {
+    return touches == 0 || (depth == 0 && !node && children == 1 && touches == 1);
+}
 inline bool emptyStrip(double width, double height, double feed, double before, double after) {
     return width >= 240 && std::abs(width-feed) <= 1 && std::abs(height-8) <= .4 &&
            std::abs(before) <= 1 && std::abs(after) <= 1;
