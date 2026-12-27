@@ -1147,8 +1147,10 @@ static NSHashTable<UICollectionView *> *homeSpacingFeeds;
 @end
 @implementation YTKACEHomeSpacing
 @end
-static char extraKey, extraViewKey;
+static char extraKey, extraViewKey, extraSlotKey;
 @interface YTKACEExtraExtent : NSObject
+@property(nonatomic, weak) id slot;
+@property(nonatomic, copy) NSArray *savedStyle;
 @property(nonatomic) CGSize natural;
 @property(nonatomic) CGFloat cut;
 @property(nonatomic) BOOL listOnly;
@@ -1166,7 +1168,7 @@ static char homeExtentMap, homeListDelegateSeen;
 // Never feed a smaller min/max style back to Texture's flex calculation.
 static CGSize HomeListExtent(id node, CGSize size, BOOL fromList) {
     YTKACEExtraExtent *extra = node ? objc_getAssociatedObject(node, &extraKey) : nil;
-    if (extra && (fromList || !extra.listOnly)) {
+    if (extra && feed_extras::standalone(extra.natural.height, extra.cut) && (fromList || !extra.listOnly)) {
         CGSize original = extra.natural;
         size.height = feed_extras::extent(size.width,size.height,original.width,original.height,extra.cut);
         return size;
@@ -1214,6 +1216,8 @@ static IMP originalHomeMeasure;
 extern "C" BOOL YTKACEIsCollapsedGIFNode(id node, CGFloat minimum, CGFloat maximum);
 extern "C" void YTKACEPrepareCommentImage(id image);
 static id HomeMeasure(id node, SEL cmd, HomeSizeRange range, CGSize parent) {
+    if (range.max.width >= 240 && objc_getAssociatedObject(node, &extraSlotKey))
+        range.min.height = range.max.height = 0;
     if (range.max.height > 0 && YTKACEIsCollapsedGIFNode(node, range.min.height, range.max.height)) {
         range.min.height = range.max.height = 0;
     }
@@ -1232,7 +1236,7 @@ static id HomeMeasure(id node, SEL cmd, HomeSizeRange range, CGSize parent) {
     // Give the renderer the original budget, including the last text line.
     if (range.max.width >= 240) {
         YTKACEExtraExtent *extra = objc_getAssociatedObject(node, &extraKey);
-        if (extra && fabs(extra.natural.width-range.max.width)<1 &&
+        if (extra && feed_extras::standalone(extra.natural.height, extra.cut) && fabs(extra.natural.width-range.max.width)<1 &&
             fabs(extra.natural.height-extra.cut-range.max.height)<.6) {
             if (fabs(parent.height-range.max.height)<.6) parent.height = extra.natural.height;
             if (fabs(range.min.height-range.max.height)<.6) range.min.height = extra.natural.height;
@@ -2377,10 +2381,6 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
     }
     CGFloat actual = host ? host.bounds.size.height : state.media.bounds.size.height;
     CGFloat effectiveRow = cell.bounds.size.height;
-    if (state.search) {
-        YTKACEExtraExtent *extra = objc_getAssociatedObject(state.searchRoot, &extraKey);
-        if (extra && fabs(extra.natural.height-extra.cut-effectiveRow)<.6) effectiveRow += extra.cut;
-    }
     BOOL geometry = home_thumbnail::settled(state.width, oldHeight, oldRow, actual, effectiveRow);
     NSString *key = same && state.wideID && host ? HomeArtworkID(state, art) : nil;
     BOOL conflict = key && ![key isEqualToString:state.wideID];
@@ -2532,10 +2532,6 @@ static void ApplyHomeResize(YTKACEHomeThumbState *state, BOOL mayResize) {
     state.saved = [NSMapTable weakToStrongObjectsMapTable];
     CGSize original = inner.bounds.size;
     CGFloat rowBefore = state.cell.bounds.size.height;
-    if (state.search) {
-        YTKACEExtraExtent *extra = objc_getAssociatedObject(state.searchRoot, &extraKey);
-        if (extra && fabs(extra.natural.height-extra.cut-rowBefore)<.6) rowBefore += extra.cut;
-    }
     state.originalRow = rowBefore;
     id first = nil;
     for (CALayer *layer = inner; layer; layer = layer.superlayer) {
@@ -3159,20 +3155,50 @@ void YTKACEPrepareHomeCell(UICollectionViewCell *cell) {
     }
 }
 
-// FLEX shows a single chain of transparent wrappers. Reject a newly
-// populated row, a control, text, a gesture target or a drawn separator.
+// Texture may give an empty ELM container a transparent backing image.
+// Inspect only the 8pt strip, and only after checking its view hierarchy.
+static BOOL BlankStripPixels(UIView *root) {
+    CGSize size = root.bounds.size;
+    if (size.width < 240 || size.width > 1600 || size.height <= 0 || size.height > 9) return NO;
+    size_t w = (size_t)ceil(size.width), h = (size_t)ceil(size.height);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL,w,h,8,w*4,space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) return NO;
+    CGContextClearRect(ctx, CGRectMake(0,0,w,h));
+    CGContextTranslateCTM(ctx,-root.bounds.origin.x,-root.bounds.origin.y);
+    [root.layer renderInContext:ctx];
+    const unsigned char *pixels = (const unsigned char *)CGBitmapContextGetData(ctx);
+    BOOL blank = feed_extras::blankPixels(pixels,w*h);
+    CGContextRelease(ctx);
+    return blank;
+}
+
 static BOOL EmptyHomeStrip(UICollectionViewCell *cell) {
     UIView *v = cell.contentView;
-    for (int depth = 0; v && depth < 7; ++depth) {
-        if (v.hidden || v.layer.contents || v.layer.mask || v.gestureRecognizers.count ||
-            v.accessibilityLabel.length || v.accessibilityValue.length || v.layer.borderWidth ||
+    BOOL checkPixels = NO;
+    for (int depth=0; v && depth<7; ++depth) {
+        id node = HomeThumbNode(v.layer);
+        if (v.hidden || v.gestureRecognizers.count || v.accessibilityLabel.length ||
+            v.accessibilityValue.length || v.layer.borderWidth || v.subviews.count>1 ||
             [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] ||
-            [v isKindOfClass:UIImageView.class] || v.subviews.count > 1 ||
-            v.layer.sublayers.count != v.subviews.count ||
-            fabs(v.bounds.size.width - cell.bounds.size.width) > 1 ||
-            (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor) > .01)) return NO;
-        if (!v.subviews.count) return depth >= 2 && !v.isAccessibilityElement &&
-            [HomeThumbNode(v.layer) isKindOfClass:NSClassFromString(@"ELMContainerNode")];
+            [v isKindOfClass:UIImageView.class] ||
+            fabs(v.bounds.size.width-cell.bounds.size.width)>1 ||
+            (depth && ![node isKindOfClass:NSClassFromString(depth==1 ? @"ELMCellNode" : @"ELMContainerNode")])) {
+            YTKACEDebugLog(@"home-strip", @"reject depth=%d node=%@ children=%lu touch=%lu label=%d",
+                depth, NSStringFromClass([node class]), (unsigned long)v.subviews.count,
+                (unsigned long)v.gestureRecognizers.count, v.accessibilityLabel.length>0);
+            return NO;
+        }
+        if (v.layer.contents || v.layer.mask || v.layer.sublayers.count != v.subviews.count ||
+            (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor)>.01)) checkPixels = YES;
+        if (!v.subviews.count) {
+            if (depth<2 || v.isAccessibilityElement) return NO;
+            if (!checkPixels || BlankStripPixels(cell.contentView)) return YES;
+            YTKACEDebugLog(@"home-strip", @"reject visible pixels");
+            return NO;
+        }
         v = v.subviews.firstObject;
     }
     return NO;
@@ -3210,6 +3236,7 @@ static BOOL PreserveHomeRenderer(UICollectionViewCell *cell, YTKACEHomeSpacing *
     return YES;
 }
 
+static char tailRetry;
 static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path,
                             CGFloat bottom, CGFloat end, BOOL spacer = NO) {
     CGSize size = cell.bounds.size;
@@ -3217,7 +3244,26 @@ static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, 
     // Never introduce a new padding cut as a converted thumbnail exits at
     // the top. Existing node-bound measurements are preserved on reuse.
     if (wide.verifiedTemplate && !wide.search && HomeMoving(feed) &&
-        CGRectGetMinY(cell.frame) < CGRectGetMinY(feed.bounds)) return;
+        CGRectGetMinY(cell.frame) < CGRectGetMinY(feed.bounds)) {
+        if (!objc_getAssociatedObject(cell, &tailRetry)) {
+            NSObject *ticket = [NSObject new];
+            objc_setAssociatedObject(cell, &tailRetry, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UICollectionViewCell *weakCell = cell;
+            __weak UICollectionView *weakFeed = feed;
+            __weak id expected = ThumbnailCellNode(cell);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                UICollectionViewCell *current = weakCell;
+                UICollectionView *list = weakFeed;
+                if (!current || objc_getAssociatedObject(current, &tailRetry)!=ticket) return;
+                objc_setAssociatedObject(current, &tailRetry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (current.window && list && expected && expected==ThumbnailCellNode(current) &&
+                    [path isEqual:[list indexPathForCell:current]] && CGRectIntersectsRect(current.frame,list.bounds) &&
+                    (!HomeMoving(list) || CGRectGetMinY(current.frame)>=CGRectGetMinY(list.bounds)))
+                    ScheduleCardSpacing(current,list,path);
+            });
+        }
+        return;
+    }
     CGFloat target = spacer ? 1 : home_thumbnail::trimmedRow(size.width, size.height, bottom, end,
         YTKACEDevEnabled(YTKACEDevHomeTail));
     if (!(target < size.height) || (!originalCardSize && !originalListSize) || feed.hasUncommittedUpdates ||
@@ -3313,8 +3359,8 @@ static BOOL TrimBetweenVideos(UICollectionView *feed) {
                     if (pending && fabs(strip.bounds.size.height-8)<.5 && objc_getAssociatedObject(strip, &homePaddingOwner))
                         --pending;
                 }
-            } else if (i == (NSUInteger)first+2 && fabs(rows[i-1].bounds.size.height-8)<.5)
-                YTKACEDebugLog(@"home-strip", @"pending or nonempty strip");
+            } else if (fabs(rows[i-1].bounds.size.height-8)<.5)
+                YTKACEDebugLog(@"home-strip", @"pending count=%lu", (unsigned long)(i-first-1));
         }
         first = (NSInteger)i;
     }
@@ -3528,6 +3574,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
         objc_setAssociatedObject(cell, &searchBindTicket, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(cell, &searchBindAttempt, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (reuse) objc_setAssociatedObject(cell, &tailRetry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     ScheduleExtra(cell, reuse);
     YTKACEHomeSpacing *owner = objc_getAssociatedObject(cell, &homePaddingOwner);
     if (!reuse && cell.window && owner && !PreserveHomeRenderer(cell, owner)) {

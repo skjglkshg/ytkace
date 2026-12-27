@@ -37,8 +37,19 @@ inline bool detail(std::string_view s, double height) {
 inline bool community(bool panel, bool item, bool action, bool touch, double width, double height) {
     return panel && item && action && touch && width >= 240 && std::abs(height-52) <= 1;
 }
+// Search rows are measured by Texture, including one- and two-line titles.
+// Only a standalone community link consumes its entire list item.
+inline bool standalone(double natural, double cut) {
+    return std::abs(natural-52)<=1 && natural==cut;
+}
+inline bool blankPixels(const unsigned char *rgba, unsigned long count) {
+    if (!rgba || !count) return false;
+    for (unsigned long i=0; i<count; ++i)
+        if (rgba[4*i+3]>2) return false;
+    return true;
+}
 inline double extent(double width, double height, double expectedWidth, double natural, double cut) {
     return std::abs(width-expectedWidth)<=1 && std::abs(height-natural)<.6 &&
-           cut>0 && cut<=natural ? natural-cut : height;
+           standalone(natural,cut) ? 0 : height;
 }
 }

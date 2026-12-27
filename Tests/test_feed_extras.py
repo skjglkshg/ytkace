@@ -34,8 +34,15 @@ int main() {
     assert(!community(true,true,false,true,402,52));
     assert(!community(true,true,true,false,402,52));
     assert(!community(true,true,true,true,402,105));
-    assert(extent(402,373,402,373,44)==329);
-    assert(extent(402,374,402,374,52)==322);
+    assert(extent(402,373,402,373,44)==373);
+    assert(extent(402,346,402,346,44)==346);
+    assert(extent(402,650,402,650,44)==650);
+    unsigned char strip[402*8*4]={};
+    assert(blankPixels(strip,402*8));
+    strip[sizeof(strip)-1]=255;
+    assert(!blankPixels(strip,402*8));
+    assert(!blankPixels(nullptr,402*8));
+    assert(extent(402,374,402,374,52)==374);
     assert(extent(402,52,402,52,52)==0);
     assert(extent(402,329,402,373,44)==329);
     assert(extent(402,374,402,373,44)==374);

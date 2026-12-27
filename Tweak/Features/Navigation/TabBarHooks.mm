@@ -5166,17 +5166,25 @@ static void QueueDotCheck(UIView *dot) {
         while (item && ![item isKindOfClass:NSClassFromString(@"YTPivotBarItemView")]) item = item.superview;
         if (!item || ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return;
         id bitmap = v.layer.contents;
-        if (!bitmap || bitmap == objc_getAssociatedObject(v, &dotLastBitmap) ||
-            CFGetTypeID((__bridge CFTypeRef)bitmap) != CGImageGetTypeID()) return;
-        CGImageRef src = (__bridge CGImageRef)bitmap;
-        size_t n = CGImageGetWidth(src);
-        if (n < 8 || n > 96 || n != CGImageGetHeight(src)) return;
+        if (!bitmap || v.layer.sublayers.count) {
+            YTKACEDebugLog(@"sub-badge", @"skip contents=%d children=%lu", bitmap!=nil,
+                (unsigned long)v.layer.sublayers.count);
+            return;
+        }
+        if (bitmap == objc_getAssociatedObject(v, &dotLastBitmap)) return;
+        // UIKit can supply a backing store instead of a square CGImage.
+        // Sample the same rendered layer used by the colour diagnostics.
+        size_t n = (size_t)MAX(8, MIN(96, round(v.bounds.size.width*v.traitCollection.displayScale)));
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
         CGContextRef ctx = CGBitmapContextCreate(NULL, n, n, 8, n*4, space,
             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
         CGColorSpaceRelease(space);
         if (!ctx) return;
-        CGContextDrawImage(ctx, CGRectMake(0,0,n,n), src);
+        CGContextClearRect(ctx, CGRectMake(0,0,n,n));
+        CGContextTranslateCTM(ctx,0,n);
+        CGContextScaleCTM(ctx,n/v.bounds.size.width,-(CGFloat)n/v.bounds.size.height);
+        CGContextTranslateCTM(ctx,-v.bounds.origin.x,-v.bounds.origin.y);
+        [v.layer renderInContext:ctx];
         int rim = subscription_dot::clean((unsigned char *)CGBitmapContextGetData(ctx), (int)n);
         if (rim && v.layer.contents == bitmap) {
             CGImageRef clean = CGBitmapContextCreateImage(ctx);
@@ -5189,10 +5197,18 @@ static void QueueDotCheck(UIView *dot) {
             }
         }
         CGContextRelease(ctx);
-        objc_setAssociatedObject(v, &dotLastBitmap, v.layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (rim && v.layer.contents != bitmap)
+            objc_setAssociatedObject(v, &dotLastBitmap, v.layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         YTKACEDebugLog(@"sub-badge", @"bitmap=%lu greenRim=%d changed=%d after=%@",
             (unsigned long)n, rim, v.layer.contents != bitmap, IndicatorPixels(v.layer));
     });
+}
+
+static void InspectSubscriptionDot(UIView *item) {
+    if (!item.window || !YTKACEMasterEnabled() ||
+        ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return;
+    for (UIView *child in item.subviews)
+        if ([child isKindOfClass:NSClassFromString(@"YTPivotBarIndicatorView")]) QueueDotCheck(child);
 }
 
 static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutableString *result) {
@@ -5286,11 +5302,7 @@ static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver);
 static void YTKACEApplyPivotBarBackground(UIView *receiver) {
     YTKACEApplyPivotBarBackgroundInner(receiver);
     YTKACELogPivotState(receiver);
-    if (YTKACEMasterEnabled()) for (UIView *item in YTKACESortedPivotItems(receiver)) {
-        if (![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) continue;
-        for (UIView *child in item.subviews)
-            if ([child isKindOfClass:NSClassFromString(@"YTPivotBarIndicatorView")]) QueueDotCheck(child);
-    }
+    if (YTKACEMasterEnabled()) for (UIView *item in YTKACESortedPivotItems(receiver)) InspectSubscriptionDot(item);
 }
 
 static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver) {
@@ -5579,6 +5591,7 @@ static void YTKACEPivotItemLayout(UIView *receiver, SEL selector) {
     }
     NSString *before = SubscriptionBadgeSnapshot(receiver);
     YTKACEApplyPivotItemPresentation(receiver);
+    InspectSubscriptionDot(receiver);
     TraceSubscriptionBadge(receiver, @"layout", before);
 }
 
@@ -5604,6 +5617,7 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
                              @(selected),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEApplyPivotItemPresentation(receiver);
+    InspectSubscriptionDot(receiver);
     TraceSubscriptionBadge(receiver, @"selection", prior);
     YTKACEDuoTabsSelectionChanged(receiver);
     if (YTKACEStencilRendering) return;
@@ -5747,6 +5761,11 @@ static void YTKACEPivotSetCenter(UIView *receiver, SEL selector, CGPoint center)
 
 // The red dot on tabs with new content (like Subscriptions).
 static IMP OriginalTabDotLayout;
+static IMP OriginalTabDotMove;
+static void YTKACETabDotMove(UIView *receiver, SEL selector) {
+    ((void (*)(id, SEL))OriginalTabDotMove)(receiver, selector);
+    if (receiver.window) QueueDotCheck(receiver);
+}
 static IMP OriginalTabDotSetHidden;
 
 static BOOL YTKACETabDotsHidden(void) {
@@ -5757,6 +5776,7 @@ static void YTKACETabDotSetHidden(UIView *receiver, SEL selector, BOOL hidden) {
     if (OriginalTabDotSetHidden != NULL) {
         ((void (*)(id, SEL, BOOL))OriginalTabDotSetHidden)(receiver, selector,
                                                            hidden || YTKACETabDotsHidden());
+        if (!receiver.hidden) QueueDotCheck(receiver);
     }
 }
 
@@ -5897,6 +5917,8 @@ void YTKACEInstallTabBarHooks(void) {
                               @"setSelected:",
                               (IMP)YTKACEPivotItemSetSelected,
                               &OriginalPivotItemSetSelected);
+    YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"didMoveToWindow",
+                              (IMP)YTKACETabDotMove, &OriginalTabDotMove);
     YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"layoutSubviews",
                               (IMP)YTKACETabDotLayout, &OriginalTabDotLayout);
     YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"setHidden:",
