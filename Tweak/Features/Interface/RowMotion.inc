@@ -43,7 +43,7 @@ static unsigned SettleRowGeometry(CALayer *layer, CGFloat gap, BOOL canShrink, N
 }
 
 static unsigned SettleResizedCell(UIView *row, CGFloat gap, NSString *tag, BOOL compactHome = NO) {
-    if (!row.window || gap < 8) return 0;
+    if (!row.window || gap < 7) return 0;
     unsigned result = SettleRowGeometry(row.layer, gap, YES, tag, compactHome);
     if (![row isKindOfClass:UICollectionViewCell.class]) return result;
     // Direct siblings only. Reading visibleCells here can re-enter layout.

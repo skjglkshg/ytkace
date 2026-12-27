@@ -924,9 +924,25 @@ static void YTKACEUpdateHoldDot(UIView *dot, CGRect previous) {
     [CATransaction commit];
 }
 
+extern "C" void YTKACEUpdateReelDot(UIView *dot);
+static IMP originalReelDotCenter, originalReelDotHidden, originalReelDotWindow;
+static void ReelDotCenter(UIView *dot, SEL cmd, CGPoint center) {
+    ((void (*)(id, SEL, CGPoint))originalReelDotCenter)(dot, cmd, center);
+    YTKACEUpdateReelDot(dot);
+}
+static void ReelDotHidden(UIView *dot, SEL cmd, BOOL hidden) {
+    ((void (*)(id, SEL, BOOL))originalReelDotHidden)(dot, cmd, hidden);
+    YTKACEUpdateReelDot(dot);
+}
+static void ReelDotWindow(UIView *dot, SEL cmd) {
+    ((void (*)(id, SEL))originalReelDotWindow)(dot, cmd);
+    YTKACEUpdateReelDot(dot);
+}
+
 static void YTKACEHoldDotLayout(UIView *dot, SEL cmd) {
     ((void (*)(id, SEL))OriginalHoldDotLayout)(dot, cmd);
     if (YTKACEHoldPillActive || dotMask) YTKACEUpdateHoldDot(dot, CGRectNull);
+    YTKACEUpdateReelDot(dot);
 }
 
 static void YTKACEHoldDotFrame(UIView *dot, SEL cmd, CGRect frame) {
@@ -934,6 +950,7 @@ static void YTKACEHoldDotFrame(UIView *dot, SEL cmd, CGRect frame) {
     CGRect previous = check ? dot.frame : CGRectNull;
     ((void (*)(id, SEL, CGRect))OriginalHoldDotFrame)(dot, cmd, frame);
     if (check) YTKACEUpdateHoldDot(dot, previous);
+    YTKACEUpdateReelDot(dot);
 }
 
 static void YTKACEHoldLabelLayout(UIView *label, SEL cmd) {
@@ -1145,6 +1162,9 @@ static BOOL YTKACESpeedmasterEligible(id receiver, SEL selector) {
 }
 
 static void YTKACEInstallHoldSpeedHooks(void) {
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"setCenter:", (IMP)ReelDotCenter, &originalReelDotCenter);
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"setHidden:", (IMP)ReelDotHidden, &originalReelDotHidden);
+    YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"didMoveToWindow", (IMP)ReelDotWindow, &originalReelDotWindow);
     YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"layoutSubviews",
         (IMP)YTKACEHoldDotLayout, &OriginalHoldDotLayout);
     YTKACEInstallInstanceHook(@"YTPlayerBarScrubberDotView", @"setFrame:",

@@ -2374,12 +2374,67 @@ static CGSize shortsScreenSize;
 static __weak UIView *shortsStablePager;
 static void YTKACEUpdateShortsFloor(UIView *bar);
 
+// Cut out only the native dot where it intersects our OLED background.
+// Leave the track, player bounds, hit testing and regular videos untouched.
+static __weak UIView *visibleReelDot;
+static char reelMaskKey;
+static void RevealReelDot(UIView *strip, UIView *dot) {
+    if (!strip) return;
+    CAShapeLayer *mask = objc_getAssociatedObject(strip, &reelMaskKey);
+    if (strip.layer.mask && strip.layer.mask != mask) return;
+    CGRect rect = dot && dot.window && dot.window == strip.window ?
+        [dot convertRect:dot.bounds toView:strip] : CGRectZero;
+    if (!shorts_backdrop::intersectsDot(strip.bounds.size.width, rect.origin.x, rect.origin.y,
+                                        rect.size.width, rect.size.height)) {
+        if (mask && strip.layer.mask == mask) strip.layer.mask = nil;
+        return;
+    }
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        mask.fillRule = kCAFillRuleEvenOdd;
+        mask.contentsScale = strip.window.screen.scale;
+        objc_setAssociatedObject(strip, &reelMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIBezierPath *path = [UIBezierPath bezierPathWithRect:strip.bounds];
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:rect]];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = strip.bounds;
+    mask.path = path.CGPath;
+    if (strip.layer.mask != mask) strip.layer.mask = mask;
+    [CATransaction commit];
+}
+
+extern "C" void YTKACEUpdateReelDot(UIView *dot) {
+    if (!NSThread.isMainThread || (!shortsFloor && !shortsReplacement)) return;
+    BOOL visible = dot.window && dot.window == YTKACEVisibleReelRoot.viewIfLoaded.window;
+    BOOL reel = NO;
+    if (visible) {
+        for (UIView *v = dot; v && v != dot.window; v = v.superview) {
+            if (v.hidden || v.alpha <= .01) { visible = NO; break; }
+            if ([v isKindOfClass:NSClassFromString(@"YTReelScrubberHostView")]) reel = YES;
+        }
+        visible = visible && reel && [dot isDescendantOfView:YTKACEVisibleReelRoot.viewIfLoaded] &&
+            YTKACEFeatureEnabled(YTKACEOLEDKey);
+    }
+    if (!visible && dot && dot != visibleReelDot) return;
+    if (visible && visibleReelDot != dot) {
+        CGRect r = [dot convertRect:dot.bounds toView:dot.window];
+        if (CGRectGetMidY(r) < dot.window.bounds.size.height * .65 ||
+            CGRectGetMinY(r) >= dot.window.bounds.size.height) return;
+    }
+    visibleReelDot = visible ? dot : nil;
+    RevealReelDot(shortsFloor, visibleReelDot);
+    RevealReelDot(shortsReplacement, visibleReelDot);
+}
+
 // Track both the native scrubber and the optional legacy 3pt progress layer.
 extern "C" void YTKACEObserveShortsTrack(UIView *track) {
     if (!track.window || !YTKACEFeatureEnabled(YTKACEOLEDKey)) return;
     if (!shortsTracks) shortsTracks = [NSHashTable weakObjectsHashTable];
     [shortsTracks addObject:track];
     if (track.window == shortsBar.window) YTKACEUpdateShortsFloor(shortsBar);
+    YTKACEUpdateReelDot(visibleReelDot);
 }
 
 static CGFloat ShortsTrackEdge(UIView *track, UIWindow *window, CGFloat edge) {
@@ -2832,7 +2887,10 @@ static __weak UIViewController *leavingReel;
     UIView *bar = self.bar;
     UIView *host = self.host;
     if (activeDock == self) activeDock = nil;
-    if (shortsReplacement == self) shortsReplacement = nil;
+    if (shortsReplacement == self) {
+        RevealReelDot(self, nil);
+        shortsReplacement = nil;
+    }
     self.bar = nil;
     self.host = nil;
     if (bar && (bar.superview == self || (host && bar.superview == host))) {
@@ -3074,6 +3132,7 @@ static void YTKACEReelRootDidDisappear(UIViewController *receiver, SEL selector,
         [tabs restoreBox];
         [activeDock restoreBox];
         leavingReel = nil;
+        visibleReelDot = nil;
         YTKACEVisibleReelRoot = nil;
         shortsPager = nil;
         shortsStablePager = nil;
@@ -5107,17 +5166,21 @@ static void QueueDotCheck(UIView *dot) {
         while (item && ![item isKindOfClass:NSClassFromString(@"YTPivotBarItemView")]) item = item.superview;
         if (!item || ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return;
         id bitmap = v.layer.contents;
-        if (!bitmap || bitmap == objc_getAssociatedObject(v, &dotLastBitmap) ||
-            CFGetTypeID((__bridge CFTypeRef)bitmap) != CGImageGetTypeID()) return;
-        CGImageRef src = (__bridge CGImageRef)bitmap;
-        size_t n = CGImageGetWidth(src);
-        if (n < 8 || n > 96 || n != CGImageGetHeight(src)) return;
+        if (!bitmap || v.layer.sublayers.count) return;
+        if (bitmap == objc_getAssociatedObject(v, &dotLastBitmap)) return;
+        // UIKit can supply a backing store instead of a square CGImage.
+        // Sample the same rendered layer used by the colour diagnostics.
+        size_t n = (size_t)MAX(8, MIN(96, round(v.bounds.size.width*v.traitCollection.displayScale)));
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
         CGContextRef ctx = CGBitmapContextCreate(NULL, n, n, 8, n*4, space,
             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
         CGColorSpaceRelease(space);
         if (!ctx) return;
-        CGContextDrawImage(ctx, CGRectMake(0,0,n,n), src);
+        CGContextClearRect(ctx, CGRectMake(0,0,n,n));
+        CGContextTranslateCTM(ctx,0,n);
+        CGContextScaleCTM(ctx,n/v.bounds.size.width,-(CGFloat)n/v.bounds.size.height);
+        CGContextTranslateCTM(ctx,-v.bounds.origin.x,-v.bounds.origin.y);
+        [v.layer renderInContext:ctx];
         int rim = subscription_dot::clean((unsigned char *)CGBitmapContextGetData(ctx), (int)n);
         if (rim && v.layer.contents == bitmap) {
             CGImageRef clean = CGBitmapContextCreateImage(ctx);
@@ -5130,10 +5193,18 @@ static void QueueDotCheck(UIView *dot) {
             }
         }
         CGContextRelease(ctx);
-        objc_setAssociatedObject(v, &dotLastBitmap, v.layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        YTKACEDebugLog(@"sub-badge", @"bitmap=%lu greenRim=%d changed=%d after=%@",
+        if (rim && v.layer.contents != bitmap)
+            objc_setAssociatedObject(v, &dotLastBitmap, v.layer.contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (YTKACEDebugLogsEnabled()) YTKACEDebugLog(@"sub-badge", @"bitmap=%lu greenRim=%d changed=%d after=%@",
             (unsigned long)n, rim, v.layer.contents != bitmap, IndicatorPixels(v.layer));
     });
+}
+
+static void InspectSubscriptionDot(UIView *item) {
+    if (!item.window || !YTKACEMasterEnabled() ||
+        ![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) return;
+    for (UIView *child in item.subviews)
+        if ([child isKindOfClass:NSClassFromString(@"YTPivotBarIndicatorView")]) QueueDotCheck(child);
 }
 
 static void CollectBadgeLayers(CALayer *layer, int depth, int *budget, NSMutableString *result) {
@@ -5227,11 +5298,7 @@ static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver);
 static void YTKACEApplyPivotBarBackground(UIView *receiver) {
     YTKACEApplyPivotBarBackgroundInner(receiver);
     YTKACELogPivotState(receiver);
-    if (YTKACEMasterEnabled()) for (UIView *item in YTKACESortedPivotItems(receiver)) {
-        if (![YTKACEPivotItemIdentifier(item).lowercaseString containsString:@"subscription"]) continue;
-        for (UIView *child in item.subviews)
-            if ([child isKindOfClass:NSClassFromString(@"YTPivotBarIndicatorView")]) QueueDotCheck(child);
-    }
+    if (YTKACEMasterEnabled()) for (UIView *item in YTKACESortedPivotItems(receiver)) InspectSubscriptionDot(item);
 }
 
 static void YTKACEApplyPivotBarBackgroundInner(UIView *receiver) {
@@ -5520,6 +5587,7 @@ static void YTKACEPivotItemLayout(UIView *receiver, SEL selector) {
     }
     NSString *before = SubscriptionBadgeSnapshot(receiver);
     YTKACEApplyPivotItemPresentation(receiver);
+    InspectSubscriptionDot(receiver);
     TraceSubscriptionBadge(receiver, @"layout", before);
 }
 
@@ -5545,6 +5613,7 @@ static void YTKACEPivotItemSetSelected(UIView *receiver,
                              @(selected),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTKACEApplyPivotItemPresentation(receiver);
+    InspectSubscriptionDot(receiver);
     TraceSubscriptionBadge(receiver, @"selection", prior);
     YTKACEDuoTabsSelectionChanged(receiver);
     if (YTKACEStencilRendering) return;
@@ -5688,6 +5757,11 @@ static void YTKACEPivotSetCenter(UIView *receiver, SEL selector, CGPoint center)
 
 // The red dot on tabs with new content (like Subscriptions).
 static IMP OriginalTabDotLayout;
+static IMP OriginalTabDotMove;
+static void YTKACETabDotMove(UIView *receiver, SEL selector) {
+    ((void (*)(id, SEL))OriginalTabDotMove)(receiver, selector);
+    if (receiver.window) QueueDotCheck(receiver);
+}
 static IMP OriginalTabDotSetHidden;
 
 static BOOL YTKACETabDotsHidden(void) {
@@ -5698,6 +5772,7 @@ static void YTKACETabDotSetHidden(UIView *receiver, SEL selector, BOOL hidden) {
     if (OriginalTabDotSetHidden != NULL) {
         ((void (*)(id, SEL, BOOL))OriginalTabDotSetHidden)(receiver, selector,
                                                            hidden || YTKACETabDotsHidden());
+        if (!receiver.hidden) QueueDotCheck(receiver);
     }
 }
 
@@ -5838,6 +5913,8 @@ void YTKACEInstallTabBarHooks(void) {
                               @"setSelected:",
                               (IMP)YTKACEPivotItemSetSelected,
                               &OriginalPivotItemSetSelected);
+    YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"didMoveToWindow",
+                              (IMP)YTKACETabDotMove, &OriginalTabDotMove);
     YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"layoutSubviews",
                               (IMP)YTKACETabDotLayout, &OriginalTabDotLayout);
     YTKACEInstallInstanceHook(@"YTPivotBarIndicatorView", @"setHidden:",

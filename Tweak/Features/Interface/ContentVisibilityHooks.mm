@@ -3474,6 +3474,7 @@ void YTKACEUpdateHomeIndicator(UIScrollView *feed) {
 
 static void YTKACEFeedScrollViewDidScroll(id receiver, SEL selector, UIScrollView *scrollView) {
     ((void (*)(id, SEL, id))OriginalFeedScrollViewDidScroll)(receiver, selector, scrollView);
+    YTKACECheckPendingHomeSpacing(scrollView);
     if (scrollView.verticalScrollIndicatorInsets.bottom <= 0.0 ||
         scrollView != YTKACEFastChildSel(receiver, @selector(collectionView)) ||
         YTKACEShortsSurface(receiver) != YTKACEFeedSurfaceHome) return;

@@ -1,6 +1,12 @@
 #pragma once
 
 namespace shorts_backdrop {
+// All coordinates are local to the black strip or dock.
+inline bool intersectsDot(double width, double x, double y, double w, double h) {
+    return width >= 240 && w >= 5 && w <= 36 && h >= w-1 && h <= w+1 &&
+           x + w > 0 && x < width && y < 1 && y + h > 0;
+}
+
 // Keep the native tab bar inside the bottom slot. A full-screen action host
 // or a detached/preloaded reel must never become a full-screen tap target.
 inline double tabSlot(double width, double height, double bottomInset, double boxTop) {

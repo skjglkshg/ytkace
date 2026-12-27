@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 
 @class UIView;
+@class UIScrollView;
 @class UICollectionView;
 @class UICollectionViewCell;
 @class CALayer;
@@ -121,6 +122,7 @@ void YTKACEInstallShortsHooks(void);
 void YTKACEUpdateRemixButton(UIView *view);
 void YTKACEContentNodeLayout(UIView *view);
 BOOL YTKACEIsHomeThumbnailFeed(UICollectionView *feed);
+void YTKACECheckPendingHomeSpacing(UIScrollView *scrollView);
 void YTKACEPrepareHomeCell(UICollectionViewCell *cell);
 void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse);
 void YTKACEUpdateVideoText(UIView *view);

@@ -74,6 +74,20 @@ int main() {
     for(int i=0;i<1024;++i) if(base[4*i]) {base[4*i]=0; base[4*i+1]=255;}
     assert(!clean(base,32));
     assert(!clean(nullptr,32));
+    // 12pt indicator at 3x. A one-sided green accent must survive.
+    unsigned char dot[36*36*4]={};
+    for(int y=0;y<36;++y) for(int x=0;x<36;++x) {
+        int dx=2*x-35,dy=2*y-35;
+        auto p=dot+4*(36*y+x);
+        if(dx*dx+dy*dy<24*24) p[0]=p[3]=255;
+        else if(dx*dx+dy*dy<36*36 && x<18) p[1]=p[3]=255;
+    }
+    assert(!clean(dot,36));
+    for(int y=0;y<36;++y) for(int x=18;x<36;++x)
+        memcpy(dot+4*(36*y+x), dot+4*(36*y+35-x), 4);
+    assert(clean(dot,36)>0);
+    assert(dot[4*(36*18+18)]==255);
+    assert(!clean(dot,36));
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

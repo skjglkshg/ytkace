@@ -6,7 +6,7 @@ static char searchChipMarker, searchInsetKey, searchChipSample, searchChipPendin
 @interface YTKACESearchInset : NSObject
 @property(nonatomic, weak) UIView *combo;
 @property(nonatomic) CGFloat original, applied;
-@property(nonatomic) BOOL writing;
+@property(nonatomic) BOOL writing, residual;
 @end
 @implementation YTKACESearchInset
 @end
@@ -126,6 +126,12 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
             toolbar = header.bounds.size.height;
         gap = search_chips::correction(barEnd, listTop, firstY, natural, measured.doubleValue,
                                        original - inset.top, toolbar);
+        if (anchor && barEnd > 0 &&
+            fabs(listTop-barEnd) <= 1 && fabs(firstY) <= 1 &&
+            offset.y + adjusted >= -8 && offset.y + adjusted <= 0) pinned = YES;
+        if (!gap)
+            gap = search_chips::refreshRemainder(barEnd, listTop, firstY, natural, offset.y,
+                                                 adjusted, anchor != nil || (owned && state.residual));
         if (YTKACEDebugLogsEnabled() && !objc_getAssociatedObject(feed, &searchChipSample)) {
             objc_setAssociatedObject(feed, &searchChipSample, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             YTKACEDebugLog(@"topics", @"search header=%.1f list=%.1f first=%.1f adjusted=%.1f y=%.1f chips=%.1f gap=%.1f toolbar=%.1f",
@@ -144,7 +150,8 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
             } else return;
         }
         if (!gap && !owned) {
-            if (anchor && fabs(listTop + firstY + adjusted - barEnd) <= 2 && fabs(offset.y + adjusted) > 1.5)
+            if (anchor && fabs(listTop + firstY + adjusted - barEnd) <= 2 &&
+                fabs(offset.y + adjusted) > .25)
                 [UIView performWithoutAnimation:^{ feed.contentOffset = CGPointMake(offset.x, -adjusted); }];
             return;
         }
@@ -162,6 +169,7 @@ static void UpdateSearchChipSpace(UICollectionView *feed, BOOL allowDeferral = Y
     }
     state.writing = YES;
     state.combo = combo;
+    state.residual = gap > 0 && gap <= 8;
     state.original = original;
     state.applied = target;
     CGFloat previous = inset.top;
