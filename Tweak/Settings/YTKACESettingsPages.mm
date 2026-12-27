@@ -2272,7 +2272,7 @@ static NSDictionary *YTKACEFeedDefinition(void) {
                                @"Reduce the padding below video details when the text fits.",
                                @"YTKACE.Preference.Feed.HomeCompactSpacing"),
             YTKACEToggleDetail(@"Shrink Separators Between Home Videos",
-                               @"Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops.",
+                               @"Shrink verified 8 pt separators to 1 pt before display. Leave visible rows in place.",
                                @"YTKACE.Preference.Feed.HomeCompactSeparators"),
             YTKACEToggleDetail(@"Shorten Long Channel Names on Home",
                                @"Shorten only the channel name with an ellipsis to keep the view count and upload time on one line.",

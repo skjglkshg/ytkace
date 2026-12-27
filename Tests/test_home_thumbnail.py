@@ -22,14 +22,14 @@ class HomeThumbnailTest(unittest.TestCase):
         self.assertIn("YTKACEFeatureEnabled(CompactHomeKey) != NO, YTKACEFeatureEnabled(HomeSeparatorsKey) != NO", hooks)
         labels = ("Reduce Spacing Between Home Videos", "Shrink Separators Between Home Videos",
                   "Reduce the padding below video details when the text fits.",
-                  "Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops.")
+                  "Shrink verified 8 pt separators to 1 pt before display. Leave visible rows in place.")
         for language in ("ja", "en"):
             strings = (root / f"Resources/YTKACE.bundle/{language}.lproj/Localizable.strings").read_text()
             for label in labels:
                 self.assertEqual(strings.count('"' + label + '" ='), 1)
                 self.assertEqual(settings.count('@"' + label + '"'), 1)
         trim = hooks.split("static void TrimHomePadding(", 1)[1].split("\n}", 1)[0]
-        self.assertIn("spacing.canTrim(spacer, moving)", trim)
+        self.assertIn("spacing.enabled(spacer)", trim)
         self.assertIn("YTKACEIsHomeThumbnailFeed(feed)", trim)
         self.assertNotIn("HomeThumbFeed(", trim)
         change = hooks.split("const home_thumbnail::Spacing changed =", 1)[1].split("return;", 1)[0]
@@ -41,16 +41,22 @@ class HomeThumbnailTest(unittest.TestCase):
         self.assertIn("RefreshHomeExtent(", change)
         self.assertNotIn("RestoreHomeThumb(", change)
 
-    def test_separator_waits_and_rebinds_only_verified_rows(self):
+    def test_separator_before_display_and_rebinds_only_verified_rows(self):
         hooks = (pathlib.Path(__file__).resolve().parents[1] /
                  "Tweak/Features/Interface/OverlayVisibilityHooks.mm").read_text()
-        scan = hooks.split("static BOOL TrimBetweenVideos(", 1)[1].split("\n}", 1)[0]
+        first = hooks.split("static void PrepareHomeStrip(", 2)[2].split("\n}", 1)[0]
+        for token in ("stripPresented", "spacing.separators", "BareHomeNode(node)",
+                      "VideoBeyondStrips(feed,path.section,-1)", "VideoBeyondStrips(feed,path.section,1)",
+                      "YTKACEIsHomeThumbnailFeed(feed)"):
+            self.assertIn(token, first)
+        self.assertNotIn("RefreshHomeExtent", first)
+        scan = hooks.split("static void TrimBetweenVideos(", 1)[1].split("\n}", 1)[0]
         self.assertIn("spacing.separators", scan)
-        self.assertLess(scan.index("HomeMoving(feed)"), scan.index("feed.subviews"))
-        self.assertIn("EmptyHomeStrip(part)", scan)
-        queue = hooks.split("static void QueueHomeStrips(UICollectionView *feed, unsigned pass) {", 1)[1].split("\n}", 1)[0]
-        self.assertLess(queue.index("list.tracking || list.dragging || list.decelerating"), queue.index("TrimBetweenVideos(list)"))
-        self.assertIn("QueueHomeStrips(list);", queue)
+        self.assertLess(scan.index("stripBelowViewport"), scan.index("EmptyHomeStrip(part)"))
+        queue = hooks.split("static void QueueHomeStrips(", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("dispatch_after", queue)
+        self.assertNotIn("QueueHomeStrips(list)", queue)
+        self.assertNotIn("HomeMoving", scan + queue)
         release = hooks.split("static void ReleaseHomePadding(", 1)[1].split("\n}", 1)[0]
         self.assertIn("!recycling || !owner.feed || !layout_work::settings<ReadCardSettings>().spacing.enabled(owner.spacer)", release)
         rebind = hooks.split("static YTKACEHomeSpacing *RebindHomeStrip(", 1)[1].split("\n}", 1)[0]
@@ -60,6 +66,31 @@ class HomeThumbnailTest(unittest.TestCase):
         self.assertIn("ForgetHomeExtent(owner)", rebind)
         self.assertIn("!search && flags.spacing.separators", hooks)
         self.assertIn("inspectDetails(flags.spacing.any()", hooks)
+
+    def test_only_coalesce_dividers_across_removed_home_content(self):
+        hooks = (pathlib.Path(__file__).resolve().parents[1] /
+                 "Tweak/Features/Interface/ContentVisibilityHooks.mm").read_text()
+        body = hooks.split("static void YTKACEMergeHomeDividers(", 1)[1].split("\n}", 1)[0]
+        for token in ("HomeCompactSeparators", "i > previous+1", "kind == YTKACEHomeDividerKind",
+                      "YTKACEHomeVideoEntry(after[j-2])", "YTKACEHomeVideoEntry(after[j+1])",
+                      "j == after.count"):
+            self.assertIn(token, body)
+        self.assertIn("surface == YTKACEFeedSurfaceHome) YTKACEMergeHomeDividers", hooks)
+        entry = hooks.split("static id YTKACEHomeSingleEntry(",1)[1].split("\n}",1)[0]
+        self.assertIn("YTKACESectionHasContinuation(entry)", entry)
+
+    def test_search_repair_only_changes_matching_artwork(self):
+        hooks = (pathlib.Path(__file__).resolve().parents[1] /
+                 "Tweak/Features/Interface/OverlayVisibilityHooks.mm").read_text()
+        handoff = hooks.split("static void EndSearchTransfer(",1)[1].split("\n}",1)[0]
+        self.assertLess(handoff.index("canTransfer("), handoff.index("next.handoffBitmap"))
+        repair = hooks.split("static BOOL RepairWideArtwork(YTKACEHomeThumbState *state) {",1)[1].split("\n}",1)[0]
+        self.assertLess(repair.index("HomeArtworkID(state, art)"), repair.index("state.handoffBitmap"))
+        scroll = hooks.split("static void CheckSearchArtwork(",1)[1].split("\n}",1)[0]
+        self.assertIn("RepairWideArtwork(state)", scroll)
+        self.assertIn("CGRectIntersectsRect", scroll)
+        for token in ("invalidateLayout", "HomeThumbRemeasure", "RestoreHomeThumb", "visibleCells"):
+            self.assertNotIn(token, scroll + repair)
 
     def test_search_filter_height_and_view_share_setting(self):
         code = (pathlib.Path(__file__).resolve().parents[1] /
@@ -87,18 +118,28 @@ int main() {
         assert(flags.any() == (padding || separators));
         assert(flags.enabled(false) == padding && flags.enabled(true) == separators);
         assert(inspectDetails(flags.any(),false,false) == (padding || separators));
-        assert(flags.canTrim(false,true) == padding);
-        assert(!flags.canTrim(true,true));
-        double video = flags.canTrim(false,false) ? trimmedRow(402,322,226.3,298,true) : 322;
+        double video = flags.enabled(false) ? trimmedRow(402,322,226.3,298,true) : 322;
         assert(video == (padding ? 306 : 322));
         // Four consecutive separators, then repeated native and compact measurements.
         for (int i=0; i<100; ++i) {
-            double h = flags.canTrim(true,false) ? stripHeight(402,8,402,8) : 8;
+            double h = flags.enabled(true) ? stripHeight(402,8,402,8) : 8;
             assert(h == (separators ? 1 : 8));
             assert(video + 4*h == (padding ? 306 : 322) + (separators ? 4 : 32));
             if (separators) assert(stripHeight(402,8,402,h) == h);
         }
     }
+    // All four captured rows stay put, even after deceleration ends.
+    for (double y : {102.,409.,409.,717.,874.,929.}) assert(!stripBelowViewport(y,874,false));
+    assert(stripBelowViewport(930,874,false));
+    assert(!stripBelowViewport(950,874,true));
+    assert(!stripBelowViewport(NAN,874,false));
+    assert(narrowArtwork(402,373,0,0,181,226.33));
+    assert(fillsRow(402,402,226) && !fillsRow(402,181,226.33));
+    assert(canTransfer(true,true,true,402,402));
+    assert(!canTransfer(true,true,false,402,402));
+    assert(!canTransfer(true,false,true,402,402));
+    assert(!canTransfer(false,true,true,402,402));
+    assert(!canTransfer(true,true,true,402,390));
     assert(stripHeight(402,8,390,8) == 8);
     assert(stripHeight(402,8,402,52) == 52);
     assert(stripHeight(402,24,402,24) == 24);

@@ -64,11 +64,16 @@ inline bool emptyStrip(double width, double height, double feed, double before, 
            std::abs(before) <= 1 && std::abs(after) <= 1;
 }
 
+// Preloaded cells may already have frames. Keep the whole group below
+// the viewport even after up to eight 8 -> 1 changes.
+inline bool stripBelowViewport(double top, double bottom, bool updating) {
+    return !updating && std::isfinite(top) && std::isfinite(bottom) && top >= bottom + 8 * 7;
+}
+
 struct Spacing {
     bool padding, separators;
     bool any() const { return padding || separators; }
     bool enabled(bool strip) const { return strip ? separators : padding; }
-    bool canTrim(bool strip, bool moving) const { return enabled(strip) && !(strip && moving); }
 };
 
 // Only replay a verified separator on its own node. Texture can ask for

@@ -3041,6 +3041,62 @@ static NSArray *YTKACEFilteredFeedSectionsImpl(id receiver, NSArray *sections) {
     return filtered;
 }
 
+// Only coalesce two matching structural dividers made adjacent by a
+// removal. An unknown Elements card, a continuation or an existing pair
+// is not evidence of a redundant row.
+static id YTKACEHomeSingleEntry(id section) {
+    if (YTKACESectionHasContinuation(section)) return nil;
+    id group = YTKACEFastHasSel(section, @selector(hasItemSectionRenderer))
+        ? YTKACEFastChildSel(section, YTKACESelItemSectionRenderer) : section;
+    if (!group || YTKACESectionHasContinuation(group) ||
+        YTKACEFastHasSel(group, @selector(hasHeader)) ||
+        YTKACEFastHasSel(group, @selector(hasFooter))) return nil;
+    NSArray *items = YTKACEFastContents(group);
+    if (items && items.count != 1) return nil;
+    id entry = items ? items.firstObject : group;
+    if (YTKACESectionHasContinuation(entry) ||
+        YTKACEFastHasSel(entry, @selector(hasNavigationEndpoint))) return nil;
+    return entry;
+}
+
+static SEL YTKACEHomeDividerKind(id section) {
+    id entry = YTKACEHomeSingleEntry(section);
+    for (NSString *name in @[@"hasDividerRenderer", @"hasFeedDividerRenderer", @"hasSpacerRenderer"]) {
+        SEL flag = NSSelectorFromString(name);
+        if (YTKACEFastHasSel(entry, flag)) return flag;
+    }
+    return NULL;
+}
+
+static BOOL YTKACEHomeVideoEntry(id section) {
+    id entry = YTKACEHomeSingleEntry(section);
+    return YTKACEFastHasSel(entry, NSSelectorFromString(@"hasVideoRenderer")) ||
+           YTKACEFastHasSel(entry, NSSelectorFromString(@"hasVideoWithContextRenderer"));
+}
+
+static void YTKACEMergeHomeDividers(NSArray *before, NSMutableArray *after) {
+    if (after.count < 4 || after.count >= before.count ||
+        !YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeCompactSeparators")) return;
+    YTKACEFeedInitSels();
+    NSMutableIndexSet *drop = [NSMutableIndexSet indexSet];
+    NSUInteger j = 0, previous = 0;
+    for (NSUInteger i = 0; i < before.count && j < after.count; ++i) {
+        if (before[i] != after[j]) continue;
+        if (j >= 2 && j+1 < after.count && i > previous+1) {
+            SEL kind = YTKACEHomeDividerKind(after[j]);
+            if (kind && kind == YTKACEHomeDividerKind(after[j-1]) &&
+                YTKACEHomeVideoEntry(after[j-2]) && YTKACEHomeVideoEntry(after[j+1]))
+                [drop addIndex:j];
+        }
+        previous = i;
+        ++j;
+    }
+    if (j == after.count && drop.count) {
+        [after removeObjectsAtIndexes:drop];
+        YTKACEDebugLog(@"feed", @"home redundant dividers=%lu", (unsigned long)drop.count);
+    }
+}
+
 static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
     NSArray *filtered = YTKACEFilteredFeedSectionsImpl(receiver, sections);
     if (filtered == sections) return sections;
@@ -3064,6 +3120,7 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
         if ([kept containsObject:section] || YTKACESectionHasContinuation(section) ||
             YTKACESectionHasContinuation(itemSection)) [result addObject:section];
     }
+    if (surface == YTKACEFeedSurfaceHome) YTKACEMergeHomeDividers(sections, result);
     return result;
 }
 
@@ -3484,19 +3541,23 @@ static void YTKACEFeedScrollViewDidScroll(id receiver, SEL selector, UIScrollVie
 // YouTube inserts some ad sections into the middle of a feed later on. Removing only the
 // ad inside them left YouTube's own list showing a row that vanished on the next page,
 // which made the feed jump. The whole section comes out of YouTube's list here instead.
-static void YTKACEDropInsertedAdSections(NSArray *sections) {
+static void YTKACEDropInsertedAdSections(id receiver, NSArray *sections) {
     if (![sections isKindOfClass:NSMutableArray.class] || sections.count == 0) return;
     NSIndexSet *ads = [sections indexesOfObjectsPassingTest:^BOOL(id section, __unused NSUInteger index, __unused BOOL *stop) {
         return YTKACESectionIsAllAds(section);
     }];
-    if (ads.count != 0) [(NSMutableArray *)sections removeObjectsAtIndexes:ads];
+    if (!ads.count) return;
+    NSArray *before = YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.HomeCompactSeparators") &&
+        YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceHome ? [sections copy] : nil;
+    [(NSMutableArray *)sections removeObjectsAtIndexes:ads];
+    if (before) YTKACEMergeHomeDividers(before, (NSMutableArray *)sections);
 }
 
 static id YTKACESectionControllers(id receiver, SEL selector,
                                    NSArray *sections, id reloadMap) {
     if (OriginalSectionControllers == NULL) return nil;
     YTKACEEnsureStructuralActionHook();
-    YTKACEDropInsertedAdSections(sections);
+    YTKACEDropInsertedAdSections(receiver, sections);
     NSArray *filtered = YTKACEFilteredFeedSections(receiver, sections);
     if (NSThread.isMainThread && (YTKACEMasterEnabled() || YTKACEDebugLogsEnabled())) {
         NSString *name = YTKACEShortsSurface(receiver) == YTKACEFeedSurfaceSearch ? @"search" :
