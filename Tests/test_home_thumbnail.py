@@ -9,23 +9,57 @@ class HomeThumbnailTest(unittest.TestCase):
     def test_compact_toggle_is_independent_and_opt_in(self):
         root = pathlib.Path(__file__).resolve().parents[1]
         key = '"YTKACE.Preference.Feed.HomeCompactSpacing"'
+        strips = '"YTKACE.Preference.Feed.HomeCompactSeparators"'
         defaults = (root / "Tweak/Runtime/Preferences.mm").read_text()
         settings = (root / "Tweak/Settings/YTKACESettingsPages.mm").read_text()
         hooks = (root / "Tweak/Features/Interface/OverlayVisibilityHooks.mm").read_text()
         self.assertIn(key + ": @NO", defaults)
         self.assertEqual(settings.count(key), 1)
         self.assertIn("CompactHomeKey = @" + key, hooks)
+        self.assertIn(strips + ": @NO", defaults)
+        self.assertEqual(settings.count(strips), 1)
+        self.assertIn("HomeSeparatorsKey = @" + strips, hooks)
+        self.assertIn("YTKACEFeatureEnabled(CompactHomeKey) != NO, YTKACEFeatureEnabled(HomeSeparatorsKey) != NO", hooks)
+        labels = ("Reduce Spacing Between Home Videos", "Shrink Separators Between Home Videos",
+                  "Reduce the padding below video details when the text fits.",
+                  "Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops.")
         for language in ("ja", "en"):
             strings = (root / f"Resources/YTKACE.bundle/{language}.lproj/Localizable.strings").read_text()
-            self.assertEqual(strings.count('"Reduce Spacing Between Home Videos" ='), 1)
+            for label in labels:
+                self.assertEqual(strings.count('"' + label + '" ='), 1)
+                self.assertEqual(settings.count('@"' + label + '"'), 1)
         trim = hooks.split("static void TrimHomePadding(", 1)[1].split("\n}", 1)[0]
-        self.assertIn("YTKACEFeatureEnabled(CompactHomeKey)", trim)
+        self.assertIn("spacing.canTrim(spacer, moving)", trim)
         self.assertIn("YTKACEIsHomeThumbnailFeed(feed)", trim)
         self.assertNotIn("HomeThumbFeed(", trim)
-        change = hooks.split("if ([key isEqualToString:CompactHomeKey] || bylineChanged)", 1)[1].split("return;", 1)[0]
+        change = hooks.split("const home_thumbnail::Spacing changed =", 1)[1].split("return;", 1)[0]
+        self.assertIn("[key isEqualToString:CompactHomeKey] || bylineChanged", change)
+        self.assertIn("[key isEqualToString:HomeSeparatorsKey]", change)
+        self.assertIn("changed.enabled(owner.spacer)", change)
+        self.assertIn("&stripTicket, nil", change)
         self.assertIn("ReleaseHomePadding(", change)
         self.assertIn("RefreshHomeExtent(", change)
         self.assertNotIn("RestoreHomeThumb(", change)
+
+    def test_separator_waits_and_rebinds_only_verified_rows(self):
+        hooks = (pathlib.Path(__file__).resolve().parents[1] /
+                 "Tweak/Features/Interface/OverlayVisibilityHooks.mm").read_text()
+        scan = hooks.split("static BOOL TrimBetweenVideos(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("spacing.separators", scan)
+        self.assertLess(scan.index("HomeMoving(feed)"), scan.index("feed.subviews"))
+        self.assertIn("EmptyHomeStrip(part)", scan)
+        queue = hooks.split("static void QueueHomeStrips(UICollectionView *feed, unsigned pass) {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(queue.index("list.tracking || list.dragging || list.decelerating"), queue.index("TrimBetweenVideos(list)"))
+        self.assertIn("QueueHomeStrips(list);", queue)
+        release = hooks.split("static void ReleaseHomePadding(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("!recycling || !owner.feed || !layout_work::settings<ReadCardSettings>().spacing.enabled(owner.spacer)", release)
+        rebind = hooks.split("static YTKACEHomeSpacing *RebindHomeStrip(", 1)[1].split("\n}", 1)[0]
+        for condition in ("owner.feed == feed", "owner.node == node", "[owner.path isEqual:path]",
+                          "[bindings objectForKey:path] == node", "PreserveHomeRenderer(cell, owner)"):
+            self.assertIn(condition, rebind)
+        self.assertIn("ForgetHomeExtent(owner)", rebind)
+        self.assertIn("!search && flags.spacing.separators", hooks)
+        self.assertIn("inspectDetails(flags.spacing.any()", hooks)
 
     def test_search_filter_height_and_view_share_setting(self):
         code = (pathlib.Path(__file__).resolve().parents[1] /
@@ -48,6 +82,27 @@ class HomeThumbnailTest(unittest.TestCase):
 #include <cassert>
 using namespace home_thumbnail;
 int main() {
+    for (bool padding : {false,true}) for (bool separators : {false,true}) {
+        Spacing flags{padding, separators};
+        assert(flags.any() == (padding || separators));
+        assert(flags.enabled(false) == padding && flags.enabled(true) == separators);
+        assert(inspectDetails(flags.any(),false,false) == (padding || separators));
+        assert(flags.canTrim(false,true) == padding);
+        assert(!flags.canTrim(true,true));
+        double video = flags.canTrim(false,false) ? trimmedRow(402,322,226.3,298,true) : 322;
+        assert(video == (padding ? 306 : 322));
+        // Four consecutive separators, then repeated native and compact measurements.
+        for (int i=0; i<100; ++i) {
+            double h = flags.canTrim(true,false) ? stripHeight(402,8,402,8) : 8;
+            assert(h == (separators ? 1 : 8));
+            assert(video + 4*h == (padding ? 306 : 322) + (separators ? 4 : 32));
+            if (separators) assert(stripHeight(402,8,402,h) == h);
+        }
+    }
+    assert(stripHeight(402,8,390,8) == 8);
+    assert(stripHeight(402,8,402,52) == 52);
+    assert(stripHeight(402,24,402,24) == 24);
+    assert(stripHeight(402,8,402,0) == 0);
     assert(work(0,false,false,false,true,false) == Work::inspect);
     assert(work(0,false,false,false,true,true) == Work::wait);
     assert(work(0,true,false,false,false,false) == Work::inspect);

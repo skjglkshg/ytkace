@@ -64,6 +64,20 @@ inline bool emptyStrip(double width, double height, double feed, double before, 
            std::abs(before) <= 1 && std::abs(after) <= 1;
 }
 
+struct Spacing {
+    bool padding, separators;
+    bool any() const { return padding || separators; }
+    bool enabled(bool strip) const { return strip ? separators : padding; }
+    bool canTrim(bool strip, bool moving) const { return enabled(strip) && !(strip && moving); }
+};
+
+// Only replay a verified separator on its own node. Texture can ask for
+// the same row again with either the original or the already reduced size.
+inline double stripHeight(double width, double natural, double currentWidth, double current) {
+    return width >= 240 && std::abs(currentWidth-width) < 1 && std::abs(natural-8) <= .4 &&
+           std::abs(current-natural) < .5 ? 1 : current;
+}
+
 // The old cell normally releases immediately. If the two overlap, cover
 // the 180 ms same-ID cooldown without spinning until the next scroll.
 inline unsigned rebindAttempt(unsigned tries, bool cached) {

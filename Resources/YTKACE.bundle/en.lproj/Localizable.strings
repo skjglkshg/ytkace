@@ -1444,8 +1444,10 @@ This requires a YouTube restart to take effect.";
 "The volume button that shows when you pause a Short." = "The volume button that shows when you pause a Short.";
 "The ✦ button in the top bar." = "The ✦ button in the top bar.";
 
-"Reduce Spacing Between Home Videos" = "Reduce Spacing Between Home Videos";
-"Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing." = "Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing.";
+"Reduce Spacing Between Home Videos" = "Reduce Padding Below Home Video Details";
+"Reduce the padding below video details when the text fits." = "Reduce the padding below video details when the text fits.";
+"Shrink Separators Between Home Videos" = "Shrink Separators Between Home Videos";
+"Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops." = "Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops.";
 "Shorten Long Channel Names on Home" = "Shorten Long Channel Names on Home";
 "Shorten only the channel name with an ellipsis to keep the view count and upload time on one line." = "Shorten only the channel name with an ellipsis to keep the view count and upload time on one line.";
 "16:9 Thumbnails on Home" = "16:9 Thumbnails on Home";

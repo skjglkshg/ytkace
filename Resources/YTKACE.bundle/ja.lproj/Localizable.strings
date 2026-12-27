@@ -1427,8 +1427,10 @@ This requires a YouTube restart to take effect." = "✅ 再生の復帰機能は
 "The volume button that shows when you pause a Short." = "Shorts を一時停止すると表示される音量ボタン。";
 "The ✦ button in the top bar." = "トップバーの ✦ ボタン。";
 
-"Reduce Spacing Between Home Videos" = "ホームの動画間の余白を狭くする";
-"Reduce the space below video details to 16 pt when the text fits. Turn off to keep the original spacing." = "文字が切れない場合に、動画情報の下の余白を16ptに縮めます。オフでは元の間隔を使います。";
+"Reduce Spacing Between Home Videos" = "ホームの動画情報下の余白を狭くする";
+"Reduce the padding below video details when the text fits." = "文字が切れない場合に、タイトルや再生回数などの下の余白を詰めます。";
+"Shrink Separators Between Home Videos" = "ホームの動画間の区切りを狭くする";
+"Shrink each empty 8 pt separator between videos to 1 pt. New separators are adjusted when scrolling stops." = "動画間の空の区切りを1行あたり8ptから1ptに縮めます。新しい区切りはスクロールが止まったときに調整します。";
 "Shorten Long Channel Names on Home" = "ホームの長いチャンネル名を省略する";
 "Shorten only the channel name with an ellipsis to keep the view count and upload time on one line." = "動画情報が1行に収まらないときは、チャンネル名だけを「…」で省略し、再生回数と投稿時間を残します。";
 "16:9 Thumbnails on Home" = "ホームの縦動画サムネを16:9で表示";

@@ -1132,6 +1132,7 @@ static BOOL LiveSurface(CALayer *part) {
 struct HomeSizeRange { CGSize min, max; };
 static NSString *const ShortenHomeKey = @"YTKACE.Preference.Feed.HomeShortenChannelName";
 static NSString *const CompactHomeKey = @"YTKACE.Preference.Feed.HomeCompactSpacing";
+static NSString *const HomeSeparatorsKey = @"YTKACE.Preference.Feed.HomeCompactSeparators";
 static char homeThumbSize, homePaddingOwner, homePaddingBlocked, homeRowHeight;
 static NSHashTable<UICollectionView *> *homeSpacingFeeds;
 @interface YTKACEHomeSpacing : NSObject
@@ -1178,8 +1179,7 @@ static CGSize HomeListExtent(id node, CGSize size, BOOL fromList) {
     if (marker && (fromList || !marker.listOnly)) {
         CGSize natural = marker.natural;
         if (marker.spacer) {
-            if (fabs(natural.width - size.width) < 1 && fabs(natural.height - size.height) < .5)
-                size.height = natural.height - marker.cut;
+            size.height = home_thumbnail::stripHeight(natural.width, natural.height, size.width, size.height);
             return size;
         }
         size.height = home_thumbnail::listHeight(natural.width, natural.height, size.width, size.height, marker.cut);
@@ -1347,10 +1347,11 @@ static BOOL IsSearchResultsFeed(UICollectionView *feed) {
 
 static NSString *const WideHomeKey = @"YTKACE.Preference.Feed.HomeWideThumbnails";
 static NSString *const WideSearchKey = @"YTKACE.Preference.Feed.SearchWideThumbnails";
-struct CardSettings { BOOL home, search, compact, shorten; };
+struct CardSettings { BOOL home, search, shorten; home_thumbnail::Spacing spacing; };
 static CardSettings ReadCardSettings() {
     return {YTKACEFeatureEnabled(WideHomeKey), YTKACEFeatureEnabled(WideSearchKey),
-            YTKACEFeatureEnabled(CompactHomeKey), YTKACEFeatureEnabled(ShortenHomeKey)};
+            YTKACEFeatureEnabled(ShortenHomeKey),
+            {YTKACEFeatureEnabled(CompactHomeKey) != NO, YTKACEFeatureEnabled(HomeSeparatorsKey) != NO}};
 }
 static NSHashTable<UICollectionView *> *wideFeeds;
 // Resolve a feed only once per operation. Do not persist its surface
@@ -2402,7 +2403,7 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
             home_thumbnail::fillsRow(state.width, host.bounds.size.width, host.bounds.size.height))
             SettleRowGeometry(host, oldHeight-actual, YES, @"thumb-layout");
         unsigned removed = SettleResizedCell(cell, gap, @"thumb-layout",
-            !state.search && layout_work::settings<ReadCardSettings>().compact);
+            !state.search && layout_work::settings<ReadCardSettings>().spacing.padding);
         YTKACEDebugLog(@"thumb-layout", @"surface=%@ row=%ld pass=%u gap=%.1f rendered=%.1f removed=%u",
             state.search ? @"search" : @"home", (long)path.section, pass, gap,
             cell.layer.presentationLayer.bounds.size.height, removed);
@@ -2423,7 +2424,7 @@ static void VerifyHomeResize(YTKACEHomeThumbState *state, CGFloat oldHeight, CGF
         state.artwork = art;
         state.media = host;
         if (!state.search && (layout_work::settings<ReadCardSettings>().shorten ||
-                              layout_work::settings<ReadCardSettings>().compact))
+                              layout_work::settings<ReadCardSettings>().spacing.any()))
             ScheduleCardSpacing(cell, feed, path);
     }
     if (YTKACEDebugLogsEnabled() && same && art && HomeLayerInCard(art, cell) && HomeMediaAttached(state))
@@ -3089,7 +3090,7 @@ static void ReleaseHomePadding(UICollectionViewCell *cell, BOOL recycling = NO) 
     owner.raisedClip = owner.expanded = NO;
     // The collection still owns the same node when it scrolls offscreen.
     // Keep only the measurement, never a view or a path-only size override.
-    if (owner.spacer || !recycling || !owner.feed || !layout_work::settings<ReadCardSettings>().compact)
+    if (!recycling || !owner.feed || !layout_work::settings<ReadCardSettings>().spacing.enabled(owner.spacer))
         ForgetHomeExtent(owner);
 }
 
@@ -3108,7 +3109,7 @@ static UIView *HomeRenderer(UICollectionViewCell *cell, id node) {
 // budget BEFORE layout, including on the first pass back through the top edge.
 // Only the cell masks the verified empty tail. Keep its hit region unchanged.
 void YTKACEPrepareHomeCell(UICollectionViewCell *cell) {
-    if (!cell.window || !layout_work::settings<ReadCardSettings>().compact ||
+    if (!cell.window || !layout_work::settings<ReadCardSettings>().spacing.padding ||
         !homeSpacingFeeds.count || objc_getAssociatedObject(cell, &homePaddingBlocked)) return;
     YTKACEHomeSpacing *owner = objc_getAssociatedObject(cell, &homePaddingOwner);
     if (owner.preserving) return;
@@ -3123,7 +3124,7 @@ void YTKACEPrepareHomeCell(UICollectionViewCell *cell) {
         id node = [bindings objectForKey:path];
         if (!node || node != ThumbnailCellNode(cell)) return;
         owner = objc_getAssociatedObject(node, &homePaddingOwner);
-        if (!owner || owner.cell || owner.feed != feed || ![owner.path isEqual:path] ||
+        if (!owner || owner.spacer || owner.cell || owner.feed != feed || ![owner.path isEqual:path] ||
             !YTKACEIsHomeThumbnailFeed(feed)) return;
         UIView *host = HomeRenderer(cell, node);
         if (!host) return;
@@ -3206,7 +3207,7 @@ static BOOL PreserveHomeRenderer(UICollectionViewCell *cell, YTKACEHomeSpacing *
     id node = owner.node;
     if (!feed || !host || host.superview != cell.contentView || !CGAffineTransformIsIdentity(host.transform) ||
         !node || objc_getAssociatedObject(node, &homePaddingOwner) != owner ||
-        ![cell isDescendantOfView:feed] || !layout_work::settings<ReadCardSettings>().compact ||
+        ![cell isDescendantOfView:feed] || !layout_work::settings<ReadCardSettings>().spacing.enabled(owner.spacer) ||
         ThumbnailCellNode(cell) != node) return NO;
     NSIndexPath *path = [feed indexPathForCell:cell];
     if (path && ![owner.path isEqual:path]) return NO;
@@ -3231,6 +3232,29 @@ static BOOL PreserveHomeRenderer(UICollectionViewCell *cell, YTKACEHomeSpacing *
     return YES;
 }
 
+// Small rows skip YTKACEPrepareHomeCell. Reattach after Texture has bound
+// the renderer, without changing the height of a different row at this path.
+static YTKACEHomeSpacing *RebindHomeStrip(UICollectionViewCell *cell, UICollectionView *feed,
+                                         NSIndexPath *path) {
+    if (!path || objc_getAssociatedObject(cell, &homePaddingBlocked)) return nil;
+    id node = ThumbnailCellNode(cell);
+    YTKACEHomeSpacing *owner = node ? objc_getAssociatedObject(node, &homePaddingOwner) : nil;
+    if (!owner.spacer || owner.cell) return nil;
+    NSMapTable *bindings = objc_getAssociatedObject(feed, &homeExtentMap);
+    if (owner.feed == feed && owner.node == node && [owner.path isEqual:path] &&
+        [bindings objectForKey:path] == node) {
+        owner.renderer = HomeRenderer(cell, node);
+        if (PreserveHomeRenderer(cell, owner)) {
+            owner.cell = cell;
+            objc_setAssociatedObject(cell, &homePaddingOwner, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return owner;
+        }
+    }
+    ForgetHomeExtent(owner);
+    if (fabs(cell.bounds.size.height - 1) < .5) RefreshHomeExtent(feed);
+    return nil;
+}
+
 // Keep a weak queue only for measured cards waiting above the upper edge.
 // Scroll callbacks arm one deferred check per feed, never a full feed scan.
 static char tailRetry, tailCells, tailScheduled;
@@ -3248,7 +3272,8 @@ static BOOL CheckHomeTail(YTKACEHomeTailRequest *request, UICollectionView *list
     UICollectionViewCell *cell = request.cell;
     if (!cell.window || objc_getAssociatedObject(cell, &tailRetry) != request ||
         ![cell isDescendantOfView:list] || objc_getAssociatedObject(cell, &homePaddingOwner) ||
-        objc_getAssociatedObject(cell, &homePaddingBlocked) || !layout_work::settings<ReadCardSettings>().compact)
+        objc_getAssociatedObject(cell, &homePaddingBlocked) ||
+        !layout_work::settings<ReadCardSettings>().spacing.enabled(request.strip))
         return YES;
     CGFloat top = CGRectGetMinY(cell.frame)-CGRectGetMinY(list.bounds);
     if (top >= list.bounds.size.height) return YES;
@@ -3313,14 +3338,16 @@ static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, 
     CGSize size = cell.bounds.size;
     YTKACEHomeThumbState *wide = objc_getAssociatedObject(cell, &homeThumbState);
     CGFloat target = spacer ? 1 : home_thumbnail::trimmedRow(size.width, size.height, bottom, end, true);
+    BOOL moving = HomeMoving(feed);
     if (!(target < size.height) || (!originalCardSize && !originalListSize) ||
         !path || objc_getAssociatedObject(cell, &homePaddingBlocked) ||
-        !YTKACEFeatureEnabled(CompactHomeKey) || !YTKACEIsHomeThumbnailFeed(feed)) return;
+        !layout_work::settings<ReadCardSettings>().spacing.canTrim(spacer, moving) ||
+        !YTKACEIsHomeThumbnailFeed(feed)) return;
     id node = ThumbnailCellNode(cell);
     if (!node) return;
     if (!spacer && wide.verifiedTemplate && !wide.search &&
         !home_thumbnail::readyForTail(CGRectGetMinY(cell.frame)-CGRectGetMinY(feed.bounds),
-                                     size.height, HomeMoving(feed), feed.hasUncommittedUpdates)) {
+                                     size.height, moving, feed.hasUncommittedUpdates)) {
         WaitForHomeTail(cell, feed, path, node);
         return;
     }
@@ -3331,7 +3358,8 @@ static void TrimHomePadding(UICollectionViewCell *cell, UICollectionView *feed, 
     UIView *host = HomeRenderer(cell, node);
     if (!host || !CGAffineTransformIsIdentity(host.transform)) return;
     CGRect frame = host.frame;
-    if ((spacer ? (fabs(frame.size.width-size.width) > 1 || fabs(frame.size.height-size.height) > .5 || !EmptyHomeStrip(cell)) :
+    // TrimBetweenVideos has just validated the whole group, including the pixel check.
+    if ((spacer ? (fabs(frame.size.width-size.width) > 1 || fabs(frame.size.height-size.height) > .5) :
          !home_thumbnail::sameCard(size.width, size.height, frame.size.width, frame.size.height)) ||
         fabs(frame.origin.x)>1 || fabs(frame.origin.y)>1) return;
     NSMapTable *bindings = objc_getAssociatedObject(feed, &homeExtentMap);
@@ -3369,9 +3397,9 @@ static char measuredHomeVideo;
 // by collection and inspect one sorted snapshot, never index paths alone.
 static char stripTicket;
 static BOOL TrimBetweenVideos(UICollectionView *feed) {
-    if (!feed.window || !layout_work::settings<ReadCardSettings>().compact ||
+    if (!feed.window || !layout_work::settings<ReadCardSettings>().spacing.separators ||
         !YTKACEIsHomeThumbnailFeed(feed)) return NO;
-    if (feed.hasUncommittedUpdates) return YES;
+    if (HomeMoving(feed)) return YES;
     NSMutableArray<UICollectionViewCell *> *rows = [NSMutableArray array];
     for (UIView *v in feed.subviews) {
         if ([v isKindOfClass:UICollectionViewCell.class] && !v.hidden &&
@@ -3399,7 +3427,8 @@ static BOOL TrimBetweenVideos(UICollectionView *feed) {
                     fabs(part.frame.origin.x-row.frame.origin.x) > 1) { safe = NO; break; }
                 if (j == i) break;
                 YTKACEHomeSpacing *owner = objc_getAssociatedObject(part, &homePaddingOwner);
-                if (owner.spacer && owner.node == ThumbnailCellNode(part) && EmptyHomeStrip(part)) continue;
+                if (owner.spacer && owner.node == ThumbnailCellNode(part) &&
+                    fabs(part.bounds.size.height-1)<.5) continue;
                 if (!home_thumbnail::emptyStrip(part.bounds.size.width, part.bounds.size.height,
                     feed.bounds.size.width, part.frame.origin.x-row.frame.origin.x, 0)) { safe = NO; break; }
                 if (CGRectGetMinY(part.frame) < CGRectGetMinY(feed.bounds)) {
@@ -3412,8 +3441,11 @@ static BOOL TrimBetweenVideos(UICollectionView *feed) {
             if (safe) {
                 for (NSUInteger j=first+1; j<i; ++j) {
                     UICollectionViewCell *strip = rows[j];
-                    if (!objc_getAssociatedObject(strip, &homePaddingOwner))
+                    YTKACEHomeSpacing *owner = objc_getAssociatedObject(strip, &homePaddingOwner);
+                    if (!owner)
                         TrimHomePadding(strip, feed, [feed indexPathForCell:strip], 0, 0, YES);
+                    else if (owner.spacer && fabs(strip.bounds.size.height-8)<.5)
+                        RefreshHomeExtent(feed);
                     if (pending && fabs(strip.bounds.size.height-8)<.5 && objc_getAssociatedObject(strip, &homePaddingOwner))
                         --pending;
                 }
@@ -3425,17 +3457,23 @@ static BOOL TrimBetweenVideos(UICollectionView *feed) {
 }
 
 static void QueueHomeStrips(UICollectionView *feed, unsigned pass) {
-    if (!feed || !layout_work::settings<ReadCardSettings>().compact) return;
-    NSNumber *pending = objc_getAssociatedObject(feed, &stripTicket);
-    if (pending && pending.unsignedIntValue <= pass) return;
-    NSNumber *ticket = @(pass);
+    if (!feed.window || !layout_work::settings<ReadCardSettings>().spacing.separators ||
+        objc_getAssociatedObject(feed, &stripTicket)) return;
+    // One wake-up per feed, not one per cell or scroll event. Do not sort,
+    // rasterize or invalidate visible separators during a drag or coast.
+    NSObject *ticket = [NSObject new];
     objc_setAssociatedObject(feed, &stripTicket, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UICollectionView *weak = feed;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (pass == 0 ? 0 : pass == 1 ? 40 : 120)*NSEC_PER_MSEC),
+    const int delay = HomeMoving(feed) ? 80 : (pass == 0 ? 0 : pass == 1 ? 40 : 120);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay*NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
         UICollectionView *list = weak;
         if (!list || objc_getAssociatedObject(list, &stripTicket) != ticket) return;
         objc_setAssociatedObject(list, &stripTicket, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (list.tracking || list.dragging || list.decelerating) {
+            QueueHomeStrips(list);
+            return;
+        }
         if (TrimBetweenVideos(list) && pass < 2) QueueHomeStrips(list, pass+1);
     });
 }
@@ -3465,9 +3503,10 @@ static BOOL EmptyHomeText(CALayer *layer, id node) {
 static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed, NSIndexPath *path,
                              NSString *phase) {
     BOOL trace = YTKACEDebugLogsEnabled(), search = NO;
-    BOOL shorten = layout_work::settings<ReadCardSettings>().shorten;
+    const auto flags = layout_work::settings<ReadCardSettings>();
+    BOOL shorten = flags.shorten;
     if (!trace && !shorten && !objc_getAssociatedObject(cell, &homePaddingOwner) &&
-        ([phase isEqualToString:@"settled"] || !layout_work::settings<ReadCardSettings>().compact)) return;
+        ([phase isEqualToString:@"settled"] || !flags.spacing.any())) return;
     if (!cell.window || !feed || ![cell isDescendantOfView:feed] || ![path isEqual:[feed indexPathForCell:cell]] ||
         !HomeCardFeed(feed, &search) || fabs(cell.bounds.size.width - feed.bounds.size.width) > 8) return;
     // Search never uses Home spacing. Skip its diagnostic layer walk
@@ -3547,7 +3586,7 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
         metaEnd = MAX(metaEnd, CGRectGetMaxY(r));
     }
     if (!search && hasText && !clipped && layers.count < 100 && !state.verifying &&
-        layout_work::settings<ReadCardSettings>().compact &&
+        flags.spacing.separators &&
         home_thumbnail::fillsRow(width, width, bottom) && metaEnd >= bottom + 28 &&
         [phase isEqualToString:@"layout"]) {
         id videoNode = ThumbnailCellNode(cell);
@@ -3569,7 +3608,7 @@ static void TraceCardSpacing(UICollectionViewCell *cell, UICollectionView *feed,
         ReleaseHomePadding(cell);
         RefreshHomeExtent(feed);
         YTKACEDebugLog(@"feed-padding", @"restore row=%ld clip=%d bottom=%.1f end=%.1f", (long)path.section, clipped, bottom, metaEnd);
-    } else if (!owner && hasText && !clipped && !state.verifying && [phase isEqualToString:@"layout"] &&
+    } else if (flags.spacing.padding && !owner && hasText && !clipped && !state.verifying && [phase isEqualToString:@"layout"] &&
                layers.count < 100 && !search) {
         // A delayed validation can restore an unsafe row, never initiate a
         // visible shrink a quarter second after it appeared.
@@ -3657,6 +3696,9 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
             BOOL search = NO;
             if (HomeCardFeed(list, &search)) {
                 NSIndexPath *path = [list indexPathForCell:cell];
+                const auto flags = layout_work::settings<ReadCardSettings>();
+                if (!search && flags.spacing.separators && !owner && (fabs(now-1)<.5 || fabs(now-8)<.5))
+                    owner = RebindHomeStrip(cell, list, path);
                 if (old && owner && owner.cell == cell &&
                     fabs(old.doubleValue - now - owner.cut) <= 1) {
                     SettleResizedCell(cell, owner.cut, @"feed-padding");
@@ -3671,12 +3713,12 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
                 if (!search) {
                     if (!homeSpacingFeeds) homeSpacingFeeds = [NSHashTable weakObjectsHashTable];
                     [homeSpacingFeeds addObject:list];
-                    if (!owner && fabs(now-8)<.5) QueueHomeStrips(list);
+                    if (flags.spacing.separators && fabs(now-8)<.5) QueueHomeStrips(list);
                 }
                 CGFloat extra = now - home_thumbnail::height(cell.bounds.size.width);
-                BOOL shorten = !search && layout_work::settings<ReadCardSettings>().shorten;
+                BOOL shorten = !search && flags.shorten;
                 BOOL eligible = !search && extra >= 52 && (extra <= 200 || (shorten && now <= cell.bounds.size.width*2.2)) &&
-                    home_thumbnail::inspectDetails(layout_work::settings<ReadCardSettings>().compact,
+                    home_thumbnail::inspectDetails(flags.spacing.any(),
                         objc_getAssociatedObject(cell, &homePaddingBlocked) != nil, shorten);
                 if (!owner.spacer && (owner || eligible || YTKACEDebugLogsEnabled()) &&
                     !(now < 120 && !owner))
@@ -3711,7 +3753,7 @@ void YTKACEHomeThumbnailCell(UICollectionViewCell *cell, BOOL reuse) {
             if (path && state.originalRow > cell.bounds.size.height + 8) {
                 CGFloat gap = state.originalRow - cell.bounds.size.height;
                 SettleResizedCell(cell, gap, @"thumb-layout",
-                    !state.search && layout_work::settings<ReadCardSettings>().compact);
+                    !state.search && layout_work::settings<ReadCardSettings>().spacing.padding);
                 CALayer *host = HomeWideHost(state, state.artwork);
                 if (host && state.wideLayer && state.wideLayer.hidden &&
                     [state.wideID isEqualToString:HomeArtworkID(state, state.artwork)])
@@ -4986,15 +5028,22 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                 if (RestoreHomeByline(cell)) RefreshHomeExtent(saved.feed);
             }
         }
-        if ([key isEqualToString:CompactHomeKey] || bylineChanged) {
+        const home_thumbnail::Spacing changed = {
+            [key isEqualToString:CompactHomeKey] || bylineChanged,
+            [key isEqualToString:HomeSeparatorsKey] || [key isEqualToString:YTKACEMasterEnabledKey]
+        };
+        if (changed.any()) {
             for (UICollectionView *feed in homeSpacingFeeds.allObjects) {
+                if (changed.separators)
+                    objc_setAssociatedObject(feed, &stripTicket, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 // Include preloaded and temporarily detached cells. The map is
                 // mutated by ReleaseHomePadding, so iterate over a snapshot.
                 NSMapTable *bindings = objc_getAssociatedObject(feed, &homeExtentMap);
-                BOOL restore = bindings.count > 0;
+                BOOL restore = NO;
                 for (id node in bindings.objectEnumerator.allObjects) {
                     YTKACEHomeSpacing *owner = objc_getAssociatedObject(node, &homePaddingOwner);
-                    if (!owner || owner.feed != feed) continue;
+                    if (!owner || owner.feed != feed || !changed.enabled(owner.spacer)) continue;
+                    restore = YES;
                     UICollectionViewCell *bound = owner.cell;
                     if (bound && objc_getAssociatedObject(bound, &homePaddingOwner) == owner) {
                         ReleaseHomePadding(bound);
@@ -5003,16 +5052,20 @@ void YTKACEInstallOverlayVisibilityHooks(void) {
                     }
                 }
                 for (UICollectionViewCell *cell in feed.visibleCells) {
-                    if (objc_getAssociatedObject(cell, &homePaddingOwner)) {
+                    YTKACEHomeSpacing *owner = objc_getAssociatedObject(cell, &homePaddingOwner);
+                    if (owner && changed.enabled(owner.spacer)) {
                         ReleaseHomePadding(cell);
                         restore = YES;
                     }
-                    objc_setAssociatedObject(cell, &homePaddingBlocked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    if (changed.enabled(cell.bounds.size.height < 10))
+                        objc_setAssociatedObject(cell, &homePaddingBlocked, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(cell, &homeRowHeight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(cell, &spacingTicket, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(cell, &pendingSpacingPath, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(cell, &measuredHomeVideo, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    objc_setAssociatedObject(cell, &tailRetry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    YTKACEHomeTailRequest *request = objc_getAssociatedObject(cell, &tailRetry);
+                    if (request && changed.enabled(request.strip))
+                        objc_setAssociatedObject(cell, &tailRetry, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [cell setNeedsLayout];
                 }
                 if (restore) RefreshHomeExtent(feed);
